@@ -1,0 +1,361 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1A0000010000000000000001 /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000020000000000000001 /* main.m */; };
+		1A0000030000000000000001 /* Images.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1A0000040000000000000001 /* Images.xcassets */; };
+		1A0000070000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 1A0000080000000000000001 /* PrivacyInfo.xcprivacy */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		1A0000020000000000000001 /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
+		1A0000040000000000000001 /* Images.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Images.xcassets; sourceTree = "<group>"; };
+		1A0000080000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		1A0000090000000000000001 /* Info.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		1A00000A0000000000000001 /* Lightning.entitlements */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.entitlements; path = Lightning.entitlements; sourceTree = "<group>"; };
+		1A00000B0000000000000001 /* Lightning.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Lightning.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		1A00000C0000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		1A00000D0000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				1A00000E0000000000000001 /* Lightning */,
+				1A00000F0000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		1A00000E0000000000000001 /* Lightning */ = {
+			isa = PBXGroup;
+			children = (
+				1A0000020000000000000001 /* main.m */,
+				1A0000040000000000000001 /* Images.xcassets */,
+				1A0000080000000000000001 /* PrivacyInfo.xcprivacy */,
+				1A0000090000000000000001 /* Info.plist */,
+				1A00000A0000000000000001 /* Lightning.entitlements */,
+			);
+			path = Lightning;
+			sourceTree = "<group>";
+		};
+		1A00000F0000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				1A00000B0000000000000001 /* Lightning.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		1A0000100000000000000001 /* Lightning */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1A0000150000000000000001 /* Build configuration list for PBXNativeTarget "Lightning" */;
+			buildPhases = (
+				1A0000110000000000000001 /* Compile Zig Static Library (liblightning_ios.a) */,
+				1A0000120000000000000001 /* Sources */,
+				1A00000C0000000000000001 /* Frameworks */,
+				1A0000130000000000000001 /* Resources */,
+				1A0000140000000000000001 /* Embed libSkiaSharp.framework & Assets */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Lightning;
+			productName = Lightning;
+			productReference = 1A00000B0000000000000001 /* Lightning.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		1A0000160000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					1A0000100000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 1A0000170000000000000001 /* Build configuration list for PBXProject "Lightning" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 1A00000D0000000000000001;
+			productRefGroup = 1A00000F0000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				1A0000100000000000000001 /* Lightning */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		1A0000130000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1A0000030000000000000001 /* Images.xcassets in Resources */,
+				1A0000070000000000000001 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		1A0000110000000000000001 /* Compile Zig Static Library (liblightning_ios.a) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Compile Zig Static Library (liblightning_ios.a)";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\nexport PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"\ncd \"${SRCROOT}/..\"\n\nZIG_OPT=\"-Doptimize=ReleaseFast\"\nif [ \"${LIGHTNING_IOS_DEBUG}\" = \"1\" ]; then\n    ZIG_OPT=\"-Doptimize=Debug\"\nfi\n\nif [ \"${PLATFORM_NAME}\" = \"iphonesimulator\" ]; then\n    zig build -Dtarget=aarch64-ios-simulator ${ZIG_OPT} --prefix zig-out/ios-sim\nelse\n    zig build -Dtarget=aarch64-ios ${ZIG_OPT} --prefix zig-out/ios-device\nfi\n";
+		};
+		1A0000140000000000000001 /* Embed libSkiaSharp.framework & Assets */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Embed libSkiaSharp.framework & Assets";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\nROOT_DIR=\"${SRCROOT}/..\"\nDEST_FW_DIR=\"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}\"\nDEST_RES_DIR=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}\"\n\nmkdir -p \"${DEST_FW_DIR}\"\nif [ \"${PLATFORM_NAME}\" = \"iphonesimulator\" ]; then\n    SRC_FW=\"${ROOT_DIR}/vendor/skiasharp/lib/ios-sim/libSkiaSharp.framework\"\nelse\n    SRC_FW=\"${ROOT_DIR}/vendor/skiasharp/lib/ios-device/libSkiaSharp.framework\"\nfi\n\nrm -rf \"${DEST_FW_DIR}/libSkiaSharp.framework\"\ncp -R \"${SRC_FW}\" \"${DEST_FW_DIR}/libSkiaSharp.framework\"\n\nif [ -n \"${EXPANDED_CODE_SIGN_IDENTITY}\" ] && [ \"${CODE_SIGNING_REQUIRED}\" != \"NO\" ]; then\n    /usr/bin/codesign --force --sign \"${EXPANDED_CODE_SIGN_IDENTITY}\" --timestamp=none \"${DEST_FW_DIR}/libSkiaSharp.framework\"\nelse\n    /usr/bin/codesign --force --sign - --timestamp=none \"${DEST_FW_DIR}/libSkiaSharp.framework\" >/dev/null 2>&1 || true\nfi\n\nif [ -d \"${ROOT_DIR}/assets\" ]; then\n    rsync -a --delete \"${ROOT_DIR}/assets/\" \"${DEST_RES_DIR}/assets/\"\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		1A0000120000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1A0000010000000000000001 /* main.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		1A0000180000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+			};
+			name = Debug;
+		};
+		1A0000190000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				SDKROOT = iphoneos;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		1A00001A0000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Lightning/Lightning.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = FNRD9T5NA6;
+				EXCLUDED_ARCHS = x86_64;
+				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"$(SRCROOT)/../vendor/skiasharp/lib/ios-device",
+				);
+				"FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"$(SRCROOT)/../vendor/skiasharp/lib/ios-sim",
+				);
+				INFOPLIST_FILE = Lightning/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"$(SRCROOT)/../zig-out/ios-device/lib",
+				);
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"$(SRCROOT)/../zig-out/ios-sim/lib",
+				);
+				MARKETING_VERSION = 1.0.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-llightning_ios",
+					"-lzsh_embedded",
+					"-ltoybox_embedded",
+					"-framework",
+					libSkiaSharp,
+					"-framework",
+					UIKit,
+					"-framework",
+					Foundation,
+					"-framework",
+					Metal,
+					"-framework",
+					QuartzCore,
+					"-framework",
+					CoreGraphics,
+					"-framework",
+					CoreText,
+					"-framework",
+					CoreFoundation,
+					"-framework",
+					AVFoundation,
+					"-lc++",
+					"-lobjc",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.lightning.editor;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		1A00001B0000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Lightning/Lightning.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = FNRD9T5NA6;
+				EXCLUDED_ARCHS = x86_64;
+				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"$(SRCROOT)/../vendor/skiasharp/lib/ios-device",
+				);
+				"FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"$(SRCROOT)/../vendor/skiasharp/lib/ios-sim",
+				);
+				INFOPLIST_FILE = Lightning/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"$(SRCROOT)/../zig-out/ios-device/lib",
+				);
+				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"$(SRCROOT)/../zig-out/ios-sim/lib",
+				);
+				MARKETING_VERSION = 1.0.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-llightning_ios",
+					"-lzsh_embedded",
+					"-ltoybox_embedded",
+					"-framework",
+					libSkiaSharp,
+					"-framework",
+					UIKit,
+					"-framework",
+					Foundation,
+					"-framework",
+					Metal,
+					"-framework",
+					QuartzCore,
+					"-framework",
+					CoreGraphics,
+					"-framework",
+					CoreText,
+					"-framework",
+					CoreFoundation,
+					"-framework",
+					AVFoundation,
+					"-lc++",
+					"-lobjc",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.lightning.editor;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		1A0000150000000000000001 /* Build configuration list for PBXNativeTarget "Lightning" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1A00001A0000000000000001 /* Debug */,
+				1A00001B0000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		1A0000170000000000000001 /* Build configuration list for PBXProject "Lightning" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1A0000180000000000000001 /* Debug */,
+				1A0000190000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 1A0000160000000000000001 /* Project object */;
+}

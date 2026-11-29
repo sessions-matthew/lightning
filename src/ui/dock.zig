@@ -550,8 +550,16 @@ fn renderSplitTreeNode(
             );
             if (uic.pass == .input and sash.dragging) {
                 const new_r = (uic.mouse_y - rect.top - 2.5) / usable_h;
-                tree.nodes[node_idx].ratio = std.math.clamp(new_r, opts.min_ratio, opts.max_ratio);
-                uic.invalidateWindow();
+                const clamped_r = std.math.clamp(new_r, opts.min_ratio, opts.max_ratio);
+                if (clamped_r != tree.nodes[node_idx].ratio) {
+                    tree.nodes[node_idx].ratio = clamped_r;
+                    if (uic.reconciler != null) {
+                        uic.notifyStateChanged();
+                        uic.markDirty(sash.rect);
+                    } else {
+                        uic.invalidateWindow();
+                    }
+                }
             }
 
             const second_h: f32 = @max(1.0, usable_h - first_h);
@@ -574,8 +582,16 @@ fn renderSplitTreeNode(
         );
         if (uic.pass == .input and sash.dragging) {
             const new_r = (uic.mouse_x - rect.left - 2.5) / @max(1.0, avail_w - 5.0);
-            tree.nodes[node_idx].ratio = std.math.clamp(new_r, opts.min_ratio, opts.max_ratio);
-            uic.invalidateWindow();
+            const clamped_r = std.math.clamp(new_r, opts.min_ratio, opts.max_ratio);
+            if (clamped_r != tree.nodes[node_idx].ratio) {
+                tree.nodes[node_idx].ratio = clamped_r;
+                if (uic.reconciler != null) {
+                    uic.notifyStateChanged();
+                    uic.markDirty(sash.rect);
+                } else {
+                    uic.invalidateWindow();
+                }
+            }
         }
 
         renderSplitTreeNode(uic, tree, node.second, pane_count, .fill, avail_h, opts, depth + 1, ctx, buildLeafFn);

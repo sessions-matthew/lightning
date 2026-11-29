@@ -14,6 +14,7 @@ pub const fs_util = @import("fs_util.zig");
 pub const lsp = @import("lsp_client.zig");
 pub const posix_poller = @import("posix_poller.zig");
 const state_store = @import("state_store.zig");
+const wasm_plugin_guest = @import("wasm_plugin_guest.zig");
 
 pub const InlineString = state_store.InlineString;
 pub const computeTypeHash = state_store.computeTypeHash;
@@ -136,6 +137,22 @@ pub const UiBuilder = struct {
 
     pub fn monoLabel(self: UiBuilder, text: []const u8) void {
         self.vtable.label(self.host, abi.AbiSlice.fromZig(text), 2);
+    }
+
+    pub fn monoMutedLabel(self: UiBuilder, text: []const u8) void {
+        self.vtable.label(self.host, abi.AbiSlice.fromZig(text), 4);
+    }
+
+    pub fn monoWarnLabel(self: UiBuilder, text: []const u8) void {
+        self.vtable.label(self.host, abi.AbiSlice.fromZig(text), 5);
+    }
+
+    pub fn monoErrorLabel(self: UiBuilder, text: []const u8) void {
+        self.vtable.label(self.host, abi.AbiSlice.fromZig(text), 6);
+    }
+
+    pub fn monoAccentLabel(self: UiBuilder, text: []const u8) void {
+        self.vtable.label(self.host, abi.AbiSlice.fromZig(text), 7);
     }
 
     pub fn sectionLabel(self: UiBuilder, text: []const u8) void {
@@ -284,6 +301,37 @@ pub const UiBuilder = struct {
             abi.AbiSlice.fromZig(raw_bytes),
             height,
         );
+    }
+
+    /// Computes the visible index slice `[first, end)` and top/bottom `spacer` heights for a uniform
+    /// vertical list of `item_count` rows with step `item_step_y` inside the active scroll viewport.
+    pub fn computeVirtualRange(self: UiBuilder, item_count: usize, item_step_y: f32, overscan: usize) abi.VirtualRangeV1 {
+        var out = abi.VirtualRangeV1{};
+        self.vtable.compute_virtual_range(self.host, item_count, item_step_y, overscan, &out);
+        return out;
+    }
+
+    pub const GaugeAccent = enum(u8) {
+        default = 0,
+        green = 1,
+        amber = 2,
+        blue = 3,
+        red = 4,
+    };
+
+    pub fn ringGauge(self: UiBuilder, label_text: []const u8, value_text: []const u8, ratio: f32, accent: GaugeAccent, diameter: f32) void {
+        self.vtable.ring_gauge(
+            self.host,
+            abi.AbiSlice.fromZig(label_text),
+            abi.AbiSlice.fromZig(value_text),
+            ratio,
+            @intFromEnum(accent),
+            diameter,
+        );
+    }
+
+    pub fn thinProgressBar(self: UiBuilder, ratio: f32, accent: GaugeAccent, width: f32, height: f32) void {
+        self.vtable.progress_bar(self.host, ratio, @intFromEnum(accent), width, height);
     }
 };
 
@@ -435,6 +483,11 @@ pub const PluginContext = struct {
         return self.api.open_file_path(self.host, abi.AbiSlice.fromZig(path));
     }
 
+    /// Returns the active workspace root directory path (or `"."` if no workspace folder is open).
+    pub fn workspaceRoot(self: *PluginContext) []const u8 {
+        return self.api.get_workspace_root(self.host).toZig();
+    }
+
     /// Synchronizes open host buffers with Git working-tree operations (`save_dirty` before stage/commit,
     /// `reload_from_disk` after discarding changes, and triggers a host git status refresh).
     pub fn syncWorkspaceGit(self: *PluginContext, save_dirty: bool, reload_from_disk: bool) void {
@@ -485,6 +538,16 @@ pub const PluginContext = struct {
         return out_buf[0..@min(count, out_buf.len)];
     }
 
+    /// Enables or disables the breakpoint at `index` in the shared host breakpoint store.
+    pub fn setBreakpointEnabled(self: *PluginContext, index: usize, enabled: bool) void {
+        self.api.set_breakpoint_enabled(self.host, index, enabled);
+    }
+
+    /// Removes the breakpoint at `index` from the shared host breakpoint store.
+    pub fn removeBreakpointAt(self: *PluginContext, index: usize) void {
+        self.api.remove_breakpoint_at(self.host, index);
+    }
+
     /// Updates the active debugger execution line highlight in the code editor and optionally opens/scrolls to `file_path:line_1based`.
     pub fn setDebugLocation(
         self: *PluginContext,
@@ -503,7 +566,45 @@ pub const PluginContext = struct {
             jump_to_line,
         );
     }
+
+    pub fn openSpecialBuffer(self: *PluginContext, kind: abi.PluginSpecialBufferKind, split_to_side: bool) void {
+        self.api.open_special_buffer(self.host, @intFromEnum(kind), split_to_side);
+    }
+
+    pub fn setDebugVirtualTexts(self: *PluginContext, file_path: []const u8, items: []const abi.DebugVirtualTextV1) void {
+        self.api.set_debug_virtual_texts(
+            self.host,
+            abi.AbiSlice.fromZig(file_path),
+            if (items.len > 0) items.ptr else null,
+            items.len,
+        );
+    }
+
+    pub fn setDebugVars(self: *PluginContext, items: []const abi.DebugVarV1) void {
+        self.api.set_debug_vars(
+            self.host,
+            if (items.len > 0) items.ptr else null,
+            items.len,
+        );
+    }
+
+    pub fn pendingDebugHoverExpr(self: *PluginContext) []const u8 {
+        return self.api.get_debug_hover_expr(self.host).toZig();
+    }
+
+    pub fn setDebugHoverResult(self: *PluginContext, expr: []const u8, value: []const u8, type_name: []const u8) void {
+        self.api.set_debug_hover_result(
+            self.host,
+            abi.AbiSlice.fromZig(expr),
+            abi.AbiSlice.fromZig(value),
+            abi.AbiSlice.fromZig(type_name),
+        );
+    }
 };
+
+pub const SpecialBufferKind = abi.PluginSpecialBufferKind;
+pub const DebugVirtualText = abi.DebugVirtualTextV1;
+pub const DebugVar = abi.DebugVarV1;
 
 pub const PluginSpec = struct {
     id: []const u8,
@@ -527,7 +628,10 @@ pub const PluginSpec = struct {
 
     render_sidebar: ?*const fn (ctx: *PluginContext) void = null,
     render_bottom_panel: ?*const fn (ctx: *PluginContext) void = null,
+    render_bottom_panel_header: ?*const fn (ctx: *PluginContext) void = null,
     render_status_bar: ?*const fn (ctx: *PluginContext) void = null,
+    render_special_buffer: ?*const fn (ctx: *PluginContext, kind: abi.PluginSpecialBufferKind, height: f32) void = null,
+    get_special_buffer_mode_info: ?*const fn (ctx: *PluginContext, kind: abi.PluginSpecialBufferKind) []const u8 = null,
 };
 
 /// Constructs a compile-time `abi.EditorPluginV1` descriptor from an idiomatic `PluginSpec`.
@@ -573,6 +677,43 @@ pub fn createPluginDescriptor(comptime spec: PluginSpec) abi.EditorPluginV1 {
                 }
             }.cb;
         }
+
+        fn wrapSpecialBufferRender(comptime f: ?*const fn (*PluginContext, abi.PluginSpecialBufferKind, f32) void) ?abi.PluginSpecialBufferRenderFn {
+            const fn_ptr = f orelse return null;
+            return &struct {
+                fn cb(host: *anyopaque, api: *const abi.EditorHostApiV1, kind_raw: u8, height: f32) callconv(.c) void {
+                    var ctx = PluginContext.init(host, api);
+                    const kind: abi.PluginSpecialBufferKind = switch (kind_raw) {
+                        0 => .disassembly,
+                        1 => .memory_hex,
+                        2 => .svd,
+                        3 => .freertos,
+                        else => .disassembly,
+                    };
+                    fn_ptr(&ctx, kind, height);
+                }
+            }.cb;
+        }
+
+        fn wrapSpecialBufferMode(comptime f: ?*const fn (*PluginContext, abi.PluginSpecialBufferKind) []const u8) ?abi.PluginSpecialBufferModeFn {
+            const fn_ptr = f orelse return null;
+            return &struct {
+                fn cb(host: *anyopaque, api: *const abi.EditorHostApiV1, kind_raw: u8, buf_ptr: [*]u8, buf_cap: usize) callconv(.c) usize {
+                    var ctx = PluginContext.init(host, api);
+                    const kind: abi.PluginSpecialBufferKind = switch (kind_raw) {
+                        0 => .disassembly,
+                        1 => .memory_hex,
+                        2 => .svd,
+                        3 => .freertos,
+                        else => .disassembly,
+                    };
+                    const s = fn_ptr(&ctx, kind);
+                    const n = @min(s.len, buf_cap);
+                    if (n > 0) @memcpy(buf_ptr[0..n], s[0..n]);
+                    return n;
+                }
+            }.cb;
+        }
     };
 
     const caps = abi.PluginCapabilities{
@@ -607,7 +748,10 @@ pub fn createPluginDescriptor(comptime spec: PluginSpec) abi.EditorPluginV1 {
         .on_buffer_save = Wrapper.wrapBufferInfo(spec.on_buffer_save),
         .render_sidebar = Wrapper.wrapHook(spec.render_sidebar),
         .render_bottom_panel = Wrapper.wrapHook(spec.render_bottom_panel),
+        .render_bottom_panel_header = Wrapper.wrapHook(spec.render_bottom_panel_header),
         .render_status_bar = Wrapper.wrapHook(spec.render_status_bar),
+        .render_special_buffer = Wrapper.wrapSpecialBufferRender(spec.render_special_buffer),
+        .get_special_buffer_mode_info = Wrapper.wrapSpecialBufferMode(spec.get_special_buffer_mode_info),
     };
 }
 
@@ -621,6 +765,9 @@ pub fn exportEditorPlugin(comptime spec: PluginSpec) void {
         }
     };
 
+    if (comptime @import("builtin").cpu.arch.isWasm()) {
+        wasm_plugin_guest.exportWasmPlugin(Exported.descriptor);
+    }
     @export(&Exported.entry, .{ .name = abi.PLUGIN_ENTRY_SYMBOL, .linkage = .strong });
 }
 
@@ -930,4 +1077,228 @@ pub fn exportLspLanguagePlugin(comptime spec: LspPluginSpec) void {
         .render_bottom_panel = spec.render_bottom_panel,
         .render_status_bar = &Gen.renderStatusBar,
     });
+}
+
+test "PluginSDK: ABI v2 descriptor, workspaceRoot, breakpoint helpers, and expanded toolbar icons" {
+    const Dummy = struct {
+        const MockHost = struct {
+            ws_root: []const u8 = "/tmp/my_ws",
+            bp_enabled: [2]bool = .{ true, true },
+            bp_count: usize = 2,
+            last_icon: ?PluginToolbarIcon = null,
+        };
+
+        fn noopAlloc(_: *anyopaque, _: usize, _: u8) callconv(.c) ?[*]u8 {
+            return null;
+        }
+        fn noopState(_: *anyopaque, _: abi.AbiSlice, _: usize, _: u8, _: u64, init_out: *bool) callconv(.c) [*]u8 {
+            init_out.* = true;
+            const S = struct {
+                var buf: [16]u8 = @splat(0);
+            };
+            return &S.buf;
+        }
+        fn noopBuf(_: *anyopaque, _: *abi.BufferInfoV1) callconv(.c) bool {
+            return false;
+        }
+        fn noopLineRange(_: *anyopaque, _: u32, _: u32) callconv(.c) abi.LineRangeV1 {
+            return .{};
+        }
+        fn noopOffsetToLc(_: *anyopaque, _: u32, _: usize, _: *u32, _: *u32) callconv(.c) void {}
+        fn noopReplace(_: *anyopaque, _: u32, _: usize, _: usize, _: abi.AbiSlice) callconv(.c) bool {
+            return false;
+        }
+        fn noopCursor(_: *anyopaque, _: u32, _: usize, _: usize) callconv(.c) void {}
+        fn noopRegCmd(_: *anyopaque, _: abi.AbiSlice, _: abi.AbiSlice, _: abi.AbiSlice, _: abi.AbiSlice) callconv(.c) bool {
+            return true;
+        }
+        fn noopComp(_: *anyopaque, _: u32, _: usize, _: ?[*]const abi.CompletionItemV1, _: usize) callconv(.c) void {}
+        fn noopWave(_: *anyopaque, _: abi.AbiSlice, _: bool) callconv(.c) void {}
+        fn noopPdf(_: *anyopaque, _: abi.AbiSlice, _: abi.AbiSlice, _: bool) callconv(.c) void {}
+        fn noopDiff(_: *anyopaque, _: abi.AbiSlice, _: abi.AbiSlice, _: bool, _: bool) callconv(.c) void {}
+        fn noopOpen(_: *anyopaque, _: abi.AbiSlice) callconv(.c) bool {
+            return false;
+        }
+        fn getWsRoot(host_ptr: *anyopaque) callconv(.c) abi.AbiSlice {
+            const h: *MockHost = @ptrCast(@alignCast(host_ptr));
+            return abi.AbiSlice.fromZig(h.ws_root);
+        }
+        fn noopSyncGit(_: *anyopaque, _: bool, _: bool) callconv(.c) void {}
+        fn noopGetGit(_: *anyopaque, _: *abi.GitStatusSnapshotV1) callconv(.c) bool {
+            return false;
+        }
+        fn noopGitAct(_: *anyopaque, _: abi.GitActionV1, _: abi.AbiSlice) callconv(.c) bool {
+            return false;
+        }
+        fn noopTerm(_: *anyopaque, _: abi.AbiSlice) callconv(.c) void {}
+        fn noopVoid(_: *anyopaque) callconv(.c) void {}
+        fn noopMsg(_: *anyopaque, _: abi.AbiSlice) callconv(.c) void {}
+        fn noopBpToggle(_: *anyopaque, _: abi.AbiSlice, _: u32) callconv(.c) bool {
+            return false;
+        }
+        fn noopGetBps(_: *anyopaque, _: ?[*]abi.BreakpointV1, _: usize) callconv(.c) usize {
+            return 0;
+        }
+        fn setBpEnabled(host_ptr: *anyopaque, idx: usize, en: bool) callconv(.c) void {
+            const h: *MockHost = @ptrCast(@alignCast(host_ptr));
+            if (idx < h.bp_count) h.bp_enabled[idx] = en;
+        }
+        fn removeBpAt(host_ptr: *anyopaque, idx: usize) callconv(.c) void {
+            const h: *MockHost = @ptrCast(@alignCast(host_ptr));
+            if (idx < h.bp_count) {
+                var j = idx;
+                while (j + 1 < h.bp_count) : (j += 1) {
+                    h.bp_enabled[j] = h.bp_enabled[j + 1];
+                }
+                h.bp_count -= 1;
+            }
+        }
+        fn noopDbgLoc(_: *anyopaque, _: bool, _: bool, _: abi.AbiSlice, _: u32, _: bool) callconv(.c) void {}
+        fn noopOpenSpecial(_: *anyopaque, _: u8, _: bool) callconv(.c) void {}
+        fn noopDbgVt(_: *anyopaque, _: abi.AbiSlice, _: ?[*]const abi.DebugVirtualTextV1, _: usize) callconv(.c) void {}
+        fn noopDbgVars(_: *anyopaque, _: ?[*]const abi.DebugVarV1, _: usize) callconv(.c) void {}
+        fn noopGetHover(_: *anyopaque) callconv(.c) abi.AbiSlice {
+            return .{};
+        }
+        fn noopSetHover(_: *anyopaque, _: abi.AbiSlice, _: abi.AbiSlice, _: abi.AbiSlice) callconv(.c) void {}
+        fn uiPass(_: *anyopaque) callconv(.c) u8 {
+            return 0;
+        }
+        fn uiBox(_: *anyopaque, _: f32, _: f32, _: f32, _: f32) callconv(.c) void {}
+        fn uiScroll(_: *anyopaque, _: abi.AbiSlice, _: f32, _: f32, _: f32, _: f32) callconv(.c) void {}
+        fn uiTwoF(_: *anyopaque, _: f32, _: f32) callconv(.c) void {}
+        fn uiSlice(_: *anyopaque, _: abi.AbiSlice) callconv(.c) void {}
+        fn uiLabel(_: *anyopaque, _: abi.AbiSlice, _: u8) callconv(.c) void {}
+        fn uiBtn(_: *anyopaque, _: abi.AbiSlice, _: f32, _: f32) callconv(.c) bool {
+            return false;
+        }
+        fn uiIconBtn(host_ptr: *anyopaque, _: abi.AbiSlice, icon: PluginToolbarIcon, _: f32, _: f32, _: bool) callconv(.c) bool {
+            const h: *MockHost = @ptrCast(@alignCast(host_ptr));
+            h.last_icon = icon;
+            return true;
+        }
+        fn uiDrop(_: *anyopaque, _: abi.AbiSlice, _: abi.AbiSlice, _: f32, _: f32, _: bool) callconv(.c) bool {
+            return false;
+        }
+        fn uiResDrop(_: *anyopaque, _: f32) callconv(.c) bool {
+            return false;
+        }
+        fn uiSec(_: *anyopaque, _: abi.AbiSlice, _: *bool, _: abi.AbiSlice) callconv(.c) bool {
+            return false;
+        }
+        fn uiSecAct(_: *anyopaque, _: abi.AbiSlice, _: *bool, _: abi.AbiSlice, _: abi.AbiSlice) callconv(.c) u8 {
+            return 0;
+        }
+        fn uiTree(_: *anyopaque, _: abi.AbiSlice, _: u8, _: *bool, _: abi.AbiSlice) callconv(.c) bool {
+            return false;
+        }
+        fn uiChip(_: *anyopaque, _: abi.AbiSlice, _: bool) callconv(.c) bool {
+            return false;
+        }
+        fn uiList(_: *anyopaque, _: abi.AbiSlice, _: abi.AbiSlice, _: bool) callconv(.c) bool {
+            return false;
+        }
+        fn uiListEx(_: *anyopaque, _: abi.AbiSlice, _: abi.AbiSlice, _: abi.AbiSlice, _: abi.AbiSlice, _: abi.AbiSlice, _: u8, _: bool, _: u8) callconv(.c) u8 {
+            return 0;
+        }
+        fn uiTf(_: *anyopaque, _: abi.AbiSlice, _: [*]u8, _: *usize, _: usize, _: abi.AbiSlice) callconv(.c) u8 {
+            return 0;
+        }
+        fn uiTa(_: *anyopaque, _: abi.AbiSlice, _: [*]u8, _: *usize, _: usize, _: abi.AbiSlice, _: f32) callconv(.c) u8 {
+            return 0;
+        }
+        fn uiWave(_: *anyopaque, _: abi.AbiSlice, _: abi.AbiSlice, _: f32) callconv(.c) void {}
+        fn uiPdf(_: *anyopaque, _: abi.AbiSlice, _: abi.AbiSlice, _: abi.AbiSlice, _: f32) callconv(.c) void {}
+        fn uiVirt(_: *anyopaque, _: usize, _: f32, _: usize, _: *abi.VirtualRangeV1) callconv(.c) void {}
+        fn uiRingGauge(_: *anyopaque, _: abi.AbiSlice, _: abi.AbiSlice, _: f32, _: u8, _: f32) callconv(.c) void {}
+        fn uiProgressBar(_: *anyopaque, _: f32, _: u8, _: f32, _: f32) callconv(.c) void {}
+    };
+
+    const desc = createPluginDescriptor(.{
+        .id = "sdk.v2_test",
+        .display_name = "SDK V2 Test",
+    });
+    try std.testing.expectEqual(@as(u32, 2), desc.manifest.abi_version);
+
+    const ui_vt = abi.PluginUiApiV1{
+        .get_pass = Dummy.uiPass,
+        .begin_column = Dummy.uiBox,
+        .begin_row = Dummy.uiBox,
+        .end_box = Dummy.noopVoid,
+        .begin_scroll_panel = Dummy.uiScroll,
+        .end_scroll_panel = Dummy.noopVoid,
+        .spacer = Dummy.uiTwoF,
+        .divider = Dummy.noopVoid,
+        .push_id = Dummy.uiSlice,
+        .pop_id = Dummy.noopVoid,
+        .label = Dummy.uiLabel,
+        .button = Dummy.uiBtn,
+        .toolbar_icon_btn = Dummy.uiIconBtn,
+        .dropdown_select = Dummy.uiDrop,
+        .reserve_dropdown_overlay = Dummy.uiResDrop,
+        .begin_dropdown_overlay = Dummy.noopVoid,
+        .end_dropdown_overlay = Dummy.noopVoid,
+        .collapsible_section = Dummy.uiSec,
+        .collapsible_section_with_action = Dummy.uiSecAct,
+        .tree_folder_node = Dummy.uiTree,
+        .chip = Dummy.uiChip,
+        .list_item = Dummy.uiList,
+        .list_item_ex = Dummy.uiListEx,
+        .text_field = Dummy.uiTf,
+        .text_area = Dummy.uiTa,
+        .markdown = Dummy.uiSlice,
+        .waveform_view = Dummy.uiWave,
+        .pdf_view = Dummy.uiPdf,
+        .compute_virtual_range = Dummy.uiVirt,
+        .ring_gauge = Dummy.uiRingGauge,
+        .progress_bar = Dummy.uiProgressBar,
+    };
+
+    const host_vt = abi.EditorHostApiV1{
+        .frame_alloc = Dummy.noopAlloc,
+        .use_state_raw = Dummy.noopState,
+        .get_active_buffer = Dummy.noopBuf,
+        .get_line_range = Dummy.noopLineRange,
+        .offset_to_line_col = Dummy.noopOffsetToLc,
+        .replace_buffer_range = Dummy.noopReplace,
+        .set_cursor_and_scroll = Dummy.noopCursor,
+        .register_command = Dummy.noopRegCmd,
+        .set_completions = Dummy.noopComp,
+        .open_waveform_preview = Dummy.noopWave,
+        .open_pdf_preview = Dummy.noopPdf,
+        .open_git_diff = Dummy.noopDiff,
+        .open_file_path = Dummy.noopOpen,
+        .get_workspace_root = Dummy.getWsRoot,
+        .sync_workspace_git = Dummy.noopSyncGit,
+        .get_git_status = Dummy.noopGetGit,
+        .git_action = Dummy.noopGitAct,
+        .run_terminal_command = Dummy.noopTerm,
+        .toggle_bottom_panel = Dummy.noopVoid,
+        .set_status_notice = Dummy.noopMsg,
+        .request_continuous_redraw = Dummy.noopVoid,
+        .toggle_breakpoint = Dummy.noopBpToggle,
+        .clear_breakpoints = Dummy.noopVoid,
+        .get_breakpoints = Dummy.noopGetBps,
+        .set_breakpoint_enabled = Dummy.setBpEnabled,
+        .remove_breakpoint_at = Dummy.removeBpAt,
+        .set_debug_location = Dummy.noopDbgLoc,
+        .open_special_buffer = Dummy.noopOpenSpecial,
+        .set_debug_virtual_texts = Dummy.noopDbgVt,
+        .ui = &ui_vt,
+        .set_debug_vars = Dummy.noopDbgVars,
+        .get_debug_hover_expr = Dummy.noopGetHover,
+        .set_debug_hover_result = Dummy.noopSetHover,
+    };
+
+    var host = Dummy.MockHost{};
+    var ctx = PluginContext.init(&host, &host_vt);
+    try std.testing.expectEqual(@as(u32, 2), host_vt.abi_version);
+    try std.testing.expectEqualStrings("/tmp/my_ws", ctx.workspaceRoot());
+    ctx.setBreakpointEnabled(0, false);
+    try std.testing.expect(!host.bp_enabled[0]);
+    ctx.removeBreakpointAt(0);
+    try std.testing.expectEqual(@as(usize, 1), host.bp_count);
+    try std.testing.expect(host.bp_enabled[0]);
+    try std.testing.expect(ctx.ui.toolbarIconBtn("##bolt", .bolt, 20, 20, true));
+    try std.testing.expectEqual(PluginToolbarIcon.bolt, host.last_icon.?);
 }

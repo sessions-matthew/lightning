@@ -1095,7 +1095,7 @@ pub fn renderVideoPlayer(
     }
 
     // Advance playback clock (CPU state pass only for strict two-phase layout determinism)
-    if (uic.pass == .input) {
+    if (uic.pass == .input and !uic.in_settle_pass) {
         const now_ns = platform.objc.getMonotonicNs();
         if (view.is_playing) {
             if (comptime is_macos) {
@@ -1238,6 +1238,34 @@ pub fn renderVideoPlayer(
 
         if (view.is_playing) {
             uic.markDirty(full_r);
+        }
+
+        if (uic.reconciler != null) {
+            uic.recordReconcilerWidget(
+                resolved.wid,
+                full_r,
+                root.hashValueFields(.{
+                    view.is_playing,
+                    view.current_time,
+                    view.duration,
+                    view.volume,
+                    view.muted,
+                    view.playback_rate,
+                    view.looping,
+                    view.aspect_ratio,
+                    view.cached_frame_time,
+                    view.metadata.width,
+                    view.metadata.height,
+                    options.file_path,
+                    uic.isHovered(aspect_btn_r),
+                    uic.isHovered(play_btn_r),
+                    uic.isHovered(step_bwd_r),
+                    uic.isHovered(step_fwd_r),
+                    uic.isHovered(rate_btn_r),
+                    uic.isHovered(loop_btn_r),
+                    uic.isHovered(mute_btn_r),
+                }),
+            );
         }
     }
 
@@ -1630,8 +1658,8 @@ fn renderBottomTransport(
     }
 
     // 3. Step ±1 frame buttons
-    drawPillButton(uic, step_bwd_r, "⏮", uic.isHovered(step_bwd_r), false);
-    drawPillButton(uic, step_fwd_r, "⏭", uic.isHovered(step_fwd_r), false);
+    drawPillIconButton(uic, step_bwd_r, .step_backward, uic.isHovered(step_bwd_r), false);
+    drawPillIconButton(uic, step_fwd_r, .step_forward, uic.isHovered(step_fwd_r), false);
 
     // 4. Playback rate button
     var rate_buf: [16]u8 = undefined;
@@ -1653,12 +1681,8 @@ fn renderBottomTransport(
     _ = uic.drawTextCached(uic.font_mono, time_display, loop_r.right + 14.0, play_r.top + 16.0);
 
     // 7. Volume control (Mute + Slider)
-    const mute_hovered = uic.isHovered(mute_r);
-    uic.paint.setColor(if (mute_hovered) Color.rgb(51, 65, 85) else Color.rgb(30, 41, 59));
-    uic.canvas.drawRoundRect(mute_r, 4.0, 4.0, uic.paint);
-    const mute_icon = if (view.muted or view.volume < 0.01) "🔇" else "🔊";
-    uic.paint.setColor(Color.rgb(241, 245, 249));
-    _ = uic.drawTextCached(uic.font_body, mute_icon, mute_r.left + 6.0, mute_r.top + 17.0);
+    const is_muted = view.muted or view.volume < 0.01;
+    drawPillIconButton(uic, mute_r, if (is_muted) .volume_mute else .volume_high, uic.isHovered(mute_r), is_muted);
 
     uic.paint.setColor(Color.rgb(30, 41, 59));
     uic.canvas.drawRoundRect(vol_r, 4.0, 4.0, uic.paint);
@@ -1687,10 +1711,30 @@ fn drawPillButton(uic: *Context, r: c.sk_rect_t, text: []const u8, hovered: bool
     uic.canvas.drawRoundRect(r, 4.0, 4.0, uic.paint);
 
     uic.paint.setStyle(.fill);
-    uic.paint.setColor(if (active) Color.rgb(255, 255, 255) else Color.rgb(226, 232, 240));
+    uic.paint.setColor(if (active or hovered) Color.rgb(255, 255, 255) else Color.rgb(226, 232, 240));
     const tw = uic.measureTextCached(uic.font_body, text);
     const tx = r.left + (rectW(r) - tw) * 0.5;
     _ = uic.drawTextCached(uic.font_body, text, tx, r.top + 16.0);
+}
+
+fn drawPillIconButton(uic: *Context, r: c.sk_rect_t, icon: root.Icon, hovered: bool, active: bool) void {
+    uic.paint.setStyle(.fill);
+    if (active) {
+        uic.paint.setColor(Color.rgb(194, 65, 12));
+    } else if (hovered) {
+        uic.paint.setColor(Color.rgb(51, 65, 85));
+    } else {
+        uic.paint.setColor(Color.rgb(30, 41, 59));
+    }
+    uic.canvas.drawRoundRect(r, 4.0, 4.0, uic.paint);
+
+    uic.paint.setStyle(.stroke);
+    uic.paint.setStrokeWidth(1.0);
+    uic.paint.setColor(if (active) Color.rgb(251, 146, 60) else Color.argb(60, 148, 163, 184));
+    uic.canvas.drawRoundRect(r, 4.0, 4.0, uic.paint);
+
+    const fg = if (active or hovered) Color.rgb(255, 255, 255) else Color.rgb(226, 232, 240);
+    uic.drawIcon(icon, r, fg);
 }
 
 fn formatSmpteTimecode(secs_f: f64, fps_f: f32, buf: *[24]u8) []const u8 {

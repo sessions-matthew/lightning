@@ -9,6 +9,8 @@ const fs_util = @import("fs_util.zig");
 const objc = @import("macos/objc.zig");
 const PlatformContext = app_api.PlatformContext;
 const is_windows = (builtin.os.tag == .windows);
+const is_wasm = builtin.cpu.arch.isWasm();
+const no_unix_sock = is_windows or is_wasm;
 
 /// Supported automated non-interactive interaction scenarios for headless benchmarking.
 pub const ScenarioKind = enum {
@@ -687,7 +689,7 @@ pub fn runScenarioTick(scenario: ScenarioKind, frame: u64, ctx: *PlatformContext
 // Live Out-of-Band Performance Debug Socket Server & Attach Client
 // ============================================================================
 
-const posix_sock = if (!is_windows) struct {
+const posix_sock = if (!no_unix_sock) struct {
     pub const AF_UNIX: c_int = 1;
     pub const SOCK_STREAM: c_int = 1;
     pub const F_GETFL: c_int = 3;
@@ -726,7 +728,7 @@ const posix_sock = if (!is_windows) struct {
 } else struct {};
 
 fn setSocketNonBlockingAndNoSigpipe(fd: c_int) void {
-    if (comptime is_windows) return;
+    if (comptime no_unix_sock) return;
     if (comptime builtin.os.tag == .macos) {
         var one: c_int = 1;
         _ = posix_sock.setsockopt(fd, posix_sock.SOL_SOCKET, posix_sock.SO_NOSIGPIPE, &one, @sizeOf(c_int));
@@ -738,7 +740,7 @@ fn setSocketNonBlockingAndNoSigpipe(fd: c_int) void {
 }
 
 fn fillSockaddrUn(path: []const u8) ?posix_sock.sockaddr_un {
-    if (comptime is_windows) return null;
+    if (comptime no_unix_sock) return null;
     var addr = posix_sock.sockaddr_un{};
     if (path.len == 0 or path.len >= addr.sun_path.len) return null;
     @memcpy(addr.sun_path[0..path.len], path);
@@ -747,7 +749,7 @@ fn fillSockaddrUn(path: []const u8) ?posix_sock.sockaddr_un {
 }
 
 fn writeAllToSocket(fd: c_int, data: []const u8) void {
-    if (comptime is_windows) return;
+    if (comptime no_unix_sock) return;
     var written: usize = 0;
     var retries: usize = 0;
     while (written < data.len and retries < 50) {
@@ -782,64 +784,66 @@ pub const LiveDebugServer = struct {
     req_len: usize = 0,
 
     pub fn init(allocator: std.mem.Allocator) LiveDebugServer {
-        if (comptime is_windows) {
+        if (comptime no_unix_sock) {
             return .{ .allocator = allocator };
+        } else {
+            const pid = posix_sock.getpid();
+            var path_buf: [100]u8 = undefined;
+            const default_path = std.fmt.bufPrint(&path_buf, "/tmp/lightning-debug-{d}.sock", .{pid}) catch {
+                return .{ .allocator = allocator, .pid = pid };
+            };
+            var srv = initWithPath(allocator, default_path);
+            srv.pid = pid;
+            return srv;
         }
-        const pid = posix_sock.getpid();
-        var path_buf: [100]u8 = undefined;
-        const default_path = std.fmt.bufPrint(&path_buf, "/tmp/lightning-debug-{d}.sock", .{pid}) catch {
-            return .{ .allocator = allocator, .pid = pid };
-        };
-        var srv = initWithPath(allocator, default_path);
-        srv.pid = pid;
-        return srv;
     }
 
     pub fn initWithPath(allocator: std.mem.Allocator, custom_path: []const u8) LiveDebugServer {
         var self = LiveDebugServer{
             .allocator = allocator,
-            .pid = if (comptime !is_windows) posix_sock.getpid() else 0,
+            .pid = if (comptime !no_unix_sock) posix_sock.getpid() else 0,
         };
-        if (comptime is_windows) return self;
+        if (comptime no_unix_sock) return self else {
+            const addr = fillSockaddrUn(custom_path) orelse return self;
+            @memcpy(self.sock_path[0..custom_path.len], custom_path);
+            self.sock_path[custom_path.len] = 0;
+            self.sock_path_len = custom_path.len;
 
-        const addr = fillSockaddrUn(custom_path) orelse return self;
-        @memcpy(self.sock_path[0..custom_path.len], custom_path);
-        self.sock_path[custom_path.len] = 0;
-        self.sock_path_len = custom_path.len;
-
-        _ = posix_sock.unlink(&self.sock_path);
-
-        const fd = posix_sock.socket(posix_sock.AF_UNIX, posix_sock.SOCK_STREAM, 0);
-        if (fd < 0) return self;
-
-        setSocketNonBlockingAndNoSigpipe(fd);
-
-        if (posix_sock.bind(fd, &addr, @sizeOf(posix_sock.sockaddr_un)) != 0) {
-            _ = std.c.close(fd);
-            return self;
-        }
-        if (posix_sock.listen(fd, 8) != 0) {
-            _ = std.c.close(fd);
             _ = posix_sock.unlink(&self.sock_path);
+
+            const fd = posix_sock.socket(posix_sock.AF_UNIX, posix_sock.SOCK_STREAM, 0);
+            if (fd < 0) return self;
+
+            setSocketNonBlockingAndNoSigpipe(fd);
+
+            if (posix_sock.bind(fd, &addr, @sizeOf(posix_sock.sockaddr_un)) != 0) {
+                _ = std.c.close(fd);
+                return self;
+            }
+            if (posix_sock.listen(fd, 8) != 0) {
+                _ = std.c.close(fd);
+                _ = posix_sock.unlink(&self.sock_path);
+                return self;
+            }
+            self.listen_fd = fd;
             return self;
         }
-        self.listen_fd = fd;
-        return self;
     }
 
     pub fn deinit(self: *LiveDebugServer) void {
-        if (comptime is_windows) return;
-        if (self.client_fd >= 0) {
-            _ = std.c.close(self.client_fd);
-            self.client_fd = -1;
-        }
-        if (self.listen_fd >= 0) {
-            _ = std.c.close(self.listen_fd);
-            self.listen_fd = -1;
-        }
-        if (self.sock_path_len > 0) {
-            _ = posix_sock.unlink(&self.sock_path);
-            self.sock_path_len = 0;
+        if (comptime no_unix_sock) return else {
+            if (self.client_fd >= 0) {
+                _ = std.c.close(self.client_fd);
+                self.client_fd = -1;
+            }
+            if (self.listen_fd >= 0) {
+                _ = std.c.close(self.listen_fd);
+                self.listen_fd = -1;
+            }
+            if (self.sock_path_len > 0) {
+                _ = posix_sock.unlink(&self.sock_path);
+                self.sock_path_len = 0;
+            }
         }
     }
 
@@ -855,7 +859,7 @@ pub const LiveDebugServer = struct {
         metrics: *FrameMetricsCollector,
         tracer: *TraceCollector,
     ) bool {
-        if (comptime is_windows) return false;
+        if (comptime no_unix_sock) return false else {
         if (self.listen_fd < 0) return false;
 
         var needs_redraw = false;
@@ -916,6 +920,7 @@ pub const LiveDebugServer = struct {
         }
 
         return needs_redraw;
+        }
     }
 
     pub fn handleCommand(
@@ -1026,6 +1031,56 @@ pub const LiveDebugServer = struct {
             try out.appendSlice(self.allocator, "{\"ok\":true,\"metrics_reset\":true}\n");
             return false;
         }
+        if (std.mem.eql(u8, cmd, "watchdog") or std.mem.startsWith(u8, cmd, "watchdog ")) {
+            const rest = if (cmd.len > "watchdog".len)
+                std.mem.trim(u8, cmd["watchdog".len..], " \t")
+            else
+                "";
+            if (rest.len > 0) {
+                var tok_it = std.mem.tokenizeAny(u8, rest, " \t");
+                const p_str = tok_it.next() orelse "";
+                const new_panic = std.fmt.parseInt(u32, p_str, 10) catch ctx.watchdog_panic_ms;
+                const new_warn = if (tok_it.next()) |w_str|
+                    (std.fmt.parseInt(u32, w_str, 10) catch ctx.watchdog_warn_ms)
+                else
+                    ctx.watchdog_warn_ms;
+                ctx.watchdog_panic_ms = new_panic;
+                ctx.watchdog_warn_ms = new_warn;
+                if (ctx.host_watchdog_ctl) |ctl| {
+                    _ = ctl(PlatformContext.WatchdogCtlUpdateConfig, new_panic, new_warn, null, 0);
+                }
+            }
+            var dir_buf: [512]u8 = @splat(0);
+            const dir_len = if (ctx.host_watchdog_ctl) |ctl|
+                ctl(PlatformContext.WatchdogCtlQueryCrashDir, 0, 0, &dir_buf, dir_buf.len)
+            else
+                0;
+            const crash_dir = dir_buf[0..@min(dir_len, dir_buf.len)];
+            var buf: [768]u8 = undefined;
+            const msg = std.fmt.bufPrint(
+                &buf,
+                "{{\"ok\":true,\"panic_ms\":{d},\"warn_ms\":{d},\"slow_dumps\":{d},\"crash_dir\":\"{s}\"}}\n",
+                .{ ctx.watchdog_panic_ms, ctx.watchdog_warn_ms, ctx.watchdog_slow_dumps, crash_dir },
+            ) catch return false;
+            try out.appendSlice(self.allocator, msg);
+            return false;
+        }
+        if (std.mem.eql(u8, cmd, "dump-state")) {
+            var path_buf: [640]u8 = @splat(0);
+            const path_len = if (ctx.host_watchdog_ctl) |ctl|
+                ctl(PlatformContext.WatchdogCtlManualDump, 0, 0, &path_buf, path_buf.len)
+            else
+                0;
+            if (path_len > 0) {
+                const dumped_path = path_buf[0..@min(path_len, path_buf.len)];
+                var buf: [768]u8 = undefined;
+                const msg = std.fmt.bufPrint(&buf, "{{\"ok\":true,\"path\":\"{s}\"}}\n", .{dumped_path}) catch return false;
+                try out.appendSlice(self.allocator, msg);
+            } else {
+                try out.appendSlice(self.allocator, "{\"ok\":false,\"error\":\"watchdog_unavailable\"}\n");
+            }
+            return false;
+        }
         if (std.mem.eql(u8, cmd, "help")) {
             try out.appendSlice(
                 self.allocator,
@@ -1037,6 +1092,8 @@ pub const LiveDebugServer = struct {
                 \\  trace status           Check active trace recording state and buffered event count
                 \\  trace stop [path]      Stop trace recording and write Perfetto JSON file (default: /tmp/lightning-trace-<pid>.json)
                 \\  overlay [on|off|toggle] Toggle green scissor damage-rect visualization overlay on the live window
+                \\  watchdog [panic [warn]] Query or update render stall watchdog thresholds in ms (0 disables a tier)
+                \\  dump-state             Write an immediate diagnostic JSON state bundle to the crash directory
                 \\  redraw                 Force a full-window repaint on the next frame
                 \\  reset                  Reset collected frame metrics and rolling window counters
                 \\
@@ -1044,10 +1101,10 @@ pub const LiveDebugServer = struct {
             return false;
         }
 
-        var err_buf: [256]u8 = undefined;
+        var err_buf: [384]u8 = undefined;
         const msg = std.fmt.bufPrint(
             &err_buf,
-            "{{\"ok\":false,\"error\":\"unknown_command\",\"command\":\"{s}\",\"hint\":\"Use 'status', 'metrics', 'frames', 'trace start', 'trace stop', 'overlay toggle', 'redraw', 'reset', or 'help'\"}}\n",
+            "{{\"ok\":false,\"error\":\"unknown_command\",\"command\":\"{s}\",\"hint\":\"Use 'status', 'metrics', 'frames', 'trace start', 'trace stop', 'overlay toggle', 'watchdog', 'dump-state', 'redraw', 'reset', or 'help'\"}}\n",
             .{cmd},
         ) catch return false;
         try out.appendSlice(self.allocator, msg);
@@ -1069,7 +1126,14 @@ pub const LiveDebugServer = struct {
         else
             "SLEEPING (0% idle CPU/GPU)";
 
-        var buf: [2048]u8 = undefined;
+        var crash_dir_buf: [512]u8 = @splat(0);
+        const crash_dir_len = if (ctx.host_watchdog_ctl) |ctl|
+            ctl(PlatformContext.WatchdogCtlQueryCrashDir, 0, 0, &crash_dir_buf, crash_dir_buf.len)
+        else
+            0;
+        const crash_dir_slice = if (crash_dir_len > 0) crash_dir_buf[0..@min(crash_dir_len, crash_dir_buf.len)] else "(disabled)";
+
+        var buf: [2560]u8 = undefined;
         const part1 = std.fmt.bufPrint(
             &buf,
             \\================================================================================
@@ -1081,6 +1145,7 @@ pub const LiveDebugServer = struct {
             \\Idle Power State:       {s}
             \\Dirty Scissor Overlay:  {}
             \\Live Perfetto Trace:    {s} ({d} events buffered)
+            \\Stall Watchdog:         panic={d} ms, warn={d} ms, slow_dumps={d} ({s})
             \\
             \\Wakeup & Scissor Damage Health:
             \\  Painted GPU Frames:   {d} (lifetime) / {d} (rolling window)
@@ -1103,6 +1168,10 @@ pub const LiveDebugServer = struct {
                 ctx.show_dirty_overlay,
                 if (tracer.enabled) "RECORDING" else "inactive",
                 tracer.events.items.len,
+                ctx.watchdog_panic_ms,
+                ctx.watchdog_warn_ms,
+                ctx.watchdog_slow_dumps,
+                crash_dir_slice,
                 ctx.frame_count,
                 recent.frame_count,
                 metrics.idle_wakeups,
@@ -1285,13 +1354,6 @@ pub const LiveDebugServer = struct {
             \\    "evictions": {d},
             \\    "hit_ratio_pct": {d:.2}
             \\  }},
-            \\  "gpu_vram": {{
-            \\    "final_bytes": {d},
-            \\    "peak_bytes": {d},
-            \\    "final_resources": {d},
-            \\    "peak_resources": {d}
-            \\  }}
-            \\}}
             \\
         ,
             .{
@@ -1323,13 +1385,37 @@ pub const LiveDebugServer = struct {
                 recent.text_cache.misses,
                 recent.text_cache.evictions,
                 recent.text_cache.hit_ratio_pct,
+            },
+        ) catch return error.BufferTooSmall;
+        try out.appendSlice(self.allocator, part2);
+
+        const part3 = std.fmt.bufPrint(
+            &buf,
+            \\  "watchdog": {{
+            \\    "panic_ms": {d},
+            \\    "warn_ms": {d},
+            \\    "slow_dumps": {d}
+            \\  }},
+            \\  "gpu_vram": {{
+            \\    "final_bytes": {d},
+            \\    "peak_bytes": {d},
+            \\    "final_resources": {d},
+            \\    "peak_resources": {d}
+            \\  }}
+            \\}}
+            \\
+        ,
+            .{
+                ctx.watchdog_panic_ms,
+                ctx.watchdog_warn_ms,
+                ctx.watchdog_slow_dumps,
                 recent.gpu_vram.final_bytes,
                 recent.gpu_vram.peak_bytes,
                 recent.gpu_vram.final_resources,
                 recent.gpu_vram.peak_resources,
             },
         ) catch return error.BufferTooSmall;
-        try out.appendSlice(self.allocator, part2);
+        try out.appendSlice(self.allocator, part3);
     }
 
     fn writeRecentFramesReport(
@@ -1380,7 +1466,7 @@ pub fn queryDebugSocket(
     command: []const u8,
     timeout_ms: i32,
 ) ![]u8 {
-    if (comptime is_windows) return error.UnsupportedPlatform;
+    if (comptime no_unix_sock) return error.UnsupportedPlatform else {
     const addr = fillSockaddrUn(sock_path) orelse return error.InvalidSocketPath;
 
     const fd = posix_sock.socket(posix_sock.AF_UNIX, posix_sock.SOCK_STREAM, 0);
@@ -1433,6 +1519,7 @@ pub fn queryDebugSocket(
 
     if (out.items.len == 0) return error.TimedOut;
     return out.toOwnedSlice(allocator);
+    }
 }
 
 /// Scans `/tmp` for live `lightning-debug-<pid>.sock` sockets, unlinking stale ones from dead processes.
@@ -1442,7 +1529,7 @@ pub fn discoverRunningSockets(allocator: std.mem.Allocator) ![][]u8 {
         for (list.items) |item| allocator.free(item);
         list.deinit(allocator);
     }
-    if (comptime is_windows) return list.toOwnedSlice(allocator);
+    if (comptime no_unix_sock) return list.toOwnedSlice(allocator) else {
 
     const dir = fs_util.opendir("/tmp") orelse return list.toOwnedSlice(allocator);
     defer _ = fs_util.closedir(dir);
@@ -1474,6 +1561,7 @@ pub fn discoverRunningSockets(allocator: std.mem.Allocator) ![][]u8 {
     }
 
     return list.toOwnedSlice(allocator);
+    }
 }
 
 /// Entrypoint for `lightning --attach [pid|sock|list] [command...]`.
@@ -1725,5 +1813,42 @@ test "Profiler: LiveDebugServer Unix domain socket attach, rolling ring buffer, 
         const r_rst = try Helper.roundtrip(std.testing.allocator, &server, test_sock, "reset\n", &pctx, &collector, &tracer);
         defer std.testing.allocator.free(r_rst.resp);
         try std.testing.expectEqual(@as(usize, 0), collector.recent_count);
+    }
+
+    // 7. Query and tune watchdog thresholds & trigger dump-state via hostWatchdogCtlImpl mock
+    {
+        const MockCtl = struct {
+            var dumped: bool = false;
+            fn ctl(action: u32, panic_ms: u32, warn_ms: u32, out_ptr: ?[*]u8, out_cap: usize) callconv(.c) usize {
+                _ = panic_ms;
+                _ = warn_ms;
+                if (action == PlatformContext.WatchdogCtlQueryCrashDir) {
+                    const s = "/tmp/test-crashes";
+                    const n = @min(s.len, out_cap);
+                    if (out_ptr) |p| @memcpy(p[0..n], s[0..n]);
+                    return n;
+                } else if (action == PlatformContext.WatchdogCtlManualDump) {
+                    dumped = true;
+                    const s = "/tmp/test-crashes/manual.json";
+                    const n = @min(s.len, out_cap);
+                    if (out_ptr) |p| @memcpy(p[0..n], s[0..n]);
+                    return n;
+                }
+                return 1;
+            }
+        };
+        pctx.host_watchdog_ctl = &MockCtl.ctl;
+
+        const r_wd = try Helper.roundtrip(std.testing.allocator, &server, test_sock, "watchdog 1500 300\n", &pctx, &collector, &tracer);
+        defer std.testing.allocator.free(r_wd.resp);
+        try std.testing.expectEqual(@as(u32, 1500), pctx.watchdog_panic_ms);
+        try std.testing.expectEqual(@as(u32, 300), pctx.watchdog_warn_ms);
+        try std.testing.expect(std.mem.indexOf(u8, r_wd.resp, "\"panic_ms\":1500") != null);
+        try std.testing.expect(std.mem.indexOf(u8, r_wd.resp, "/tmp/test-crashes") != null);
+
+        const r_ds = try Helper.roundtrip(std.testing.allocator, &server, test_sock, "dump-state\n", &pctx, &collector, &tracer);
+        defer std.testing.allocator.free(r_ds.resp);
+        try std.testing.expect(MockCtl.dumped);
+        try std.testing.expect(std.mem.indexOf(u8, r_ds.resp, "/tmp/test-crashes/manual.json") != null);
     }
 }

@@ -11,56 +11,58 @@ pub const StrokeCap = c.sk_stroke_cap_t;
 pub const StrokeJoin = c.sk_stroke_join_t;
 pub const TileMode = c.sk_shader_tilemode_t;
 
-pub const Paint = struct {
+const guest = @import("wasm_guest_skia.zig");
+
+const NativePaint = struct {
     ptr: *c.sk_paint_t,
 
-    pub fn init() Error!Paint {
+    pub fn init() Error!NativePaint {
         const ptr = c.sk_paint_new() orelse return Error.OutOfMemory;
         return .{ .ptr = ptr };
     }
 
-    pub fn deinit(self: Paint) void {
+    pub fn deinit(self: NativePaint) void {
         c.sk_paint_delete(self.ptr);
     }
 
-    pub fn setAntiAlias(self: Paint, aa: bool) void {
+    pub fn setAntiAlias(self: NativePaint, aa: bool) void {
         c.sk_paint_set_antialias(self.ptr, aa);
     }
 
-    pub fn setColor(self: Paint, color: u32) void {
+    pub fn setColor(self: NativePaint, color: u32) void {
         c.sk_paint_set_color(self.ptr, color);
     }
 
-    pub fn getColor(self: Paint) u32 {
+    pub fn getColor(self: NativePaint) u32 {
         return c.sk_paint_get_color(self.ptr);
     }
 
-    pub fn setStyle(self: Paint, style: PaintStyle) void {
+    pub fn setStyle(self: NativePaint, style: PaintStyle) void {
         c.sk_paint_set_style(self.ptr, style);
     }
 
-    pub fn setStrokeWidth(self: Paint, width: f32) void {
+    pub fn setStrokeWidth(self: NativePaint, width: f32) void {
         c.sk_paint_set_stroke_width(self.ptr, width);
     }
 
-    pub fn setStrokeCap(self: Paint, cap: StrokeCap) void {
+    pub fn setStrokeCap(self: NativePaint, cap: StrokeCap) void {
         c.sk_paint_set_stroke_cap(self.ptr, cap);
     }
 
-    pub fn setStrokeJoin(self: Paint, join: StrokeJoin) void {
+    pub fn setStrokeJoin(self: NativePaint, join: StrokeJoin) void {
         c.sk_paint_set_stroke_join(self.ptr, join);
     }
 
-    pub fn setBlendMode(self: Paint, mode: BlendMode) void {
+    pub fn setBlendMode(self: NativePaint, mode: BlendMode) void {
         c.sk_paint_set_blendmode(self.ptr, mode);
     }
 
-    pub fn setShader(self: Paint, shader: ?Shader) void {
+    pub fn setShader(self: NativePaint, shader: ?NativeShader) void {
         c.sk_paint_set_shader(self.ptr, if (shader) |s| s.ptr else null);
     }
 };
 
-pub const Shader = struct {
+const NativeShader = struct {
     ptr: *c.sk_shader_t,
 
     pub fn initLinearGradient(
@@ -69,7 +71,7 @@ pub const Shader = struct {
         colors: []const u32,
         positions: ?[]const f32,
         tile_mode: TileMode,
-    ) Error!Shader {
+    ) Error!NativeShader {
         const pts: [2]Point = .{ p0, p1 };
         const pos_ptr: ?[*]const f32 = if (positions) |p| p.ptr else null;
         const ptr = c.sk_shader_new_linear_gradient(
@@ -83,7 +85,10 @@ pub const Shader = struct {
         return .{ .ptr = ptr };
     }
 
-    pub fn deinit(self: Shader) void {
+    pub fn deinit(self: NativeShader) void {
         c.sk_shader_unref(self.ptr);
     }
 };
+
+pub const Paint = if (root.is_wasm_guest) guest.Paint else NativePaint;
+pub const Shader = if (root.is_wasm_guest) guest.Shader else NativeShader;

@@ -23,10 +23,33 @@ fn writeFileBytes(path_z: [*:0]const u8, bytes: []const u8) !void {
 const SyntheticStep = struct {
     mouse_x: f32 = 0,
     mouse_y: f32 = 0,
+    mouse_drag_to_x: ?f32 = null,
+    mouse_drag_to_y: ?f32 = null,
     click: bool = false,
+    right_click: bool = false,
+    hover: bool = false,
+    scroll_dy: f32 = 0.0,
     key: ?platform.KeyEvent = null,
     text: []const u8 = "",
+    settle_frames: usize = 1,
 };
+
+fn dispatchFrame(
+    hot_lib: *platform.HotDylib,
+    ctx: *platform.PlatformContext,
+    back_canvas: skia.Canvas,
+    scale: f32,
+) void {
+    _ = back_canvas.save();
+    back_canvas.scale(scale, scale);
+    ctx.canvas = back_canvas.ptr;
+    ctx.force_full_redraw = true;
+    if (hot_lib.app_tick) |tick_fn| _ = tick_fn(ctx);
+    ctx.canvas = null;
+    ctx.clearFrameInput();
+    back_canvas.restore();
+    ctx.frame_count += 1;
+}
 
 fn renderDylibToPng(
     font_mgr: skia.FontMgr,
@@ -70,52 +93,66 @@ fn renderDylibToPng(
     const back_canvas = surface.canvas();
 
     // Frame 0: initial full paint
-    {
-        _ = back_canvas.save();
-        back_canvas.scale(scale, scale);
-        ctx.canvas = back_canvas.ptr;
-        ctx.force_full_redraw = true;
-        if (hot_lib.app_tick) |tick_fn| _ = tick_fn(&ctx);
-        ctx.canvas = null;
-        ctx.clearFrameInput();
-        back_canvas.restore();
-        ctx.frame_count += 1;
-    }
+    dispatchFrame(&hot_lib, &ctx, back_canvas, scale);
 
     for (steps) |step| {
-        if (step.click) {
-            _ = back_canvas.save();
-            back_canvas.scale(scale, scale);
-            ctx.canvas = back_canvas.ptr;
+        if (step.hover and !step.click and !step.right_click and step.mouse_drag_to_x == null and step.scroll_dy == 0.0 and step.key == null and step.text.len == 0) {
+            ctx.mouse_x = step.mouse_x;
+            ctx.mouse_y = step.mouse_y;
+            dispatchFrame(&hot_lib, &ctx, back_canvas, scale);
+        }
+        if (step.mouse_drag_to_x) |drag_x| {
+            const drag_y = step.mouse_drag_to_y orelse step.mouse_y;
             ctx.mouse_x = step.mouse_x;
             ctx.mouse_y = step.mouse_y;
             ctx.mouse_down = true;
             ctx.mouse_pressed = true;
-            ctx.force_full_redraw = true;
-            if (hot_lib.app_tick) |tick_fn| _ = tick_fn(&ctx);
-            ctx.canvas = null;
-            ctx.clearFrameInput();
-            back_canvas.restore();
-            ctx.frame_count += 1;
+            dispatchFrame(&hot_lib, &ctx, back_canvas, scale);
 
-            _ = back_canvas.save();
-            back_canvas.scale(scale, scale);
-            ctx.canvas = back_canvas.ptr;
+            ctx.mouse_x = drag_x;
+            ctx.mouse_y = drag_y;
+            ctx.mouse_down = true;
+            dispatchFrame(&hot_lib, &ctx, back_canvas, scale);
+
+            ctx.mouse_x = drag_x;
+            ctx.mouse_y = drag_y;
+            ctx.mouse_down = false;
+            ctx.mouse_released = true;
+            dispatchFrame(&hot_lib, &ctx, back_canvas, scale);
+        }
+        if (step.click) {
+            ctx.mouse_x = step.mouse_x;
+            ctx.mouse_y = step.mouse_y;
+            ctx.mouse_down = true;
+            ctx.mouse_pressed = true;
+            dispatchFrame(&hot_lib, &ctx, back_canvas, scale);
+
             ctx.mouse_x = step.mouse_x;
             ctx.mouse_y = step.mouse_y;
             ctx.mouse_down = false;
             ctx.mouse_released = true;
-            ctx.force_full_redraw = true;
-            if (hot_lib.app_tick) |tick_fn| _ = tick_fn(&ctx);
-            ctx.canvas = null;
-            ctx.clearFrameInput();
-            back_canvas.restore();
-            ctx.frame_count += 1;
+            dispatchFrame(&hot_lib, &ctx, back_canvas, scale);
+        }
+        if (step.right_click) {
+            ctx.mouse_x = step.mouse_x;
+            ctx.mouse_y = step.mouse_y;
+            ctx.right_mouse_down = true;
+            ctx.right_mouse_pressed = true;
+            dispatchFrame(&hot_lib, &ctx, back_canvas, scale);
+
+            ctx.mouse_x = step.mouse_x;
+            ctx.mouse_y = step.mouse_y;
+            ctx.right_mouse_down = false;
+            ctx.right_mouse_released = true;
+            dispatchFrame(&hot_lib, &ctx, back_canvas, scale);
+        }
+        if (step.scroll_dy != 0.0) {
+            ctx.mouse_x = step.mouse_x;
+            ctx.mouse_y = step.mouse_y;
+            ctx.scroll_dy = step.scroll_dy;
+            dispatchFrame(&hot_lib, &ctx, back_canvas, scale);
         }
         if (step.key != null or step.text.len > 0) {
-            _ = back_canvas.save();
-            back_canvas.scale(scale, scale);
-            ctx.canvas = back_canvas.ptr;
             ctx.mouse_x = step.mouse_x;
             ctx.mouse_y = step.mouse_y;
             if (step.key) |ke| {
@@ -124,12 +161,12 @@ fn renderDylibToPng(
             if (step.text.len > 0) {
                 ctx.pushTextInput(step.text);
             }
-            ctx.force_full_redraw = true;
-            if (hot_lib.app_tick) |tick_fn| _ = tick_fn(&ctx);
-            ctx.canvas = null;
-            ctx.clearFrameInput();
-            back_canvas.restore();
-            ctx.frame_count += 1;
+            dispatchFrame(&hot_lib, &ctx, back_canvas, scale);
+        }
+        for (0..step.settle_frames) |_| {
+            ctx.mouse_x = step.mouse_x;
+            ctx.mouse_y = step.mouse_y;
+            dispatchFrame(&hot_lib, &ctx, back_canvas, scale);
         }
     }
 
@@ -841,4 +878,248 @@ pub fn main() !void {
     const charts_graph_png = "zig-out/render_charts_and_node_graph.png";
     const charts_graph_bytes = try renderChartsAndNodeGraphToPng(font_mgr, charts_graph_png);
     std.debug.print("4. Rendered Charts & NodeGraph Showcase -> {s} ({d} bytes)\n", .{ charts_graph_png, charts_graph_bytes });
+
+    // 5. Render Agent Panel Empty State (Explorer + Editor + Agent Panel at default 340pt width)
+    const agent_empty_png = "zig-out/render_agent_empty.png";
+    const agent_empty_steps = [_]SyntheticStep{
+        .{ .key = .{ .key = .key_b, .cmd = true } }, // Open Explorer sidebar
+        .{ .key = .{ .key = .key_l, .cmd = true } }, // Open & focus Agent Panel
+    };
+    const agent_empty_bytes = try renderDylibToPng(
+        font_mgr,
+        "zig-out/lib/libeditor_app.dylib",
+        agent_empty_png,
+        1280.0,
+        800.0,
+        2.0,
+        &agent_empty_steps,
+    );
+    std.debug.print("5. Rendered Agent Panel Empty State -> {s} ({d} bytes)\n", .{ agent_empty_png, agent_empty_bytes });
+
+    // 6. Render Agent Panel Rich Conversation (Demo Transcript + Expanded run_command + Callout + Code Block)
+    const agent_conv_png = "zig-out/render_agent_conversation.png";
+    const agent_conv_steps = [_]SyntheticStep{
+        .{ .key = .{ .key = .key_b, .cmd = true } }, // Open Explorer sidebar
+        .{ .key = .{ .key = .key_p, .cmd = true, .shift = true } },
+        .{ .text = "Preview Demo Agent Transcript" },
+        .{ .key = .{ .key = .enter } },
+        .{ .mouse_x = 1060.0, .mouse_y = 351.0, .click = true, .settle_frames = 2 }, // Expand `run_command` card
+    };
+    const agent_conv_bytes = try renderDylibToPng(
+        font_mgr,
+        "zig-out/lib/libeditor_app.dylib",
+        agent_conv_png,
+        1280.0,
+        1080.0,
+        2.0,
+        &agent_conv_steps,
+    );
+    std.debug.print("6. Rendered Agent Panel Conversation -> {s} ({d} bytes)\n", .{ agent_conv_png, agent_conv_bytes });
+
+    // 7. Render Agent Panel Interactive Question Card
+    const agent_question_png = "zig-out/render_agent_question.png";
+    const agent_question_steps = [_]SyntheticStep{
+        .{ .key = .{ .key = .key_b, .cmd = true } },
+        .{ .key = .{ .key = .key_p, .cmd = true, .shift = true } },
+        .{ .text = "Preview Demo Agent Question" },
+        .{ .key = .{ .key = .enter } },
+    };
+    const agent_question_bytes = try renderDylibToPng(
+        font_mgr,
+        "zig-out/lib/libeditor_app.dylib",
+        agent_question_png,
+        1280.0,
+        800.0,
+        2.0,
+        &agent_question_steps,
+    );
+    std.debug.print("7. Rendered Agent Panel Question Card -> {s} ({d} bytes)\n", .{ agent_question_png, agent_question_bytes });
+
+    // 8. Render Agent Panel `@` Mention Autocomplete Popover
+    const agent_mentions_png = "zig-out/render_agent_mentions.png";
+    const agent_mentions_steps = [_]SyntheticStep{
+        .{ .key = .{ .key = .key_b, .cmd = true } },
+        .{ .key = .{ .key = .key_l, .cmd = true } },
+        .{ .text = "@cards" },
+    };
+    const agent_mentions_bytes = try renderDylibToPng(
+        font_mgr,
+        "zig-out/lib/libeditor_app.dylib",
+        agent_mentions_png,
+        1280.0,
+        800.0,
+        2.0,
+        &agent_mentions_steps,
+    );
+    std.debug.print("8. Rendered Agent Panel @Mentions -> {s} ({d} bytes)\n", .{ agent_mentions_png, agent_mentions_bytes });
+
+    // 9. Render Agent Panel `/` Slash Command Menu Popover
+    const agent_slash_png = "zig-out/render_agent_slash.png";
+    const agent_slash_steps = [_]SyntheticStep{
+        .{ .key = .{ .key = .key_b, .cmd = true } },
+        .{ .key = .{ .key = .key_l, .cmd = true } },
+        .{ .text = "/" },
+    };
+    const agent_slash_bytes = try renderDylibToPng(
+        font_mgr,
+        "zig-out/lib/libeditor_app.dylib",
+        agent_slash_png,
+        1280.0,
+        800.0,
+        2.0,
+        &agent_slash_steps,
+    );
+    std.debug.print("9. Rendered Agent Panel /Slash Menu -> {s} ({d} bytes)\n", .{ agent_slash_png, agent_slash_bytes });
+
+    // 10. Render Agent Panel Searchable Conversation History Picker
+    const agent_history_png = "zig-out/render_agent_history.png";
+    const agent_history_steps = [_]SyntheticStep{
+        .{ .key = .{ .key = .key_b, .cmd = true } },
+        .{ .key = .{ .key = .key_p, .cmd = true, .shift = true } },
+        .{ .text = "Preview Demo Agent Transcript" },
+        .{ .key = .{ .key = .enter } },
+        .{ .mouse_x = 1159.0, .mouse_y = 53.0, .click = true }, // Click History button in 36pt header bar
+    };
+    const agent_history_bytes = try renderDylibToPng(
+        font_mgr,
+        "zig-out/lib/libeditor_app.dylib",
+        agent_history_png,
+        1280.0,
+        800.0,
+        2.0,
+        &agent_history_steps,
+    );
+    std.debug.print("10. Rendered Agent Panel History Picker -> {s} ({d} bytes)\n", .{ agent_history_png, agent_history_bytes });
+
+    // 11. Render Side-by-Side Split `*agent-1*` Buffer + Code Editor
+    const agent_split_png = "zig-out/render_agent_split.png";
+    const agent_split_steps = [_]SyntheticStep{
+        .{ .key = .{ .key = .key_p, .cmd = true, .shift = true } },
+        .{ .text = "Create New Agent Buffer to the Side" },
+        .{ .key = .{ .key = .enter } },
+        .{ .key = .{ .key = .key_p, .cmd = true, .shift = true } },
+        .{ .text = "Preview Demo Agent Transcript" },
+        .{ .key = .{ .key = .enter } },
+    };
+    const agent_split_bytes = try renderDylibToPng(
+        font_mgr,
+        "zig-out/lib/libeditor_app.dylib",
+        agent_split_png,
+        1280.0,
+        800.0,
+        2.0,
+        &agent_split_steps,
+    );
+    std.debug.print("11. Rendered Split *agent-1* Buffer -> {s} ({d} bytes)\n", .{ agent_split_png, agent_split_bytes });
+
+    // 12. Render Narrow (260pt) Agent Panel + Scrolled-Up Floating `"↓ Latest"` Jump Pill
+    const agent_narrow_png = "zig-out/render_agent_narrow.png";
+    const agent_narrow_steps = [_]SyntheticStep{
+        .{ .key = .{ .key = .key_b, .cmd = true } }, // Open Explorer sidebar
+        .{ .key = .{ .key = .key_p, .cmd = true, .shift = true } },
+        .{ .text = "Preview Demo Agent Transcript" },
+        .{ .key = .{ .key = .enter } },
+        .{ .mouse_x = 937.5, .mouse_y = 400.0, .mouse_drag_to_x = 1020.0, .mouse_drag_to_y = 400.0, .settle_frames = 2 }, // Resize Agent Panel to 260pt minimum
+        .{ .mouse_x = 1150.0, .mouse_y = 350.0, .scroll_dy = 260.0, .settle_frames = 2 }, // Scroll up to reveal floating "↓ Latest" jump pill
+    };
+    const agent_narrow_bytes = try renderDylibToPng(
+        font_mgr,
+        "zig-out/lib/libeditor_app.dylib",
+        agent_narrow_png,
+        1280.0,
+        720.0,
+        2.0,
+        &agent_narrow_steps,
+    );
+    std.debug.print("12. Rendered Narrow 260pt Agent Panel -> {s} ({d} bytes)\n", .{ agent_narrow_png, agent_narrow_bytes });
+
+    // 13. Render Local Native LLDB Debug Session (Sidebar + Breakpoints/Exec Line + Bottom Debug Console REPL)
+    const debug_local_png = "zig-out/render_debug_local.png";
+    const debug_local_steps = [_]SyntheticStep{
+        .{ .key = .{ .key = .key_p, .cmd = true, .shift = true } },
+        .{ .text = "Debug: Preview Demo Local Session" },
+        .{ .key = .{ .key = .enter }, .settle_frames = 3 },
+    };
+    const debug_local_bytes = try renderDylibToPng(
+        font_mgr,
+        "zig-out/lib/libeditor_app.dylib",
+        debug_local_png,
+        1360.0,
+        860.0,
+        2.0,
+        &debug_local_steps,
+    );
+    std.debug.print("13. Rendered Local LLDB Debug Session -> {s} ({d} bytes)\n", .{ debug_local_png, debug_local_bytes });
+
+    // 14. Render Embedded STM32F4 OpenOCD SWD Debug Session (Hardware Bar + SVD Peripherals + Memory Hex)
+    const debug_embedded_png = "zig-out/render_debug_embedded.png";
+    const debug_embedded_steps = [_]SyntheticStep{
+        .{ .key = .{ .key = .key_p, .cmd = true, .shift = true } },
+        .{ .text = "Debug: Preview Demo Embedded Session" },
+        .{ .key = .{ .key = .enter }, .settle_frames = 3 },
+    };
+    const debug_embedded_bytes = try renderDylibToPng(
+        font_mgr,
+        "zig-out/lib/libeditor_app.dylib",
+        debug_embedded_png,
+        1360.0,
+        900.0,
+        2.0,
+        &debug_embedded_steps,
+    );
+    std.debug.print("14. Rendered Embedded SWD Debug Session -> {s} ({d} bytes)\n", .{ debug_embedded_png, debug_embedded_bytes });
+
+    // 15. Render Debug Target Configuration Dropdown & Quick Launch Templates Overlay
+    const debug_targets_png = "zig-out/render_debug_targets.png";
+    const debug_targets_steps = [_]SyntheticStep{
+        .{ .key = .{ .key = .key_p, .cmd = true, .shift = true } },
+        .{ .text = "Debug: Open Debug Panel" },
+        .{ .key = .{ .key = .enter }, .settle_frames = 2 },
+        .{ .mouse_x = 160.0, .mouse_y = 78.0, .click = true, .settle_frames = 2 },
+    };
+    const debug_targets_bytes = try renderDylibToPng(
+        font_mgr,
+        "zig-out/lib/libeditor_app.dylib",
+        debug_targets_png,
+        1280.0,
+        800.0,
+        2.0,
+        &debug_targets_steps,
+    );
+    std.debug.print("15. Rendered Debug Targets Dropdown Overlay -> {s} ({d} bytes)\n", .{ debug_targets_png, debug_targets_bytes });
+
+    // 16. Render Side-by-Side AGY_PROTOCOL.md + Bound Markdown Preview (Mermaid sequenceDiagram + Tables + Toolbar)
+    const md_preview_png = "zig-out/render_markdown_preview.png";
+    const md_preview_steps = [_]SyntheticStep{
+        .{ .key = .{ .key = .key_p, .cmd = true } },
+        .{ .text = "AGY_PROTOCOL.md" },
+        .{ .key = .{ .key = .enter }, .settle_frames = 2 },
+        .{ .key = .{ .key = .key_p, .cmd = true, .shift = true } },
+        .{ .text = "Create Preview Tied to Current Buffer to the Side" },
+        .{ .key = .{ .key = .enter }, .settle_frames = 3 },
+    };
+    const md_preview_bytes = try renderDylibToPng(
+        font_mgr,
+        "zig-out/lib/libeditor_app.dylib",
+        md_preview_png,
+        1440.0,
+        880.0,
+        2.0,
+        &md_preview_steps,
+    );
+    std.debug.print("16. Rendered Markdown Side Preview -> {s} ({d} bytes)\n", .{ md_preview_png, md_preview_bytes });
+
+    // 17. Render Dedicated Markdown Showcase (`libexample_markdown.dylib`)
+    const md_showcase_png = "zig-out/render_markdown_showcase.png";
+    const md_showcase_steps = [_]SyntheticStep{};
+    const md_showcase_bytes = try renderDylibToPng(
+        font_mgr,
+        "zig-out/lib/libexample_markdown.dylib",
+        md_showcase_png,
+        1320.0,
+        900.0,
+        2.0,
+        &md_showcase_steps,
+    );
+    std.debug.print("17. Rendered Markdown Showcase -> {s} ({d} bytes)\n", .{ md_showcase_png, md_showcase_bytes });
 }

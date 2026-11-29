@@ -21,11 +21,11 @@ pub const TreeInlineInputAction = enum {
 };
 
 pub const TreeInlineInputOptions = struct {
-    row_height: f32 = 26.0,
-    input_height: f32 = 22.0,
-    base_pad: f32 = 8.0,
-    indent_step: f32 = 13.0,
-    guide_base_pad: f32 = 9.0,
+    row_height: f32 = 22.0,
+    input_height: f32 = 20.0,
+    base_pad: f32 = 6.0,
+    indent_step: f32 = 14.0,
+    guide_base_pad: f32 = 11.0,
     auto_focus: bool = true,
     select_all_on_focus: bool = true,
     draw_indent_guides: bool = true,
@@ -98,7 +98,7 @@ pub fn drawTreeIndentGuides(
     const h = row_rect.bottom - row_rect.top;
     if (h <= 0.0) return;
     uic.paint.setStyle(.fill);
-    uic.paint.setColor(Color.argb(42, 148, 163, 184));
+    uic.paint.setColor(Color.argb(70, 85, 88, 92));
     for (0..depth) |lvl| {
         const gx = row_rect.left + base_pad + @as(f32, @floatFromInt(lvl)) * step_px;
         uic.canvas.drawRect(Rect.xywh(gx, row_rect.top, 1.0, h), uic.paint);

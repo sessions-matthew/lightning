@@ -70,6 +70,14 @@ pub const ModeLine = struct {
         );
         self.cur_x += badge_w + 7.0;
 
+        if (self.uic.pass == .input and self.uic.reconciler != null) {
+            self.uic.recordReconcilerWidget(
+                self.uic.structuralAutoWid(0x30DE_B4D6),
+                win_badge_r,
+                root.hashValueFields(.{ num, is_active }),
+            );
+        }
+
         if (self.uic.shouldPaint(self.bar_r)) {
             self.uic.paint.setStyle(.fill);
             self.uic.paint.setColor(if (is_active)
@@ -122,6 +130,16 @@ pub const ModeLine = struct {
                     self.uic.markDirty(self.bar_r);
                 }
             }
+        }
+        if ((left_clicked or right_clicked) and self.uic.reconciler != null) {
+            self.uic.notifyStateChanged();
+        }
+        if (self.uic.pass == .input and self.uic.reconciler != null) {
+            self.uic.recordReconcilerWidget(
+                name_wid,
+                hit_r,
+                root.hashValueFields(.{ disp_name, modified, is_active, hovered, self.uic.hot_id == name_wid }),
+            );
         }
 
         self.title_click = .{
@@ -195,6 +213,14 @@ pub const ModeLine = struct {
             self.uic.drawTextCached(self.uic.font_mono, text, pill_r.left + 5.0, self.baseline_y - 0.5);
         }
 
+        if (self.uic.pass == .input and self.uic.reconciler != null) {
+            self.uic.recordReconcilerWidget(
+                self.uic.structuralAutoWid(0x30DE_B4D7),
+                pill_r,
+                root.hashValueFields(.{ text, fg_color, bg_color, border_color, self.cur_x + pill_w <= self.right_x }),
+            );
+        }
+
         self.cur_x += pill_w + 10.0;
     }
 
@@ -213,6 +239,15 @@ pub const ModeLine = struct {
             else => font,
         };
         const tw = self.uic.measureTextCached(f, text);
+
+        if (self.uic.pass == .input and self.uic.reconciler != null) {
+            const text_r = Rect.xywh(self.cur_x, self.bar_r.top, tw, self.bar_r.bottom - self.bar_r.top);
+            self.uic.recordReconcilerWidget(
+                self.uic.structuralAutoWid(0x30DE_7E87),
+                text_r,
+                root.hashValueFields(.{ text, tw, color, self.cur_x < self.right_x }),
+            );
+        }
 
         if (self.uic.shouldPaint(self.bar_r) and self.cur_x < self.right_x) {
             const save_clip = self.uic.canvas.save();
@@ -240,7 +275,7 @@ pub const ModeLine = struct {
     ) ModeLineClickResult {
         const tw = self.uic.measureTextCached(self.uic.font_mono, branch_text);
         const pill_w = 20.0 + tw + 8.0;
-        const pill_h: f32 = 18.0;
+        const pill_h: f32 = if (self.uic.isTouchMode()) 22.0 else 18.0;
         const bar_h = self.bar_r.bottom - self.bar_r.top;
         const pill_r = Rect.xywh(
             self.cur_x,
@@ -264,7 +299,21 @@ pub const ModeLine = struct {
                 }
             }
         }
-        if (clicked) self.uic.invalidateWindow();
+        if (clicked) {
+            if (self.uic.reconciler != null) {
+                self.uic.notifyStateChanged();
+                self.uic.markDirty(self.bar_r);
+            } else {
+                self.uic.invalidateWindow();
+            }
+        }
+        if (self.uic.pass == .input and self.uic.reconciler != null) {
+            self.uic.recordReconcilerWidget(
+                wid,
+                pill_r,
+                root.hashValueFields(.{ branch_text, is_dirty, is_open, hovered, self.opts.is_active_pane, pill_r.left < self.right_x }),
+            );
+        }
 
         if (self.uic.shouldPaint(self.bar_r) and pill_r.left < self.right_x) {
             const save_clip = self.uic.canvas.save();
@@ -316,7 +365,7 @@ pub const ModeLine = struct {
         tooltip: []const u8,
     ) bool {
         _ = tooltip;
-        const btn_size: f32 = 18.0;
+        const btn_size: f32 = if (self.uic.isTouchMode()) 24.0 else 18.0;
         const bar_h = self.bar_r.bottom - self.bar_r.top;
         const btn_x = self.right_x - btn_size;
         const btn_y = self.bar_r.top + (bar_h - btn_size) * 0.5;
@@ -332,7 +381,21 @@ pub const ModeLine = struct {
                 self.uic.setCursor(.pointing_hand);
             }
         }
-        if (clicked) self.uic.invalidateWindow();
+        if (clicked) {
+            if (self.uic.reconciler != null) {
+                self.uic.notifyStateChanged();
+                self.uic.markDirty(self.bar_r);
+            } else {
+                self.uic.invalidateWindow();
+            }
+        }
+        if (self.uic.pass == .input and self.uic.reconciler != null) {
+            self.uic.recordReconcilerWidget(
+                wid,
+                btn_r,
+                root.hashValueFields(.{ icon_kind, hovered }),
+            );
+        }
 
         if (self.uic.shouldPaint(self.bar_r)) {
             if (hovered) {
@@ -366,7 +429,7 @@ pub const ModeLine = struct {
         const tw = self.uic.measureTextCached(self.uic.font_mono, label);
         const dot_pad: f32 = if (dot_color != null) 14.0 else 0.0;
         const pill_w = tw + dot_pad + 12.0;
-        const pill_h: f32 = 18.0;
+        const pill_h: f32 = if (self.uic.isTouchMode()) 22.0 else 18.0;
 
         if (self.right_x - pill_w < self.cur_x + 8.0) {
             return .{};
@@ -392,7 +455,21 @@ pub const ModeLine = struct {
                 }
             }
         }
-        if (clicked) self.uic.invalidateWindow();
+        if (clicked or right_clicked) {
+            if (self.uic.reconciler != null) {
+                self.uic.notifyStateChanged();
+                self.uic.markDirty(self.bar_r);
+            } else if (clicked) {
+                self.uic.invalidateWindow();
+            }
+        }
+        if (self.uic.pass == .input and self.uic.reconciler != null) {
+            self.uic.recordReconcilerWidget(
+                wid,
+                pill_r,
+                root.hashValueFields(.{ label, dot_color, text_color, active_bg, hovered, self.opts.is_active_pane }),
+            );
+        }
 
         if (self.uic.shouldPaint(self.bar_r)) {
             if (active_bg or hovered) {
@@ -465,22 +542,38 @@ pub fn beginModeLine(
     if (uic.pass == .input and opts.can_drag_vertical and is_hovered) {
         uic.setCursor(.resize_ns);
     }
+    if (uic.pass == .input and uic.reconciler != null) {
+        uic.recordReconcilerWidget(
+            sash_wid,
+            bar_r,
+            root.hashValueFields(.{
+                opts.is_active_pane,
+                opts.can_drag_vertical,
+                opts.bg_color,
+                opts.top_border_color,
+                opts.bottom_border_color,
+                opts.accent_color,
+                is_dragging,
+                is_hovered,
+            }),
+        );
+    }
 
     const bar_w = @max(0.0, bar_r.right - bar_r.left);
     const bar_h = @max(0.0, bar_r.bottom - bar_r.top);
 
     if (uic.shouldPaint(bar_r)) {
         const bg_col = opts.bg_color orelse if (opts.is_active_pane)
-            Color.rgb(33, 43, 60)
+            Color.rgb(34, 36, 38)
         else
-            Color.rgb(17, 22, 31);
+            uic.theme.bg_panel;
         uic.paint.setStyle(.fill);
         uic.paint.setColor(bg_col);
         uic.canvas.drawRect(bar_r, uic.paint);
 
         // Top & bottom subtle 1px border lines
         const top_col = opts.top_border_color orelse if (opts.is_active_pane)
-            Color.argb(140, 56, 139, 253)
+            Color.argb(140, 0, 127, 212)
         else
             uic.theme.border_subtle;
         uic.paint.setColor(top_col);
@@ -492,7 +585,7 @@ pub fn beginModeLine(
 
         // Active-pane 3px left accent bar
         if (opts.is_active_pane) {
-            uic.paint.setColor(opts.accent_color orelse Color.rgb(56, 139, 253));
+            uic.paint.setColor(opts.accent_color orelse uic.theme.accent);
             uic.canvas.drawRect(Rect.xywh(bar_r.left, bar_r.top, 3.0, bar_h), uic.paint);
         }
     }

@@ -7,7 +7,7 @@
 
 const std = @import("std");
 
-pub const EDITOR_PLUGIN_ABI_VERSION: u32 = 1;
+pub const EDITOR_PLUGIN_ABI_VERSION: u32 = 2;
 
 /// ABI-safe non-owning byte slice (`ptr` + `len`).
 pub const AbiSlice = extern struct {
@@ -64,6 +64,15 @@ pub const PluginToolbarIcon = enum(u8) {
     gear = 7,
     debug_console = 8,
     breakpoint = 9,
+    bolt = 10,
+    refresh = 11,
+    cpu = 12,
+    board = 13,
+    terminal = 14,
+    plus = 15,
+    trash = 16,
+    search = 17,
+    waveform = 18,
 };
 
 pub const PluginManifestV1 = extern struct {
@@ -130,6 +139,9 @@ pub const GitActionV1 = enum(u32) {
     discard_path = 4,
     commit = 5,
     refresh = 6,
+    load_more_commits = 7,
+    load_commit_files = 8,
+    poll_keepalive = 9,
 };
 
 pub const GitFileStatusV1 = extern struct {
@@ -145,6 +157,8 @@ pub const GitCommitV1 = extern struct {
     subject: AbiSlice = .{},
     rel_time: AbiSlice = .{},
     files_changed: u16 = 0,
+    files_loaded: bool = false,
+    files_loading: bool = false,
     files_ptr: ?[*]const GitFileStatusV1 = null,
     file_count: usize = 0,
 };
@@ -152,6 +166,8 @@ pub const GitCommitV1 = extern struct {
 pub const GitStatusSnapshotV1 = extern struct {
     branch: AbiSlice = .{},
     is_busy: bool = false,
+    has_more_commits: bool = false,
+    loading_more_commits: bool = false,
     files_ptr: ?[*]const GitFileStatusV1 = null,
     file_count: usize = 0,
     commits_ptr: ?[*]const GitCommitV1 = null,
@@ -164,7 +180,10 @@ pub const TextFieldResultFlags = packed struct(u8) {
     submitted: bool = false,
     escaped: bool = false,
     focused: bool = false,
-    _reserved: u4 = 0,
+    arrow_up: bool = false,
+    arrow_down: bool = false,
+    tab_pressed: bool = false,
+    _reserved: u1 = 0,
 };
 
 /// Collapsible section header interaction flags returned by `PluginUiApiV1.collapsible_section_with_action`.
@@ -182,6 +201,14 @@ pub const ListItemResultFlags = packed struct(u8) {
     secondary_action_clicked: bool = false,
     right_clicked: bool = false,
     _reserved: u4 = 0,
+};
+
+/// Viewport-virtualized list slice returned by `PluginUiApiV1.compute_virtual_range`.
+pub const VirtualRangeV1 = extern struct {
+    first: usize = 0,
+    end: usize = 0,
+    top_spacer_h: f32 = 0.0,
+    bottom_spacer_h: f32 = 0.0,
 };
 
 /// Two-phase (`Pass.input` / `Pass.paint`) UI vtable exposed by the host to plugins.
@@ -232,6 +259,9 @@ pub const PluginUiApiV1 = extern struct {
     markdown: *const fn (host: *anyopaque, source: AbiSlice) callconv(.c) void,
     waveform_view: *const fn (host: *anyopaque, id: AbiSlice, vcd_source: AbiSlice, height: f32) callconv(.c) void,
     pdf_view: *const fn (host: *anyopaque, id: AbiSlice, file_path: AbiSlice, raw_bytes: AbiSlice, height: f32) callconv(.c) void,
+    compute_virtual_range: *const fn (host: *anyopaque, item_count: usize, item_step_y: f32, overscan: usize, out: *VirtualRangeV1) callconv(.c) void,
+    ring_gauge: *const fn (host: *anyopaque, label: AbiSlice, value_text: AbiSlice, ratio: f32, accent_kind: u8, diameter: f32) callconv(.c) void,
+    progress_bar: *const fn (host: *anyopaque, ratio: f32, accent_kind: u8, width: f32, height: f32) callconv(.c) void,
 };
 
 /// Host service vtable passed to all plugin lifecycle, event, and UI callbacks.
@@ -263,6 +293,7 @@ pub const EditorHostApiV1 = extern struct {
     open_pdf_preview: *const fn (host: *anyopaque, file_path: AbiSlice, raw_bytes: AbiSlice, split_to_side: bool) callconv(.c) void,
     open_git_diff: *const fn (host: *anyopaque, file_path: AbiSlice, commit_sha: AbiSlice, staged: bool, split_to_side: bool) callconv(.c) void,
     open_file_path: *const fn (host: *anyopaque, path: AbiSlice) callconv(.c) bool,
+    get_workspace_root: *const fn (host: *anyopaque) callconv(.c) AbiSlice,
     sync_workspace_git: *const fn (host: *anyopaque, save_dirty: bool, reload_from_disk: bool) callconv(.c) void,
     get_git_status: *const fn (host: *anyopaque, out: *GitStatusSnapshotV1) callconv(.c) bool,
     git_action: *const fn (host: *anyopaque, action: GitActionV1, path_or_msg: AbiSlice) callconv(.c) bool,
@@ -275,16 +306,48 @@ pub const EditorHostApiV1 = extern struct {
     toggle_breakpoint: *const fn (host: *anyopaque, file_path: AbiSlice, line_1based: u32) callconv(.c) bool,
     clear_breakpoints: *const fn (host: *anyopaque) callconv(.c) void,
     get_breakpoints: *const fn (host: *anyopaque, out_ptr: ?[*]BreakpointV1, max_count: usize) callconv(.c) usize,
+    set_breakpoint_enabled: *const fn (host: *anyopaque, index: usize, enabled: bool) callconv(.c) void,
+    remove_breakpoint_at: *const fn (host: *anyopaque, index: usize) callconv(.c) void,
     set_debug_location: *const fn (host: *anyopaque, active: bool, paused: bool, file_path: AbiSlice, line_1based: u32, jump_to_line: bool) callconv(.c) void,
+    open_special_buffer: *const fn (host: *anyopaque, kind: u8, split_to_side: bool) callconv(.c) void,
+    set_debug_virtual_texts: *const fn (host: *anyopaque, file_path: AbiSlice, items_ptr: ?[*]const DebugVirtualTextV1, count: usize) callconv(.c) void,
 
     // 5. Two-Phase Declarative UI Toolkit Bridge
     ui: *const PluginUiApiV1,
+
+    // 6. Live Debugger Variable & Hover Inspection Bridge
+    set_debug_vars: *const fn (host: *anyopaque, items_ptr: ?[*]const DebugVarV1, count: usize) callconv(.c) void,
+    get_debug_hover_expr: *const fn (host: *anyopaque) callconv(.c) AbiSlice,
+    set_debug_hover_result: *const fn (host: *anyopaque, expr: AbiSlice, value: AbiSlice, type_name: AbiSlice) callconv(.c) void,
+};
+
+pub const PluginSpecialBufferKind = enum(u8) {
+    disassembly = 0,
+    memory_hex = 1,
+    svd = 2,
+    freertos = 3,
+};
+
+pub const DebugVirtualTextV1 = extern struct {
+    line_1based: u32 = 0,
+    text: AbiSlice = .{},
+};
+
+pub const DebugVarV1 = extern struct {
+    name: AbiSlice = .{},
+    value: AbiSlice = .{},
+    type_name: AbiSlice = .{},
+    is_arg: bool = false,
+    is_global: bool = false,
+    changed: bool = false,
 };
 
 pub const PluginHookFn = *const fn (host: *anyopaque, api: *const EditorHostApiV1) callconv(.c) void;
 pub const PluginCommandFn = *const fn (host: *anyopaque, api: *const EditorHostApiV1, cmd_id: AbiSlice) callconv(.c) void;
 pub const PluginBufferInfoFn = *const fn (host: *anyopaque, api: *const EditorHostApiV1, info: *const BufferInfoV1) callconv(.c) void;
 pub const PluginBufferEditFn = *const fn (host: *anyopaque, api: *const EditorHostApiV1, ev: *const BufferEditEventV1) callconv(.c) void;
+pub const PluginSpecialBufferRenderFn = *const fn (host: *anyopaque, api: *const EditorHostApiV1, kind: u8, height: f32) callconv(.c) void;
+pub const PluginSpecialBufferModeFn = *const fn (host: *anyopaque, api: *const EditorHostApiV1, kind: u8, buf_ptr: [*]u8, buf_cap: usize) callconv(.c) usize;
 
 pub const EditorPluginV1 = extern struct {
     manifest: PluginManifestV1,
@@ -305,7 +368,10 @@ pub const EditorPluginV1 = extern struct {
     // Two-Phase UI Contribution Hooks (called in both Pass.input and Pass.paint)
     render_sidebar: ?PluginHookFn = null,
     render_bottom_panel: ?PluginHookFn = null,
+    render_bottom_panel_header: ?PluginHookFn = null,
     render_status_bar: ?PluginHookFn = null,
+    render_special_buffer: ?PluginSpecialBufferRenderFn = null,
+    get_special_buffer_mode_info: ?PluginSpecialBufferModeFn = null,
 };
 
 /// Symbol exported by every dynamically loaded editor plugin `.dylib`:
@@ -313,7 +379,9 @@ pub const EditorPluginV1 = extern struct {
 pub const PLUGIN_ENTRY_SYMBOL = "editor_plugin_entry_v1";
 pub const PluginEntryFn = *const fn () callconv(.c) *const EditorPluginV1;
 
-test "AbiSlice round-trip and EditorPluginV1 extern layout" {
+test "AbiSlice round-trip and EditorPluginV1 ABI v2 extern layout" {
+    try std.testing.expectEqual(@as(u32, 2), EDITOR_PLUGIN_ABI_VERSION);
+
     const s = "hello plugin abi";
     const abi_s = AbiSlice.fromZig(s);
     try std.testing.expectEqualStrings(s, abi_s.toZig());
@@ -321,4 +389,28 @@ test "AbiSlice round-trip and EditorPluginV1 extern layout" {
     const empty = AbiSlice.fromZig("");
     try std.testing.expect(empty.ptr == null);
     try std.testing.expectEqualStrings("", empty.toZig());
+
+    const manifest = PluginManifestV1{
+        .id = AbiSlice.fromZig("test.v2"),
+        .display_name = AbiSlice.fromZig("Test v2"),
+        .version = AbiSlice.fromZig("2.0.0"),
+    };
+    try std.testing.expectEqual(@as(u32, 2), manifest.abi_version);
+    try std.testing.expectEqual(@as(u8, 10), @intFromEnum(PluginToolbarIcon.bolt));
+    try std.testing.expectEqual(@as(u8, 11), @intFromEnum(PluginToolbarIcon.refresh));
+    try std.testing.expectEqual(@as(u8, 12), @intFromEnum(PluginToolbarIcon.cpu));
+    try std.testing.expectEqual(@as(u8, 13), @intFromEnum(PluginToolbarIcon.board));
+    try std.testing.expectEqual(@as(u8, 14), @intFromEnum(PluginToolbarIcon.terminal));
+    try std.testing.expectEqual(@as(u8, 15), @intFromEnum(PluginToolbarIcon.plus));
+    try std.testing.expectEqual(@as(u8, 16), @intFromEnum(PluginToolbarIcon.trash));
+    try std.testing.expectEqual(@as(u8, 17), @intFromEnum(PluginToolbarIcon.search));
+    try std.testing.expectEqual(@as(u8, 18), @intFromEnum(PluginToolbarIcon.waveform));
+
+    // Verify GitCommitV1 & GitStatusSnapshotV1 ABI v2 extern layout stability (new flags fit inside existing padding)
+    try std.testing.expectEqual(@as(usize, 3 * @sizeOf(AbiSlice) + @sizeOf(?*const anyopaque)), @offsetOf(GitCommitV1, "files_ptr"));
+    try std.testing.expectEqual(@as(usize, 3 * @sizeOf(AbiSlice) + 2 * @sizeOf(?*const anyopaque) + @sizeOf(usize)), @sizeOf(GitCommitV1));
+    try std.testing.expectEqual(@as(usize, @sizeOf(AbiSlice) + @sizeOf(?*const anyopaque)), @offsetOf(GitStatusSnapshotV1, "files_ptr"));
+    try std.testing.expectEqual(@as(usize, @sizeOf(AbiSlice) + 3 * @sizeOf(?*const anyopaque) + 2 * @sizeOf(usize)), @sizeOf(GitStatusSnapshotV1));
+    try std.testing.expectEqual(@as(u32, 7), @intFromEnum(GitActionV1.load_more_commits));
+    try std.testing.expectEqual(@as(u32, 8), @intFromEnum(GitActionV1.load_commit_files));
 }

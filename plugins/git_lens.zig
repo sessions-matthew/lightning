@@ -11,9 +11,6 @@
 const std = @import("std");
 const sdk = @import("plugin_sdk");
 
-const popen = sdk.fs_util.popen;
-const pclose = sdk.fs_util.pclose;
-
 const GitLensState = struct {
     initialized: bool = false,
     git_installed: bool = false,
@@ -38,11 +35,15 @@ const GitLensState = struct {
     // Source Control UI state (actual files & commits are streamed directly from host snapshot)
     branch: sdk.InlineString(64) = .{},
     commit_msg: sdk.InlineString(512) = .{},
-    expanded_commits: [64]u64 = @splat(0),
-    expanded_commit_count: u8 = 0,
+    expanded_commits: [128]u64 = @splat(0),
+    expanded_commit_count: u16 = 0,
+    pending_toggle_commit: sdk.InlineString(40) = .{},
+    pending_load_files_hash: sdk.InlineString(40) = .{},
+    pending_load_more: bool = false,
 
     // Blame & Diff Lens state
     last_queried_line: u32 = 0,
+    last_queried_file_hash: u64 = 0,
     commit_sha: sdk.InlineString(16) = .{},
     author: sdk.InlineString(64) = .{},
     summary: sdk.InlineString(128) = .{},
@@ -71,10 +72,23 @@ const GitLensState = struct {
                 return;
             }
         }
-        if (expanded and self.expanded_commit_count < self.expanded_commits.len) {
+        if (expanded) {
+            if (self.expanded_commit_count >= self.expanded_commits.len) {
+                var j: usize = 0;
+                while (j + 1 < self.expanded_commit_count) : (j += 1) {
+                    self.expanded_commits[j] = self.expanded_commits[j + 1];
+                }
+                self.expanded_commit_count -= 1;
+            }
             self.expanded_commits[self.expanded_commit_count] = h;
             self.expanded_commit_count += 1;
         }
+    }
+
+    fn toggleCommitExpanded(self: *GitLensState, commit_hash: []const u8) bool {
+        const next = !self.isCommitExpanded(commit_hash);
+        self.setCommitExpanded(commit_hash, next);
+        return next;
     }
 
     fn queueAction(
@@ -99,19 +113,55 @@ comptime {
     std.debug.assert(@sizeOf(GitLensState) <= 8192);
 }
 
-const stderr_null_redirect = if (@import("builtin").os.tag == .windows) "2>NUL" else "2>/dev/null";
+const GitLensIoState = struct {
+    blame_poller: sdk.SubprocessPoller(1024) = .{},
+    diff_poller: sdk.SubprocessPoller(1024) = .{},
+    blame_line: u32 = 0,
+    blame_notify: bool = false,
+    diff_notify: bool = false,
+};
+
+comptime {
+    std.debug.assert(@sizeOf(GitLensIoState) <= 8192);
+}
+
+fn quoteShellArg(out_buf: []u8, arg: []const u8) ?[]const u8 {
+    for (arg) |ch| {
+        if (ch == 0 or ch == '\r' or ch == '\n') return null;
+    }
+    if (comptime @import("builtin").os.tag == .windows) {
+        for (arg) |ch| {
+            switch (ch) {
+                '"', '%', '&', '|', '<', '>', '^' => return null,
+                else => {},
+            }
+        }
+        return std.fmt.bufPrint(out_buf, "\"{s}\"", .{arg}) catch null;
+    } else {
+        var w: usize = 0;
+        if (w >= out_buf.len) return null;
+        out_buf[w] = '\'';
+        w += 1;
+        for (arg) |ch| {
+            if (ch == '\'') {
+                if (w + 4 > out_buf.len) return null;
+                @memcpy(out_buf[w .. w + 4], "'\\''");
+                w += 4;
+            } else {
+                if (w >= out_buf.len) return null;
+                out_buf[w] = ch;
+                w += 1;
+            }
+        }
+        if (w >= out_buf.len) return null;
+        out_buf[w] = '\'';
+        w += 1;
+        return out_buf[0..w];
+    }
+}
 
 fn probeBinary(name: []const u8) bool {
-    var cmd_buf: [128]u8 = undefined;
-    const probe_fmt = if (@import("builtin").os.tag == .windows)
-        "where {s} >NUL 2>&1\x00"
-    else
-        "command -v {s} >/dev/null 2>&1\x00";
-    const cmd = std.fmt.bufPrint(&cmd_buf, probe_fmt, .{name}) catch return false;
-    const fp = popen(@ptrCast(cmd.ptr), "r") orelse return false;
-    var drain: [128]u8 = undefined;
-    while (std.c.fread(&drain, 1, drain.len, fp) > 0) {}
-    return pclose(fp) == 0;
+    return sdk.fs_util.hasExecutableInPath(name);
 }
 
 fn syncBranchFromHost(ctx: *sdk.PluginContext, st: *GitLensState) void {
@@ -130,35 +180,10 @@ fn ensureInitialized(ctx: *sdk.PluginContext, state: *GitLensState) void {
     state.sec_commits = true;
     state.sec_blame = true;
     syncBranchFromHost(ctx, state);
-    if (ctx.activeBuffer()) |buf| {
-        queryGitBlame(state, buf.file_path, @intCast(buf.cursor_line + 1));
-    }
 }
 
-fn queryGitBlame(state: *GitLensState, file_path: []const u8, line_1based: u32) void {
-    state.last_queried_line = line_1based;
-    if (!state.git_installed or file_path.len == 0) return;
-
-    var cmd_buf: [384]u8 = undefined;
-    const cmd_slice = std.fmt.bufPrint(
-        &cmd_buf,
-        "git blame --porcelain -L{d},{d} -- \"{s}\" " ++ stderr_null_redirect ++ "\x00",
-        .{ line_1based, line_1based, file_path },
-    ) catch return;
-
-    var out_buf: [1024]u8 = undefined;
-    var out_len: usize = 0;
-    if (popen(@ptrCast(cmd_slice.ptr), "r")) |fp| {
-        defer _ = pclose(fp);
-        while (out_len < out_buf.len) {
-            const n = std.c.fread(out_buf[out_len..].ptr, 1, out_buf.len - out_len, fp);
-            if (n == 0) break;
-            out_len += n;
-        }
-    }
-    if (out_len == 0) return;
-
-    const output = out_buf[0..out_len];
+fn parseGitBlamePorcelain(output: []const u8, state: *GitLensState) void {
+    if (output.len == 0) return;
     var lines = std.mem.splitScalar(u8, output, '\n');
     if (lines.next()) |first_line| {
         if (first_line.len >= 8) {
@@ -174,22 +199,64 @@ fn queryGitBlame(state: *GitLensState, file_path: []const u8, line_1based: u32) 
     }
 }
 
-fn queryGitDiff(state: *GitLensState, file_path: []const u8) void {
-    if (!state.git_installed or file_path.len == 0) return;
-    var cmd_buf: [320]u8 = undefined;
-    const cmd_slice = std.fmt.bufPrint(&cmd_buf, "git diff -U2 -- \"{s}\" " ++ stderr_null_redirect ++ "\x00", .{file_path}) catch return;
+fn requestGitBlame(
+    ctx: *sdk.PluginContext,
+    state: *GitLensState,
+    io: *GitLensIoState,
+    file_path: []const u8,
+    line_1based: u32,
+    notify: bool,
+) void {
+    state.last_queried_line = line_1based;
+    state.last_queried_file_hash = std.hash.Fnv1a_64.hash(file_path);
+    if (!state.git_installed or file_path.len == 0 or file_path[0] == '*') return;
 
-    var diff_buf: [512]u8 = undefined;
-    var out_len: usize = 0;
-    if (popen(@ptrCast(cmd_slice.ptr), "r")) |fp| {
-        defer _ = pclose(fp);
-        while (out_len < diff_buf.len) {
-            const n = std.c.fread(diff_buf[out_len..].ptr, 1, diff_buf.len - out_len, fp);
-            if (n == 0) break;
-            out_len += n;
-        }
+    var q_path_buf: [512]u8 = undefined;
+    const q_path = quoteShellArg(&q_path_buf, file_path) orelse return;
+
+    var cmd_buf: [768]u8 = undefined;
+    const err_redir = if (@import("builtin").os.tag == .windows) "2>NUL" else "2>/dev/null";
+    const cmd = std.fmt.bufPrint(
+        &cmd_buf,
+        "git --no-optional-locks blame --porcelain -L{d},{d} -- {s} " ++ err_redir,
+        .{ line_1based, line_1based, q_path },
+    ) catch return;
+
+    io.blame_poller.setWorkingDir(ctx.workspaceRoot());
+    io.blame_line = line_1based;
+    io.blame_notify = notify;
+    io.blame_poller.request(cmd);
+    if (io.blame_poller.isBusy()) {
+        _ = ctx.gitAction(.poll_keepalive, "");
     }
-    state.diff_hunk.set(diff_buf[0..out_len]);
+}
+
+fn requestGitDiff(
+    ctx: *sdk.PluginContext,
+    state: *GitLensState,
+    io: *GitLensIoState,
+    file_path: []const u8,
+    notify: bool,
+) void {
+    if (!state.git_installed or file_path.len == 0 or file_path[0] == '*') return;
+
+    var q_path_buf: [512]u8 = undefined;
+    const q_path = quoteShellArg(&q_path_buf, file_path) orelse return;
+
+    var cmd_buf: [768]u8 = undefined;
+    const err_redir = if (@import("builtin").os.tag == .windows) "2>NUL" else "2>/dev/null";
+    const cmd = std.fmt.bufPrint(
+        &cmd_buf,
+        "git --no-optional-locks diff -U2 -- {s} " ++ err_redir,
+        .{q_path},
+    ) catch return;
+
+    io.diff_poller.setWorkingDir(ctx.workspaceRoot());
+    io.diff_notify = notify;
+    io.diff_poller.request(cmd);
+    if (io.diff_poller.isBusy()) {
+        _ = ctx.gitAction(.poll_keepalive, "");
+    }
 }
 
 fn splitFolderAndBasename(rel_path: []const u8) struct { folder: []const u8, name: []const u8 } {
@@ -239,16 +306,9 @@ fn executePendingAction(ctx: *sdk.PluginContext, st: *GitLensState) void {
         if (ctx.gitAction(.commit, msg)) {
             st.commit_msg.clear();
             st.diff_hunk.clear();
+            st.last_queried_line = 0;
+            st.last_queried_file_hash = 0;
             syncBranchFromHost(ctx, st);
-            if (ctx.activeBuffer()) |buf| {
-                queryGitBlame(st, buf.file_path, @intCast(buf.cursor_line + 1));
-            }
-            const br = st.branch.slice();
-            if (br.len > 0) {
-                ctx.setStatusNotice(ctx.fmt("Committed changes on {s}", .{br}));
-            } else {
-                ctx.setStatusNotice("Committed changes");
-            }
         } else {
             ctx.setStatusNotice("Git commit failed");
         }
@@ -315,58 +375,94 @@ fn registerCommands(ctx: *sdk.PluginContext) void {
 fn onInit(ctx: *sdk.PluginContext) void {
     registerCommands(ctx);
     const st = ctx.useState(GitLensState, "state", .{});
+    _ = ctx.useState(GitLensIoState, "io", .{});
     ensureInitialized(ctx, st);
 }
 
-fn onDeinit(_: *sdk.PluginContext) void {}
+fn onDeinit(ctx: *sdk.PluginContext) void {
+    const io = ctx.useState(GitLensIoState, "io", .{});
+    io.blame_poller.deinit();
+    io.diff_poller.deinit();
+}
 
-fn onBeforeReload(_: *sdk.PluginContext) void {}
+fn onBeforeReload(ctx: *sdk.PluginContext) void {
+    const io = ctx.useState(GitLensIoState, "io", .{});
+    io.blame_poller.deinit();
+    io.diff_poller.deinit();
+}
 
 fn onReload(ctx: *sdk.PluginContext) void {
     registerCommands(ctx);
     const st = ctx.useState(GitLensState, "state", .{});
+    _ = ctx.useState(GitLensIoState, "io", .{});
     ensureInitialized(ctx, st);
     syncBranchFromHost(ctx, st);
 }
 
 fn onBufferSave(ctx: *sdk.PluginContext, buf: sdk.BufferInfo) void {
     const st = ctx.useState(GitLensState, "state", .{});
+    const io = ctx.useState(GitLensIoState, "io", .{});
     ensureInitialized(ctx, st);
-    queryGitBlame(st, buf.file_path, @intCast(buf.cursor_line + 1));
-    queryGitDiff(st, buf.file_path);
+    requestGitBlame(ctx, st, io, buf.file_path, @intCast(buf.cursor_line + 1), false);
+    requestGitDiff(ctx, st, io, buf.file_path, false);
     _ = ctx.gitAction(.refresh, "");
     syncBranchFromHost(ctx, st);
 }
 
 fn onPollIo(ctx: *sdk.PluginContext) void {
     const st = ctx.useState(GitLensState, "state", .{});
+    const io = ctx.useState(GitLensIoState, "io", .{});
     ensureInitialized(ctx, st);
     if (st.branch.len == 0) {
         syncBranchFromHost(ctx, st);
+    }
+
+    var changed = false;
+    if (io.blame_poller.poll()) |payload| {
+        parseGitBlamePorcelain(payload, st);
+        if (io.blame_notify) {
+            io.blame_notify = false;
+            const msg = ctx.fmt(
+                "Git Blame L{d}: [{s}] {s} — {s}",
+                .{ io.blame_line, st.commit_sha.slice(), st.author.slice(), st.summary.slice() },
+            );
+            st.last_status.set(msg);
+            ctx.setStatusNotice(msg);
+        }
+        changed = true;
+    }
+    if (io.diff_poller.poll()) |payload| {
+        st.diff_hunk.set(payload);
+        if (io.diff_notify) {
+            io.diff_notify = false;
+            const msg = ctx.fmt("Git Diff refreshed ({d} bytes)", .{st.diff_hunk.len});
+            st.last_status.set(msg);
+            ctx.setStatusNotice(msg);
+        }
+        changed = true;
+    }
+
+    if (changed) {
+        ctx.requestContinuousRedraw();
+    }
+    if (io.blame_poller.isBusy() or io.diff_poller.isBusy()) {
+        _ = ctx.gitAction(.poll_keepalive, "");
     }
 }
 
 fn onCommand(ctx: *sdk.PluginContext, cmd_id: []const u8) void {
     const st = ctx.useState(GitLensState, "state", .{});
+    const io = ctx.useState(GitLensIoState, "io", .{});
     ensureInitialized(ctx, st);
 
     if (std.mem.eql(u8, cmd_id, "git_lens.blame_line")) {
         if (ctx.activeBuffer()) |buf| {
             const line_1based: u32 = @intCast(buf.cursor_line + 1);
-            queryGitBlame(st, buf.file_path, line_1based);
-            const msg = ctx.fmt(
-                "Git Blame L{d}: [{s}] {s} — {s}",
-                .{ line_1based, st.commit_sha.slice(), st.author.slice(), st.summary.slice() },
-            );
-            st.last_status.set(msg);
-            ctx.setStatusNotice(msg);
+            requestGitBlame(ctx, st, io, buf.file_path, line_1based, true);
         }
     } else if (std.mem.eql(u8, cmd_id, "git_lens.diff_file")) {
         if (ctx.activeBuffer()) |buf| {
-            queryGitDiff(st, buf.file_path);
-            const msg = ctx.fmt("Git Diff refreshed ({d} bytes)", .{st.diff_hunk.len});
-            st.last_status.set(msg);
-            ctx.setStatusNotice(msg);
+            requestGitDiff(ctx, st, io, buf.file_path, true);
         }
     } else if (std.mem.eql(u8, cmd_id, "git_lens.stage_active_file")) {
         if (ctx.activeBuffer()) |buf| {
@@ -388,6 +484,15 @@ fn onCommand(ctx: *sdk.PluginContext, cmd_id: []const u8) void {
         syncBranchFromHost(ctx, st);
         ctx.syncWorkspaceGit(false, false);
         ctx.setStatusNotice("Refreshed Git status");
+    } else if (std.mem.startsWith(u8, cmd_id, "git_lens.toggle_commit:")) {
+        const commit_hash = cmd_id["git_lens.toggle_commit:".len..];
+        if (commit_hash.len > 0) {
+            const now_expanded = st.toggleCommitExpanded(commit_hash);
+            if (now_expanded) {
+                _ = ctx.gitAction(.load_commit_files, commit_hash);
+            }
+            ctx.requestContinuousRedraw();
+        }
     }
 }
 
@@ -406,6 +511,20 @@ fn renderStatusBar(ctx: *sdk.PluginContext) void {
     }
 }
 
+const CommitRowKind = enum {
+    commit,
+    commit_file,
+    commit_more_files,
+    commit_empty_or_loading,
+    commit_selected_subj,
+};
+
+const CommitTreeRow = struct {
+    kind: CommitRowKind,
+    commit_idx: usize,
+    file_idx: usize = 0,
+};
+
 fn renderSidebar(ctx: *sdk.PluginContext) void {
     const st = ctx.useState(GitLensState, "state", .{});
     ensureInitialized(ctx, st);
@@ -418,6 +537,30 @@ fn renderSidebar(ctx: *sdk.PluginContext) void {
         if (st.has_pending_action) {
             st.has_pending_action = false;
             executePendingAction(ctx, st);
+        }
+        if (st.pending_toggle_commit.len > 0) {
+            var h_buf: [40]u8 = undefined;
+            const h_src = st.pending_toggle_commit.slice();
+            const h_len = @min(h_src.len, h_buf.len);
+            @memcpy(h_buf[0..h_len], h_src[0..h_len]);
+            st.pending_toggle_commit.clear();
+            const toggle_hash = h_buf[0..h_len];
+            const now_expanded = st.toggleCommitExpanded(toggle_hash);
+            if (now_expanded) {
+                _ = ctx.gitAction(.load_commit_files, toggle_hash);
+            }
+        }
+        if (st.pending_load_files_hash.len > 0) {
+            var h_buf: [40]u8 = undefined;
+            const h_src = st.pending_load_files_hash.slice();
+            const h_len = @min(h_src.len, h_buf.len);
+            @memcpy(h_buf[0..h_len], h_src[0..h_len]);
+            st.pending_load_files_hash.clear();
+            _ = ctx.gitAction(.load_commit_files, h_buf[0..h_len]);
+        }
+        if (st.pending_load_more) {
+            st.pending_load_more = false;
+            _ = ctx.gitAction(.load_more_commits, "");
         }
     }
 
@@ -587,31 +730,116 @@ fn renderSidebar(ctx: *sdk.PluginContext) void {
         }
     }
 
-    // 5. Collapsible COMMITS History Tree
-    const commits_badge = ctx.fmt("{d}", .{snap.commit_count});
+    // 5. Collapsible COMMITS History Tree (Viewport-Virtualized + Lazy-Loaded Pagination & Per-Commit Files)
+    const commits_badge = if (snap.has_more_commits)
+        ctx.fmt("{d}+", .{snap.commit_count})
+    else
+        ctx.fmt("{d}", .{snap.commit_count});
     if (ctx.ui.collapsibleSection("COMMITS##sec_vc_commits", &st.sec_commits, commits_badge)) {
         if (snap.commit_count == 0 or snap.commits_ptr == null) {
             ctx.ui.label("No commit history found.");
         } else if (snap.commits_ptr) |commits_ptr| {
+            var total_rows: usize = 0;
             for (0..snap.commit_count) |c_idx| {
                 const commit = commits_ptr[c_idx];
                 const c_hash = commit.hash.toZig();
+                const is_expanded = st.isCommitExpanded(c_hash);
+                const selected = (st.commit_sha.len > 0 and std.mem.startsWith(u8, st.commit_sha.slice(), c_hash));
+                total_rows += 1;
+                if (is_expanded) {
+                    if (!commit.files_loaded or commit.file_count == 0 or commit.files_ptr == null) {
+                        total_rows += 1;
+                    } else {
+                        total_rows += commit.file_count;
+                        if (commit.files_changed > commit.file_count) {
+                            total_rows += 1;
+                        }
+                    }
+                } else if (selected) {
+                    total_rows += 1;
+                }
+            }
+
+            const rows: []CommitTreeRow = ctx.allocator().alloc(CommitTreeRow, total_rows) catch &.{};
+            var first_unloaded_hash: []const u8 = "";
+            var r_pos: usize = 0;
+            for (0..snap.commit_count) |c_idx| {
+                if (r_pos >= rows.len) break;
+                const commit = commits_ptr[c_idx];
+                const c_hash = commit.hash.toZig();
+                const is_expanded = st.isCommitExpanded(c_hash);
+                const selected = (st.commit_sha.len > 0 and std.mem.startsWith(u8, st.commit_sha.slice(), c_hash));
+                rows[r_pos] = .{ .kind = .commit, .commit_idx = c_idx };
+                r_pos += 1;
+                if (is_expanded) {
+                    if (!commit.files_loaded or commit.file_count == 0 or commit.files_ptr == null) {
+                        if (!commit.files_loaded and !commit.files_loading and first_unloaded_hash.len == 0) {
+                            first_unloaded_hash = c_hash;
+                        }
+                        if (r_pos < rows.len) {
+                            rows[r_pos] = .{ .kind = .commit_empty_or_loading, .commit_idx = c_idx };
+                            r_pos += 1;
+                        }
+                    } else {
+                        for (0..commit.file_count) |f_idx| {
+                            if (r_pos >= rows.len) break;
+                            rows[r_pos] = .{ .kind = .commit_file, .commit_idx = c_idx, .file_idx = f_idx };
+                            r_pos += 1;
+                        }
+                        if (commit.files_changed > commit.file_count and r_pos < rows.len) {
+                            rows[r_pos] = .{ .kind = .commit_more_files, .commit_idx = c_idx };
+                            r_pos += 1;
+                        }
+                    }
+                } else if (selected and r_pos < rows.len) {
+                    rows[r_pos] = .{ .kind = .commit_selected_subj, .commit_idx = c_idx };
+                    r_pos += 1;
+                }
+            }
+
+            const active_rows = rows[0..r_pos];
+            const vr = ctx.ui.computeVirtualRange(active_rows.len, 27.0, 6);
+            if (ctx.ui.isInputPass()) {
+                if (first_unloaded_hash.len > 0 and st.pending_load_files_hash.len == 0) {
+                    st.pending_load_files_hash.set(first_unloaded_hash);
+                    ctx.requestContinuousRedraw();
+                }
+                if (snap.has_more_commits and !snap.loading_more_commits and !st.pending_load_more and vr.end + 15 >= active_rows.len) {
+                    st.pending_load_more = true;
+                    ctx.requestContinuousRedraw();
+                }
+            }
+
+            if (vr.top_spacer_h > 0) ctx.ui.spacer(0, vr.top_spacer_h);
+            for (active_rows[vr.first..vr.end]) |row| {
+                const commit = commits_ptr[row.commit_idx];
+                const c_hash = commit.hash.toZig();
                 const c_subj = commit.subject.toZig();
                 const c_rel_time = commit.rel_time.toZig();
-                const node_label = ctx.fmt("{s}  {s}##vc_commit_{d}", .{
-                    c_hash,
-                    c_subj,
-                    c_idx,
-                });
-                const selected = (st.commit_sha.len > 0 and std.mem.startsWith(u8, st.commit_sha.slice(), c_hash));
-                var is_expanded = st.isCommitExpanded(c_hash);
-                if (ctx.ui.treeFolderNode(node_label, 0, &is_expanded, c_rel_time)) {
-                    st.setCommitExpanded(c_hash, true);
-                    if (commit.file_count == 0 or commit.files_ptr == null) {
-                        ctx.ui.label("   No modified files in commit.");
-                    } else if (commit.files_ptr) |c_files_ptr| {
-                        for (0..commit.file_count) |f_idx| {
-                            const cf = c_files_ptr[f_idx];
+                switch (row.kind) {
+                    .commit => {
+                        const is_expanded = st.isCommitExpanded(c_hash);
+                        const selected = (st.commit_sha.len > 0 and std.mem.startsWith(u8, st.commit_sha.slice(), c_hash));
+                        const res = ctx.ui.listItemEx(.{
+                            .label = ctx.fmt("{s}  {s}##vc_commit_{d}", .{ c_hash, c_subj, row.commit_idx }),
+                            .meta = c_rel_time,
+                            .icon_text = if (is_expanded) "▾" else "▸",
+                            .accent = if (selected) .info_cyan else .default,
+                            .selected = selected,
+                            .action_label = "↗",
+                        });
+                        if (res.action_clicked) {
+                            ctx.openGitDiff("", c_hash, false, false);
+                        } else if (res.clicked) {
+                            st.pending_toggle_commit.set(c_hash);
+                            ctx.requestContinuousRedraw();
+                        } else if (res.right_clicked) {
+                            _ = ctx.openFilePath(ctx.fmt("*commit_context_menu*:{s}", .{c_hash}));
+                        }
+                    },
+                    .commit_file => {
+                        if (commit.files_ptr) |c_files_ptr| {
+                            const cf = c_files_ptr[row.file_idx];
                             const rel_path = cf.path.toZig();
                             const status_char: u8 = if (cf.status != 0) cf.status else 'M';
                             const parts = splitFolderAndBasename(rel_path);
@@ -621,7 +849,7 @@ fn renderSidebar(ctx: *sdk.PluginContext) void {
                                 ctx.fmt("{c}", .{status_char});
 
                             const res = ctx.ui.listItemEx(.{
-                                .label = ctx.fmt("{s}##vc_cfile_{d}_{d}", .{ parts.name, c_idx, f_idx }),
+                                .label = ctx.fmt("{s}##vc_cfile_{d}_{d}", .{ parts.name, row.commit_idx, row.file_idx }),
                                 .meta = meta_str,
                                 .accent = if (status_char == 'A') .staged_green else .modified_amber,
                                 .icon_text = fileIconText(parts.name),
@@ -633,17 +861,53 @@ fn renderSidebar(ctx: *sdk.PluginContext) void {
                                 _ = ctx.openFilePath(rel_path);
                             } else if (res.clicked) {
                                 ctx.openGitDiff(rel_path, c_hash, false, false);
+                            } else if (res.right_clicked) {
+                                _ = ctx.openFilePath(ctx.fmt("*commit_context_menu*:{s}", .{c_hash}));
                             }
                         }
-                        if (commit.files_changed > commit.file_count) {
-                            ctx.ui.label(ctx.fmt("   +{d} more file(s)...", .{commit.files_changed - commit.file_count}));
+                    },
+                    .commit_more_files => {
+                        const res = ctx.ui.listItemEx(.{
+                            .label = ctx.fmt("+{d} more file(s)...##vc_cmore_{d}", .{ commit.files_changed - commit.file_count, row.commit_idx }),
+                            .icon_text = "…",
+                            .indent_level = 1,
+                        });
+                        if (res.clicked) {
+                            ctx.openGitDiff("", c_hash, false, false);
                         }
-                    }
-                } else {
-                    st.setCommitExpanded(c_hash, false);
+                    },
+                    .commit_empty_or_loading => {
+                        const status_label = if (!commit.files_loaded)
+                            ctx.fmt("Loading changed files...##vc_cload_{d}", .{row.commit_idx})
+                        else
+                            ctx.fmt("No modified files in commit.##vc_cempty_{d}", .{row.commit_idx});
+                        _ = ctx.ui.listItemEx(.{
+                            .label = status_label,
+                            .icon_text = "·",
+                            .indent_level = 1,
+                        });
+                    },
+                    .commit_selected_subj => {
+                        _ = ctx.ui.listItemEx(.{
+                            .label = ctx.fmt("{s}##vc_csubj_{d}", .{ c_subj, row.commit_idx }),
+                            .icon_text = "·",
+                            .indent_level = 1,
+                        });
+                    },
                 }
-                if (selected and !is_expanded) {
-                    ctx.ui.label(ctx.fmt("   {s}", .{c_subj}));
+            }
+            if (vr.bottom_spacer_h > 0) ctx.ui.spacer(0, vr.bottom_spacer_h);
+
+            if (snap.has_more_commits) {
+                const load_more_label = if (snap.loading_more_commits)
+                    "Loading more commits...##vc_load_more"
+                else
+                    ctx.fmt("Load More Commits ({d} loaded)...##vc_load_more", .{snap.commit_count});
+                if (ctx.ui.button(load_more_label, 0, 24)) {
+                    if (!snap.loading_more_commits) {
+                        st.pending_load_more = true;
+                        ctx.requestContinuousRedraw();
+                    }
                 }
             }
         }
@@ -651,6 +915,18 @@ fn renderSidebar(ctx: *sdk.PluginContext) void {
 
     // 6. Collapsible BLAME & DIFF LENS Inspector
     if (ctx.ui.collapsibleSection("BLAME & DIFF LENS##sec_vc_blame", &st.sec_blame, "")) {
+        if (ctx.ui.isInputPass()) {
+            if (ctx.activeBuffer()) |buf| {
+                if (buf.file_path.len > 0 and buf.file_path[0] != '*') {
+                    const cur_line: u32 = @intCast(buf.cursor_line + 1);
+                    const cur_hash = std.hash.Fnv1a_64.hash(buf.file_path);
+                    if (st.last_queried_line != cur_line or st.last_queried_file_hash != cur_hash) {
+                        const io = ctx.useState(GitLensIoState, "io", .{});
+                        requestGitBlame(ctx, st, io, buf.file_path, cur_line, false);
+                    }
+                }
+            }
+        }
         if (st.last_status.len > 0) {
             ctx.ui.monoLabel(st.last_status.slice());
             ctx.ui.spacer(0, 4);

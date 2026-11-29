@@ -31,6 +31,11 @@ pub fn isPathVisibleInTree(state: *const EditorState, path: []const u8) bool {
 
 const ExplorerFlatNode = state_mod.ExplorerFlatNode;
 
+const DeferredFolderToggle = struct {
+    path: []const u8,
+    expanded: bool,
+};
+
 const SubfolderRef = struct {
     name: []const u8,
     full_path: []const u8,
@@ -41,9 +46,15 @@ const SubfolderRef = struct {
 
 fn computeExplorerTreeSignature(state: *const EditorState) u64 {
     var h = std.hash.Fnv1a_64.init();
-    h.update(std.mem.asBytes(&state.file_count));
-    h.update(std.mem.asBytes(&state.folder_count));
-    h.update(std.mem.asBytes(&state.workspace_tree_gen));
+    if (state.ws_scan_active) {
+        h.update(&.{1});
+        h.update(std.mem.asBytes(&state.ws_scan_ui_epoch));
+    } else {
+        h.update(&.{0});
+        h.update(std.mem.asBytes(&state.file_count));
+        h.update(std.mem.asBytes(&state.folder_count));
+        h.update(std.mem.asBytes(&state.workspace_tree_gen));
+    }
     h.update(std.mem.asBytes(&state.doc.folder_default_expanded));
     h.update(std.mem.asBytes(&state.doc.collapsed_folder_count));
     const cnt = @min(@as(usize, state.doc.collapsed_folder_count), state_mod.MaxCollapsedFolders);
@@ -51,6 +62,35 @@ fn computeExplorerTreeSignature(state: *const EditorState) u64 {
         h.update(std.mem.sliceAsBytes(state.doc.collapsed_folder_hashes[0..cnt]));
     }
     h.update(state.workspaceRoot());
+    const final_h = h.final();
+    return if (final_h == 0) 1 else final_h;
+}
+
+/// Computes a compact signature over active buffer selection, open buffers list, and dirty flags
+/// so Explorer highlights stay synchronized with external file/tab/pane changes.
+pub fn computeActiveRenderSignature(state: *const EditorState) u64 {
+    var h = std.hash.Fnv1a_64.init();
+    const active_opt = state.activeFileIndex();
+    const has_active: u8 = @intFromBool(active_opt != null);
+    const active_idx: usize = active_opt orelse 0;
+    const eff_slot: usize = state.effectiveActivePaneSlot();
+    const pane_cnt: usize = state.paneCount();
+    const open_cnt: usize = state.openBufferCount();
+    const scratch_dirty: u8 = @intFromBool(state.isScratchDirty());
+    h.update(&.{ has_active, scratch_dirty });
+    h.update(std.mem.asBytes(&active_idx));
+    h.update(std.mem.asBytes(&eff_slot));
+    h.update(std.mem.asBytes(&pane_cnt));
+    h.update(std.mem.asBytes(&open_cnt));
+    const total = state.fileCount();
+    if (total > 0 and open_cnt > 0) {
+        for (0..open_cnt) |i| {
+            const f_idx: usize = @as(usize, state.doc.open_buffers[i]) % total;
+            const dirty_b: u8 = @intFromBool(state.isFileDirty(f_idx));
+            h.update(std.mem.asBytes(&f_idx));
+            h.update(&.{dirty_b});
+        }
+    }
     const final_h = h.final();
     return if (final_h == 0) 1 else final_h;
 }
@@ -177,6 +217,7 @@ fn ensureExplorerTreeCache(state: *EditorState) []const ExplorerFlatNode {
     if (uic.pass == .input or state.cached_tree_sig == 0) {
         const sig = computeExplorerTreeSignature(state);
         if (state.cached_tree_sig != sig) {
+            const had_prev_cache = (state.cached_tree_sig != 0);
             state.cached_tree_nodes_list.clearRetainingCapacity();
             const arena = uic.arena;
             const wfs = state.workspaceFiles();
@@ -237,6 +278,9 @@ fn ensureExplorerTreeCache(state: *EditorState) []const ExplorerFlatNode {
             emitExplorerTreeRecursive(state, ".", 0, &scratch);
             state.cached_non_special_file_count = non_special;
             state.cached_tree_sig = sig;
+            if (had_prev_cache and uic.pass == .input) {
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+            }
         }
     }
     return state.cached_tree_nodes_list.items;
@@ -253,94 +297,141 @@ pub fn build(
     defer scope.end();
 
     const sidebar_w = std.math.clamp(state.doc.sidebar_width, 160.0, 420.0);
+    const latched_activity = uic.latch(u8, active_activity);
+    const is_plugin_sidebar = (latched_activity >= 3);
     var sidebar = uic.scrollPanel("vscode_sidebar_scroll", .{
         .w = .pixels(sidebar_w),
         .preset = .sidebar,
-        .bg_color = skia.Color.rgb(18, 23, 33),
+        .padding = if (is_plugin_sidebar) ui.Padding.xy(8, 6) else ui.Padding.xy(4, 2),
+        .gap = if (is_plugin_sidebar) 4.0 else 0.0,
+        .bg_color = uic.theme.bg_panel,
     });
     defer sidebar.end();
 
-    switch (active_activity) {
-        0 => buildExplorerView(state, &action),
+    switch (latched_activity) {
+        0 => buildExplorerView(state, &action, sidebar.rect),
         1 => buildSearchView(state, &action),
         2 => buildPluginsView(state),
-        else => buildPluginSidebarView(state, active_activity - 3),
+        else => buildPluginSidebarView(state, latched_activity - 3),
     }
 
     return action;
 }
 
-fn fileBadgeIcon(lang: ui.CodeLanguage, is_terminal: bool, is_agent: bool, is_preview: bool, is_waveform: bool, is_pdf: bool, is_image: bool, is_audio: bool, is_video: bool, is_git_diff: bool, is_app: bool) struct {
+pub fn fileBadgeIcon(
+    file_name: []const u8,
+    lang: ui.CodeLanguage,
+    is_terminal: bool,
+    is_agent: bool,
+    is_preview: bool,
+    is_waveform: bool,
+    is_pdf: bool,
+    is_image: bool,
+    is_audio: bool,
+    is_video: bool,
+    is_git_diff: bool,
+    is_app: bool,
+) struct {
     text: []const u8,
     color: u32,
-    bg: u32,
+    bg: ?u32,
 } {
     if (is_app) return .{
         .text = "APP",
         .color = skia.Color.rgb(245, 158, 11),
-        .bg = skia.Color.argb(45, 245, 158, 11),
+        .bg = null,
     };
     if (is_agent) return .{
-        .text = "✦",
+        .text = "AI",
         .color = skia.Color.rgb(88, 166, 255),
-        .bg = skia.Color.argb(45, 56, 139, 253),
+        .bg = null,
     };
     if (is_terminal) return .{
         .text = "T",
         .color = skia.Color.rgb(52, 211, 153),
-        .bg = skia.Color.argb(45, 52, 211, 153),
+        .bg = null,
     };
     if (is_git_diff) return .{
         .text = "D",
         .color = skia.Color.rgb(52, 211, 153),
-        .bg = skia.Color.argb(45, 52, 211, 153),
+        .bg = null,
     };
     if (is_waveform) return .{
         .text = "W",
         .color = skia.Color.rgb(168, 85, 247),
-        .bg = skia.Color.argb(45, 168, 85, 247),
+        .bg = null,
     };
     if (is_pdf) return .{
         .text = "PDF",
         .color = skia.Color.rgb(244, 63, 94),
-        .bg = skia.Color.argb(45, 244, 63, 94),
+        .bg = null,
     };
     if (is_video) return .{
         .text = "VID",
         .color = skia.Color.rgb(251, 146, 60),
-        .bg = skia.Color.argb(45, 251, 146, 60),
+        .bg = null,
     };
     if (is_audio) return .{
         .text = "AUD",
         .color = skia.Color.rgb(192, 132, 252),
-        .bg = skia.Color.argb(45, 192, 132, 252),
+        .bg = null,
     };
     if (is_image) return .{
         .text = "IMG",
         .color = skia.Color.rgb(56, 189, 248),
-        .bg = skia.Color.argb(45, 56, 189, 248),
+        .bg = null,
     };
     if (is_preview) return .{
         .text = "P",
         .color = skia.Color.rgb(56, 189, 248),
-        .bg = skia.Color.argb(45, 56, 189, 248),
+        .bg = null,
     };
+
+    if (std.ascii.eqlIgnoreCase(file_name, "README.md") or std.ascii.eqlIgnoreCase(file_name, "README")) {
+        return .{ .text = "ⓘ", .color = skia.Color.rgb(86, 156, 214), .bg = null };
+    }
+    if (std.ascii.endsWithIgnoreCase(file_name, ".zip") or
+        std.ascii.endsWithIgnoreCase(file_name, ".tar") or
+        std.ascii.endsWithIgnoreCase(file_name, ".gz") or
+        std.ascii.endsWithIgnoreCase(file_name, ".tgz") or
+        std.ascii.endsWithIgnoreCase(file_name, ".xz"))
+    {
+        return .{ .text = "⌸", .color = skia.Color.rgb(140, 160, 175), .bg = null };
+    }
+    if ((file_name.len > 0 and file_name[0] == '.') or
+        std.ascii.endsWithIgnoreCase(file_name, ".lds") or
+        std.ascii.endsWithIgnoreCase(file_name, ".ccxml") or
+        std.ascii.endsWithIgnoreCase(file_name, ".o") or
+        std.ascii.endsWithIgnoreCase(file_name, ".a") or
+        std.ascii.endsWithIgnoreCase(file_name, ".out") or
+        std.ascii.endsWithIgnoreCase(file_name, ".elf") or
+        std.ascii.endsWithIgnoreCase(file_name, ".bin"))
+    {
+        return .{ .text = "≡", .color = skia.Color.rgb(140, 145, 152), .bg = null };
+    }
+    if (std.ascii.endsWithIgnoreCase(file_name, ".h") or
+        std.ascii.endsWithIgnoreCase(file_name, ".hpp") or
+        std.ascii.endsWithIgnoreCase(file_name, ".hh"))
+    {
+        return .{ .text = "C", .color = skia.Color.rgb(175, 130, 220), .bg = null };
+    }
+
     return switch (lang) {
-        .zig => .{ .text = "Z", .color = skia.Color.rgb(251, 191, 36), .bg = skia.Color.argb(45, 245, 158, 11) },
-        .cpp => .{ .text = "C", .color = skia.Color.rgb(96, 165, 250), .bg = skia.Color.argb(45, 96, 165, 250) },
-        .java => .{ .text = "J", .color = skia.Color.rgb(248, 113, 113), .bg = skia.Color.argb(45, 248, 113, 113) },
-        .go => .{ .text = "G", .color = skia.Color.rgb(34, 211, 238), .bg = skia.Color.argb(45, 34, 211, 238) },
-        .systemverilog => .{ .text = "SV", .color = skia.Color.rgb(168, 85, 247), .bg = skia.Color.argb(45, 168, 85, 247) },
-        .rust => .{ .text = "Rs", .color = skia.Color.rgb(251, 146, 60), .bg = skia.Color.argb(45, 251, 146, 60) },
-        .python => .{ .text = "Py", .color = skia.Color.rgb(250, 204, 21), .bg = skia.Color.argb(45, 250, 204, 21) },
-        .typescript => .{ .text = "TS", .color = skia.Color.rgb(59, 130, 246), .bg = skia.Color.argb(45, 59, 130, 246) },
-        .vhdl => .{ .text = "VH", .color = skia.Color.rgb(168, 85, 247), .bg = skia.Color.argb(45, 168, 85, 247) },
-        .chisel => .{ .text = "Ch", .color = skia.Color.rgb(244, 63, 94), .bg = skia.Color.argb(45, 244, 63, 94) },
-        .devicetree => .{ .text = "DT", .color = skia.Color.rgb(52, 211, 153), .bg = skia.Color.argb(45, 52, 211, 153) },
-        .markdown => .{ .text = "M", .color = skia.Color.rgb(56, 189, 248), .bg = skia.Color.argb(45, 56, 189, 248) },
-        .json => .{ .text = "{}", .color = skia.Color.rgb(192, 132, 252), .bg = skia.Color.argb(45, 192, 132, 252) },
-        .bash => .{ .text = "$", .color = skia.Color.rgb(52, 211, 153), .bg = skia.Color.argb(45, 52, 211, 153) },
-        .plain => .{ .text = "·", .color = skia.Color.rgb(148, 163, 184), .bg = skia.Color.argb(45, 148, 163, 184) },
+        .zig => .{ .text = "Z", .color = skia.Color.rgb(247, 164, 29), .bg = null },
+        .cpp => .{ .text = "C", .color = skia.Color.rgb(86, 156, 214), .bg = null },
+        .java => .{ .text = "J", .color = skia.Color.rgb(248, 113, 113), .bg = null },
+        .go => .{ .text = "G", .color = skia.Color.rgb(34, 211, 238), .bg = null },
+        .systemverilog => .{ .text = "SV", .color = skia.Color.rgb(168, 85, 247), .bg = null },
+        .rust => .{ .text = "Rs", .color = skia.Color.rgb(251, 146, 60), .bg = null },
+        .python => .{ .text = "Py", .color = skia.Color.rgb(250, 204, 21), .bg = null },
+        .typescript => .{ .text = "TS", .color = skia.Color.rgb(59, 130, 246), .bg = null },
+        .vhdl => .{ .text = "VH", .color = skia.Color.rgb(168, 85, 247), .bg = null },
+        .chisel => .{ .text = "Ch", .color = skia.Color.rgb(244, 63, 94), .bg = null },
+        .devicetree => .{ .text = "DT", .color = skia.Color.rgb(52, 211, 153), .bg = null },
+        .markdown => .{ .text = "↓", .color = skia.Color.rgb(86, 156, 214), .bg = null },
+        .json => .{ .text = "{}", .color = skia.Color.rgb(204, 167, 0), .bg = null },
+        .bash => .{ .text = "$", .color = skia.Color.rgb(137, 209, 133), .bg = null },
+        .plain => .{ .text = "≡", .color = skia.Color.rgb(140, 145, 152), .bg = null },
     };
 }
 
@@ -360,6 +451,7 @@ fn renderWorkspaceTreeVirtual(
     active_opt: ?usize,
     action: *ExplorerAction,
     deferred_open_f_idx: *?usize,
+    deferred_folder_toggle: *?DeferredFolderToggle,
 ) void {
     const uic = &state.ui_ctx;
     const nodes = ensureExplorerTreeCache(state);
@@ -377,8 +469,9 @@ fn renderWorkspaceTreeVirtual(
         bool,
         rename_st_opt != null and (rename_st_opt.?.renaming_folder or rename_st_opt.?.renaming_file),
     );
+    const tree_row_h: f32 = if (uic.isTouchMode()) 30.0 else 22.0;
     const vr = if (!any_inline_rename)
-        uic.computeVirtualRange(nodes.len, 28.0, 4)
+        uic.computeVirtualRange(nodes.len, tree_row_h, 3)
     else
         ui.VirtualRange{
             .first = 0,
@@ -431,9 +524,12 @@ fn renderWorkspaceTreeVirtual(
                 }
             } else {
                 const node_label = uic.fmt("{s}##dir_{s}", .{ sub_name, full_path });
-                const node_res = uic.treeFolderNodeEx(node_label, sub_depth, &exp, node.badgeSlice());
+                const node_res = uic.treeFolderNodeEx(node_label, sub_depth, &exp, "");
                 if (exp != prev_exp) {
-                    state.setFolderExpanded(full_path, exp);
+                    deferred_folder_toggle.* = .{
+                        .path = uic.arena.dupe(u8, full_path) catch full_path,
+                        .expanded = exp,
+                    };
                 }
                 if (node_res.right_clicked) {
                     state.context_menu_folder.set(full_path);
@@ -450,6 +546,7 @@ fn renderWorkspaceTreeVirtual(
             defer item_id.end();
 
             const badge = fileBadgeIcon(
+                file.name,
                 file.language,
                 file.is_terminal,
                 file.is_agent,
@@ -501,12 +598,12 @@ fn renderWorkspaceTreeVirtual(
             const item_res = uic.listItemEx(.{
                 .label = file.name,
                 .meta = sub_meta,
-                .meta_color = if (dirty or git_mod) skia.Color.rgb(251, 191, 36) else null,
+                .meta_color = if (dirty or git_mod) skia.Color.rgb(215, 165, 90) else null,
                 .icon_text = badge.text,
                 .icon_color = badge.color,
                 .icon_bg = badge.bg,
                 .selected = (active_opt != null and active_opt.? == idx),
-                .height = 24.0,
+                .height = tree_row_h,
                 .indent_level = indent_level,
             });
             if (item_res.clicked) {
@@ -524,8 +621,16 @@ fn renderWorkspaceTreeVirtual(
 fn buildExplorerView(
     state: *EditorState,
     action: *ExplorerAction,
+    sidebar_rect: skia.c.sk_rect_t,
 ) void {
     const uic = &state.ui_ctx;
+    if (uic.pass == .input) {
+        const active_render_sig = computeActiveRenderSignature(state);
+        if (state.last_explorer_active_sig != 0 and state.last_explorer_active_sig != active_render_sig) {
+            uic.markDirty(sidebar_rect);
+        }
+        state.last_explorer_active_sig = active_render_sig;
+    }
     const wfs = state.workspaceFiles();
     const raw_active_opt = state.activeFileIndex();
     const has_active = uic.latch(bool, raw_active_opt != null and raw_active_opt.? < wfs.len);
@@ -535,107 +640,124 @@ fn buildExplorerView(
     var deferred_open_f_idx: ?usize = null;
     var deferred_kill_f_idx: ?usize = null;
     var deferred_refresh_ws: bool = false;
+    var deferred_collapse_all: bool = false;
+    var deferred_folder_toggle: ?DeferredFolderToggle = null;
+    var deferred_open_recent_idx: ?usize = null;
+    var deferred_remove_recent_idx: ?usize = null;
 
-    // 1. Collapsible OPEN BUFFERS Section (Emacs-style Buffer List across split windows)
-    const open_count = @min(state.openBufferCount(), uic.latch(usize, state.openBufferCount()));
-    const pane_count = uic.latch(usize, state.paneCount());
-    const open_badge = uic.fmt("{d}", .{open_count});
-    if (uic.collapsibleSection("OPEN BUFFERS##sec_open", &state.doc.sec_open_editors, open_badge)) {
-        if (open_count == 0) {
-            uic.label("No open buffers", null);
-        } else {
-            for (0..open_count) |b_idx| {
-                const f_idx: usize = @as(usize, state.doc.open_buffers[b_idx]) % wfs.len;
-                const file = &wfs[f_idx];
-                const dirty = state.isFileDirty(f_idx);
-                const is_selected = (active_opt != null and active_opt.? == f_idx);
-                const vis_pane = state.bufferVisibleInPane(f_idx);
-
-                var open_id = uic.scopedId(b_idx + 1);
-                defer open_id.end();
-
-                const meta_str = if (file.is_terminal)
-                    (if (pane_count > 1 and vis_pane != null) uic.fmt("W{d} · zsh", .{vis_pane.? + 1}) else "zsh")
-                else if (file.is_agent)
-                    (if (pane_count > 1 and vis_pane != null) uic.fmt("W{d} · agy", .{vis_pane.? + 1}) else "agy")
-                else if (file.is_markdown_preview) blk: {
-                    const src_md_name = state.markdownPreviewSourceName(f_idx);
-                    break :blk if (pane_count > 1 and vis_pane != null) uic.fmt("W{d} · {s}", .{ vis_pane.? + 1, src_md_name }) else src_md_name;
-                } else if (file.is_waveform_preview) blk: {
-                    const src_wave_name = wfs[state.waveformPreviewSourceIndex()].name;
-                    break :blk if (pane_count > 1 and vis_pane != null) uic.fmt("W{d} · {s}", .{ vis_pane.? + 1, src_wave_name }) else src_wave_name;
-                } else if (file.is_pdf_preview)
-                    (if (pane_count > 1 and vis_pane != null) uic.fmt("W{d} · PDF", .{vis_pane.? + 1}) else "PDF")
-                else if (file.is_git_diff_preview) blk: {
-                    const src_diff_name = wfs[state.gitDiffPreviewSourceIndex()].name;
-                    break :blk if (pane_count > 1 and vis_pane != null) uic.fmt("W{d} · {s}", .{ vis_pane.? + 1, src_diff_name }) else src_diff_name;
-                } else if (pane_count > 1 and vis_pane != null)
-                    (if (dirty) uic.fmt("* W{d}", .{vis_pane.? + 1}) else uic.fmt("W{d}", .{vis_pane.? + 1}))
-                else blk: {
-                    const byte_len = state.fileByteSize(f_idx);
-                    break :blk if (dirty) uic.fmt("* {d}B", .{byte_len}) else uic.fmt("{d}B", .{byte_len});
-                };
-
-                const f_badge = fileBadgeIcon(file.language, file.is_terminal, file.is_agent, file.is_markdown_preview, file.is_waveform_preview or EditorState.isVcdCandidatePath(file.path), file.is_pdf_preview or EditorState.isPdfCandidatePath(file.path), EditorState.isImageCandidatePath(file.path), EditorState.isAudioCandidatePath(file.path), EditorState.isVideoCandidatePath(file.path), file.is_git_diff_preview, file.is_app_preview or EditorState.isAppCandidatePath(file.path));
-                const open_res = uic.listItemEx(.{
-                    .label = file.name,
-                    .meta = meta_str,
-                    .meta_color = if (dirty)
-                        skia.Color.rgb(251, 191, 36)
-                    else if (vis_pane != null and pane_count > 1)
-                        skia.Color.rgb(56, 189, 248)
-                    else
-                        null,
-                    .icon_text = f_badge.text,
-                    .icon_color = f_badge.color,
-                    .selected = is_selected,
-                    .height = 23.0,
-                    .action_label = "×",
-                });
-                if (open_res.action_clicked) {
-                    deferred_kill_f_idx = f_idx;
-                } else if (open_res.clicked) {
-                    deferred_open_f_idx = f_idx;
-                    action.file_switched = true;
-                } else if (open_res.right_clicked) {
-                    state.openContextMenu(.explorer_file, state.activePaneIndex(), f_idx, false);
-                }
-            }
+    // 0. Top "Explorer" Sidebar Title Header
+    {
+        var top_hdr = uic.row(.{
+            .h = .pixels(28),
+            .padding = ui.Padding.xy(8, 4),
+            .gap = 4,
+        });
+        defer top_hdr.end();
+        uic.label("Explorer", skia.Color.rgb(185, 188, 194));
+        uic.fillSpacer(22.0);
+        if (uic.toolbarIconBtn("##explorer_more_btn", .ellipsis, 20.0, 20.0, true, null)) {
+            state.context_menu_folder.set(".");
+            state.openContextMenu(.explorer_folder, state.activePaneIndex(), null, false);
         }
     }
 
-    // 2. Collapsible Hierarchical WORKSPACE File Browser Tree with Manual Refresh (`↺`) Button
+    // 1. Hierarchical Workspace File Browser Tree with Inline Action Bar
     const has_opened_ws = uic.latch(bool, state.hasOpenedWorkspace());
     if (!has_opened_ws) {
-        if (uic.collapsibleSection("NO FOLDER OPENED##sec_no_folder", &state.doc.sec_files, "")) {
+        state.ensureRecentWorkspacesLoaded();
+        const recent_count = uic.latch(usize, state.recentWorkspaceCount());
+        if (uic.collapsibleSection("No Folder Opened##sec_no_folder", &state.doc.sec_files, "")) {
             var col = uic.column(.{
-                .padding = ui.Padding.xy(14, 10),
-                .gap = 8,
+                .padding = ui.Padding.xy(10, 8),
+                .gap = 6,
             });
             defer col.end();
             uic.label("You have not yet opened a folder.", uic.theme.text_muted);
+            if (recent_count > 0) {
+                uic.label("Recent", uic.theme.text_muted);
+                const home_dir = platform.bundle.getUserHomeOrDocumentsRoot();
+                const item_h: f32 = if (uic.isTouchMode()) 30.0 else 24.0;
+                for (0..recent_count) |idx| {
+                    var id_guard = uic.scopedId(idx);
+                    defer id_guard.end();
+                    const ws_path = state.recentWorkspaceAt(idx);
+                    const base = std.fs.path.basename(ws_path);
+                    const label_name = if (base.len > 0) base else ws_path;
+                    const parent_dir = std.fs.path.dirname(ws_path) orelse "";
+                    const meta_str = if (home_dir.len > 0 and std.mem.startsWith(u8, parent_dir, home_dir))
+                        uic.fmt("~{s}", .{parent_dir[home_dir.len..]})
+                    else
+                        parent_dir;
+                    const item_res = uic.listItemEx(.{
+                        .label = label_name,
+                        .meta = meta_str,
+                        .icon_text = "DIR",
+                        .icon_color = uic.theme.accent,
+                        .height = item_h,
+                        .action_label = "×",
+                    });
+                    if (item_res.action_clicked) {
+                        deferred_remove_recent_idx = idx;
+                    } else if (item_res.clicked) {
+                        deferred_open_recent_idx = idx;
+                        action.file_switched = true;
+                    }
+                }
+            }
             if (uic.btn("Open Folder...", .{ .variant = .primary, .h = 30.0 })) {
                 state.openWorkspacePrompt();
             }
         }
     } else {
         _ = ensureExplorerTreeCache(state);
-        const ws_title = uic.fmt("WORKSPACE ({s})##sec_files", .{state.workspaceName()});
-        const files_badge = uic.fmt("{d}", .{state.cached_non_special_file_count});
-        const ws_sec = uic.collapsibleSectionWithAction(ws_title, &state.doc.sec_files, files_badge, "↺");
-        if (ws_sec.action_clicked) {
-            deferred_refresh_ws = true;
-            action.file_switched = true;
-        } else if (ws_sec.right_clicked) {
+        const ws_title = uic.fmt("{s}##sec_files", .{state.workspaceName()});
+        var ws_right_clicked = false;
+        {
+            const hdr_h: f32 = if (uic.isTouchMode()) 30.0 else 22.0;
+            const act_sz: f32 = if (uic.isTouchMode()) 26.0 else 20.0;
+            var ws_hdr = uic.row(.{ .h = .pixels(hdr_h), .padding = ui.Padding.all(0), .gap = 2 });
+            defer ws_hdr.end();
+            {
+                var left_box = uic.box(.{ .w = .fillMinus(act_sz * 4.0 + 8.0), .h = .pixels(hdr_h), .gap = 0 });
+                defer left_box.end();
+                const ws_sec = uic.treeFolderNodeEx(ws_title, 0, &state.doc.sec_files, "");
+                ws_right_clicked = ws_sec.right_clicked;
+            }
+            if (uic.toolbarIconBtn("##ws_new_file", .new_file, act_sz, act_sz, true, null)) {
+                state.openSaveAsPromptInFolder(".");
+            }
+            if (uic.toolbarIconBtn("##ws_new_folder", .new_folder, act_sz, act_sz, true, null)) {
+                state.openNewFolderPromptInFolder(".");
+            }
+            if (uic.toolbarIconBtn("##ws_refresh", .refresh, act_sz, act_sz, true, null)) {
+                deferred_refresh_ws = true;
+                action.file_switched = true;
+            }
+            if (uic.toolbarIconBtn("##ws_collapse_all", .collapse_all, act_sz, act_sz, true, null)) {
+                deferred_collapse_all = true;
+            }
+        }
+        if (ws_right_clicked) {
             state.context_menu_folder.set(".");
             state.openContextMenu(.explorer_folder, state.activePaneIndex(), null, false);
         }
-        if (ws_sec.expanded) {
-            renderWorkspaceTreeVirtual(state, active_opt, action, &deferred_open_f_idx);
+        if (state.doc.sec_files) {
+            renderWorkspaceTreeVirtual(state, active_opt, action, &deferred_open_f_idx, &deferred_folder_toggle);
         }
     }
 
-    // 3. Collapsible LIVE SYMBOL OUTLINE Section (with collapsible symbol groups)
+    if (deferred_remove_recent_idx) |r_idx| {
+        state.removeRecentWorkspace(r_idx);
+        uic.invalidateWindow();
+    } else if (deferred_open_recent_idx) |o_idx| {
+        const ws_path = state.recentWorkspaceAt(o_idx);
+        if (ws_path.len > 0) {
+            _ = state.openWorkspaceDirectory(ws_path);
+            uic.invalidateWindow();
+        }
+    }
+
+    // 2. Collapsible LIVE SYMBOL OUTLINE Section
     if (active_opt) |f_idx| {
         const is_scratch_md_prev = wfs[f_idx].is_markdown_preview and state.isScratchMarkdownPreview(f_idx);
         const outline_f_idx = if (wfs[f_idx].is_markdown_preview and !is_scratch_md_prev)
@@ -646,20 +768,20 @@ fn buildExplorerView(
             state.gitDiffPreviewSourceIndex()
         else
             f_idx;
-        const active_file = wfs[outline_f_idx];
-        const active_buf = if (is_scratch_md_prev) &state.scratch_buf else &state.buffers[outline_f_idx];
         const symbols = state.symbolsForFile(f_idx);
+        const active_file = state.workspaceFiles()[outline_f_idx];
+        const active_buf = if (is_scratch_md_prev) &state.scratch_buf else &state.buffers[outline_f_idx];
         const sym_count = symbols.len;
         const latched_has_syms = uic.latch(bool, sym_count > 0);
         const latched_is_md = uic.latch(bool, active_file.language == .markdown);
 
-        const sym_badge = uic.fmt("{d}", .{sym_count});
-        if (uic.collapsibleSection("OUTLINE##sec_outline", &state.doc.sec_outline, sym_badge)) {
+        if (uic.collapsibleSection("Outline##sec_outline", &state.doc.sec_outline, "")) {
+            const tree_row_h: f32 = if (uic.isTouchMode()) 30.0 else 22.0;
             if (!latched_has_syms or sym_count == 0) {
                 uic.label("No symbols in active file", null);
             } else if (latched_is_md) {
                 const cur_line = active_buf.cursorLineCol().line;
-                const vr = uic.computeVirtualRange(symbols.len, 27.0, 4);
+                const vr = uic.computeVirtualRange(symbols.len, tree_row_h, 4);
                 if (vr.top_spacer_h > 0) uic.spacer(vr.top_spacer_h);
                 for (symbols[vr.first..vr.end], vr.first..) |sym, sidx| {
                     var sym_id = uic.scopedId(sidx + 1000);
@@ -676,9 +798,9 @@ fn buildExplorerView(
                         .label = sym.name,
                         .meta = uic.fmt(":{d}", .{sym.line}),
                         .icon_text = sym.kind,
-                        .icon_color = skia.Color.rgb(56, 189, 248),
+                        .icon_color = skia.Color.rgb(86, 156, 214),
                         .selected = (cur_line == sym.line),
-                        .height = 23.0,
+                        .height = tree_row_h,
                         .mono_label = true,
                         .indent_level = depth,
                     });
@@ -714,7 +836,7 @@ fn buildExplorerView(
                     if (uic.treeFolderNode("Functions##outline_fns", 0, &state.doc.outline_group_fn, fn_meta)) {
                         var fn_scope = uic.scopedId(1);
                         defer fn_scope.end();
-                        const vr = uic.computeVirtualRange(fn_indices.items.len, 27.0, 4);
+                        const vr = uic.computeVirtualRange(fn_indices.items.len, tree_row_h, 4);
                         if (vr.top_spacer_h > 0) uic.spacer(vr.top_spacer_h);
                         for (fn_indices.items[vr.first..vr.end]) |sidx| {
                             const sym = symbols[sidx];
@@ -727,7 +849,7 @@ fn buildExplorerView(
                                 .icon_text = sym.kind,
                                 .icon_color = skia.Color.rgb(210, 168, 255),
                                 .selected = (cur_line == sym.line),
-                                .height = 23.0,
+                                .height = tree_row_h,
                                 .mono_label = true,
                                 .indent_level = 1,
                             });
@@ -753,7 +875,7 @@ fn buildExplorerView(
                     if (uic.treeFolderNode("Types & Constants##outline_types", 0, &state.doc.outline_group_types, type_meta)) {
                         var type_scope = uic.scopedId(2);
                         defer type_scope.end();
-                        const vr = uic.computeVirtualRange(type_indices.items.len, 27.0, 4);
+                        const vr = uic.computeVirtualRange(type_indices.items.len, tree_row_h, 4);
                         if (vr.top_spacer_h > 0) uic.spacer(vr.top_spacer_h);
                         for (type_indices.items[vr.first..vr.end]) |sidx| {
                             const sym = symbols[sidx];
@@ -766,7 +888,7 @@ fn buildExplorerView(
                                 .icon_text = sym.kind,
                                 .icon_color = skia.Color.rgb(121, 192, 255),
                                 .selected = (cur_line == sym.line),
-                                .height = 23.0,
+                                .height = tree_row_h,
                                 .mono_label = true,
                                 .indent_level = 1,
                             });
@@ -789,17 +911,98 @@ fn buildExplorerView(
         }
     }
 
+    // 3. Collapsible Open Buffers Section (collapsed by default)
+    const open_count = @min(state.openBufferCount(), uic.latch(usize, state.openBufferCount()));
+    const pane_count = uic.latch(usize, state.paneCount());
+    if (uic.collapsibleSection("Open Buffers##sec_open", &state.doc.sec_open_editors, "")) {
+        if (open_count == 0) {
+            uic.label("No open buffers", null);
+        } else {
+            for (0..open_count) |b_idx| {
+                const f_idx: usize = @as(usize, state.doc.open_buffers[b_idx]) % wfs.len;
+                const file = &wfs[f_idx];
+                const dirty = state.isFileDirty(f_idx);
+                const is_selected = (active_opt != null and active_opt.? == f_idx);
+                const vis_pane = state.bufferVisibleInPane(f_idx);
+
+                var open_id = uic.scopedId(b_idx + 1);
+                defer open_id.end();
+
+                const meta_str = if (file.is_terminal)
+                    (if (pane_count > 1 and vis_pane != null) uic.fmt("W{d} · zsh", .{vis_pane.? + 1}) else "zsh")
+                else if (file.is_agent) blk: {
+                    const a_slot = @min(@as(usize, file.agent_slot), state.agent_sessions.len - 1);
+                    const ag_cli = state.agent_sessions[a_slot].provider.cliName();
+                    break :blk if (pane_count > 1 and vis_pane != null) uic.fmt("W{d} · {s}", .{ vis_pane.? + 1, ag_cli }) else ag_cli;
+                } else if (file.is_markdown_preview) blk: {
+                    const src_md_name = state.markdownPreviewSourceName(f_idx);
+                    break :blk if (pane_count > 1 and vis_pane != null) uic.fmt("W{d} · {s}", .{ vis_pane.? + 1, src_md_name }) else src_md_name;
+                } else if (file.is_waveform_preview) blk: {
+                    const src_wave_name = wfs[state.waveformPreviewSourceIndex()].name;
+                    break :blk if (pane_count > 1 and vis_pane != null) uic.fmt("W{d} · {s}", .{ vis_pane.? + 1, src_wave_name }) else src_wave_name;
+                } else if (file.is_pdf_preview)
+                    (if (pane_count > 1 and vis_pane != null) uic.fmt("W{d} · PDF", .{vis_pane.? + 1}) else "PDF")
+                else if (file.is_git_diff_preview) blk: {
+                    const src_diff_name = wfs[state.gitDiffPreviewSourceIndex()].name;
+                    break :blk if (pane_count > 1 and vis_pane != null) uic.fmt("W{d} · {s}", .{ vis_pane.? + 1, src_diff_name }) else src_diff_name;
+                } else if (pane_count > 1 and vis_pane != null)
+                    (if (dirty) uic.fmt("* W{d}", .{vis_pane.? + 1}) else uic.fmt("W{d}", .{vis_pane.? + 1}))
+                else blk: {
+                    const byte_len = state.fileByteSize(f_idx);
+                    break :blk if (dirty) uic.fmt("* {d}B", .{byte_len}) else uic.fmt("{d}B", .{byte_len});
+                };
+
+                const f_badge = fileBadgeIcon(file.name, file.language, file.is_terminal, file.is_agent, file.is_markdown_preview, file.is_waveform_preview or EditorState.isVcdCandidatePath(file.path), file.is_pdf_preview or EditorState.isPdfCandidatePath(file.path), EditorState.isImageCandidatePath(file.path), EditorState.isAudioCandidatePath(file.path), EditorState.isVideoCandidatePath(file.path), file.is_git_diff_preview, file.is_app_preview or EditorState.isAppCandidatePath(file.path));
+                const open_res = uic.listItemEx(.{
+                    .label = file.name,
+                    .meta = meta_str,
+                    .meta_color = if (dirty)
+                        skia.Color.rgb(215, 165, 90)
+                    else if (vis_pane != null and pane_count > 1)
+                        skia.Color.rgb(86, 156, 214)
+                    else
+                        null,
+                    .icon_text = f_badge.text,
+                    .icon_color = f_badge.color,
+                    .icon_bg = f_badge.bg,
+                    .selected = is_selected,
+                    .height = 22.0,
+                    .action_label = "×",
+                });
+                if (open_res.action_clicked) {
+                    deferred_kill_f_idx = f_idx;
+                } else if (open_res.clicked) {
+                    deferred_open_f_idx = f_idx;
+                    action.file_switched = true;
+                } else if (open_res.right_clicked) {
+                    state.openContextMenu(.explorer_file, state.activePaneIndex(), f_idx, false);
+                }
+            }
+        }
+    }
+
+    if (deferred_collapse_all) {
+        state.setAllFolderNodesExpanded(false);
+        if (uic.reconciler != null) uic.notifyStateChanged();
+    }
+    if (deferred_folder_toggle) |tog| {
+        state.setFolderExpanded(tog.path, tog.expanded);
+        if (uic.reconciler != null) uic.notifyStateChanged();
+    }
     if (deferred_kill_f_idx) |kill_idx| {
         state.killBuffer(kill_idx);
         action.file_switched = true;
+        if (uic.reconciler != null) uic.notifyStateChanged();
     }
     if (deferred_open_f_idx) |open_idx| {
         state.openFile(open_idx);
         action.file_switched = true;
+        if (uic.reconciler != null) uic.notifyStateChanged();
     }
     if (deferred_refresh_ws) {
         state.refreshWorkspaceFiles(true);
         action.file_switched = true;
+        if (uic.reconciler != null) uic.notifyStateChanged();
     }
 }
 
@@ -965,7 +1168,7 @@ fn buildPluginsView(state: *EditorState) void {
         } else if (item.clicked) {
             if (has_sidebar_icon and p.enabled) {
                 state.doc.active_sidebar_view = @intCast(3 + idx);
-                uic.invalidateWindow();
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
             } else {
                 state.plugins.setPluginEnabled(state, idx, !p.enabled);
             }
@@ -977,12 +1180,15 @@ fn buildPluginsView(state: *EditorState) void {
 }
 
 fn buildPluginSidebarView(state: *EditorState, plugin_idx: usize) void {
-    if (plugin_idx >= state.plugins.plugin_count) {
-        buildPluginsView(state);
-        return;
-    }
-    const p = &state.plugins.plugins[plugin_idx];
-    if (!p.active or !p.enabled or !p.capabilities.sidebar_panel) {
+    const uic = &state.ui_ctx;
+    const valid = uic.latch(
+        bool,
+        plugin_idx < state.plugins.plugin_count and
+            state.plugins.plugins[plugin_idx].active and
+            state.plugins.plugins[plugin_idx].enabled and
+            state.plugins.plugins[plugin_idx].capabilities.sidebar_panel,
+    );
+    if (!valid) {
         buildPluginsView(state);
         return;
     }

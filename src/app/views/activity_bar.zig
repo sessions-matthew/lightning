@@ -12,12 +12,15 @@ pub const ActivityAction = struct {
 pub fn build(state: *EditorState, active_activity: *u8) ActivityAction {
     const uic = &state.ui_ctx;
     var action = ActivityAction{};
+    const is_touch = uic.isTouchMode();
+    const bar_w: f32 = if (is_touch) 50.0 else 44.0;
+    const btn_h: f32 = if (is_touch) 46.0 else 40.0;
 
-    _ = uic.beginBox(44, 0, .{
+    _ = uic.beginBox(bar_w, 0, .{
         .direction = .column,
         .padding = ui.Padding.xy(0, 6),
         .gap = 4,
-        .bg_color = skia.Color.rgb(16, 20, 28),
+        .bg_color = uic.theme.bg_panel,
         .border_color = uic.theme.border_subtle,
         .border_width = 1.0,
         .border_edges = .right_only,
@@ -34,8 +37,8 @@ pub fn build(state: *EditorState, active_activity: *u8) ActivityAction {
         const idx_u8: u8 = @intCast(idx);
         const is_selected = state.doc.show_sidebar and (active_activity.* == idx_u8);
         if (uic.iconButton(item.id, item.icon, .{
-            .w = 44.0,
-            .h = 40.0,
+            .w = bar_w,
+            .h = btn_h,
             .active = is_selected,
             .show_active_bar = true,
         })) {
@@ -92,8 +95,8 @@ pub fn build(state: *EditorState, active_activity: *u8) ActivityAction {
             else => null,
         };
         if (uic.iconButton("##act_plugin_icon", icon, .{
-            .w = 44.0,
-            .h = 40.0,
+            .w = bar_w,
+            .h = btn_h,
             .active = is_selected,
             .show_active_bar = true,
             .accent_color = accent_col,
@@ -109,26 +112,29 @@ pub fn build(state: *EditorState, active_activity: *u8) ActivityAction {
     }
 
     const avail_h = uic.availableHeight();
-    if (avail_h > 92) {
-        uic.spacer(avail_h - 92);
+    const bottom_reserve = btn_h * 2.0 + 12.0;
+    if (avail_h > bottom_reserve) {
+        uic.spacer(avail_h - bottom_reserve);
     }
 
+    const cur_pane = state.effectiveActivePaneSlot();
+    const active_is_agent = if (state.paneActiveFile(cur_pane)) |f_idx|
+        (f_idx < state.workspaceFiles().len and state.workspaceFiles()[f_idx].is_agent)
+    else
+        false;
     if (uic.iconButton("##act_toggle_agent", .agent, .{
-        .w = 44.0,
-        .h = 40.0,
-        .active = state.doc.show_agent_panel,
+        .w = bar_w,
+        .h = btn_h,
+        .active = active_is_agent,
         .show_active_bar = true,
     })) {
-        state.doc.show_agent_panel = !state.doc.show_agent_panel;
-        if (state.doc.show_agent_panel) {
-            uic.focusScoped(&.{"agy_agent_panel"}, "##agy_prompt_input");
-        }
+        state.toggleAgentInCurrentSplit();
         action.layout_changed = true;
     }
 
     if (uic.iconButton("##act_toggle_panel", .terminal, .{
-        .w = 44.0,
-        .h = 40.0,
+        .w = bar_w,
+        .h = btn_h,
         .active = state.doc.show_bottom_panel,
         .show_active_bar = true,
     })) {

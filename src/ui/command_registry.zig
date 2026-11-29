@@ -8,11 +8,85 @@
 //!   - `matchShortcutInTable`: Generic table-driven shortcut dispatcher.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("platform");
 const root = @import("root.zig");
 pub const Context = root.Context;
 pub const KeyCode = platform.KeyCode;
 pub const KeyEvent = platform.KeyEvent;
+
+/// Returns `true` when the active build target treats `Cmd` and `Ctrl` as separate physical keys.
+pub fn isAppleOs() bool {
+    return builtin.os.tag == .macos or builtin.os.tag == .ios;
+}
+
+/// Returns `true` when `kev` is a `Ctrl+<key>` terminal control sequence that should be reserved
+/// for the focused terminal instead of dispatching non-terminal IDE shortcuts.
+pub fn isTerminalReservedCtrlEventForOs(kev: KeyEvent, is_apple_os: bool) bool {
+    if (is_apple_os) {
+        return kev.ctrl and !kev.cmd;
+    }
+    return kev.ctrl and !kev.shift and !kev.alt and (kev.key.toCtrlByte() != null);
+}
+
+/// Returns `true` when `kev` should be reserved for a focused terminal on the current OS.
+pub fn isTerminalReservedCtrlEvent(kev: KeyEvent) bool {
+    return isTerminalReservedCtrlEventForOs(kev, isAppleOs());
+}
+
+/// Matches `kev` against `spec`, treating `.cmd = true` strictly on Apple OSes while keeping
+/// `Cmd`/`Ctrl` equivalence on non-Apple desktops for command tables (`KeybindingTable` & `COMMANDS`).
+pub fn shortcutMatchesEvent(spec: Shortcut, kev: KeyEvent, is_apple_os: bool) bool {
+    if (kev.key != spec.key or kev.shift != spec.shift or kev.alt != spec.alt) return false;
+    if (spec.cmd_or_ctrl) {
+        if (is_apple_os) return kev.cmd and !kev.ctrl;
+        return kev.cmd or kev.ctrl;
+    }
+    if (spec.cmd and !spec.ctrl) {
+        if (is_apple_os) return kev.cmd and !kev.ctrl;
+        return kev.cmd or kev.ctrl;
+    }
+    return kev.cmd == spec.cmd and kev.ctrl == spec.ctrl;
+}
+
+/// Matches `kev` against `spec` for legacy `ui.Context.shortcut(.{ .key = ... })` callers where bare
+/// specs (with no explicit modifier fields) represent the primary platform command modifier (`Cmd`/`Ctrl`).
+pub fn contextShortcutMatchesEvent(spec: Shortcut, kev: KeyEvent, is_apple_os: bool) bool {
+    if (!spec.cmd and !spec.ctrl and !spec.alt and !spec.cmd_or_ctrl) {
+        if (kev.key != spec.key or kev.shift != spec.shift or kev.alt) return false;
+        if (is_apple_os) return kev.cmd and !kev.ctrl;
+        return kev.cmd or kev.ctrl;
+    }
+    return shortcutMatchesEvent(spec, kev, is_apple_os);
+}
+
+/// Returns the platform-idiomatic name for the primary command modifier (`"Cmd"` on macOS, `"Ctrl"` elsewhere).
+pub fn primaryModName() []const u8 {
+    return if (builtin.os.tag == .macos) "Cmd" else "Ctrl";
+}
+
+/// Platform-parameterized variant of `localizeShortcutLabel` for deterministic cross-platform tests.
+pub fn localizeShortcutLabelForOs(label: []const u8, is_macos: bool, buf: []u8) []const u8 {
+    if (is_macos or std.mem.indexOf(u8, label, "Cmd+") == null) return label;
+    var pos: usize = 0;
+    var i: usize = 0;
+    while (i < label.len) {
+        if (std.mem.startsWith(u8, label[i..], "Cmd+")) {
+            pos = appendSliceBounded(buf, pos, "Ctrl+");
+            i += 4;
+        } else {
+            pos = appendSliceBounded(buf, pos, label[i .. i + 1]);
+            i += 1;
+        }
+    }
+    return buf[0..pos];
+}
+
+/// Rewrites `"Cmd+"` segments in static shortcut display labels (e.g. `"Cmd+Shift+P"`) to `"Ctrl+"`
+/// on non-macOS hosts. When no rewrite is needed, returns `label` directly without copying.
+pub fn localizeShortcutLabel(label: []const u8, buf: []u8) []const u8 {
+    return localizeShortcutLabelForOs(label, builtin.os.tag == .macos, buf);
+}
 
 /// Declarative keyboard shortcut specification for `Context.shortcut(...)` and command tables.
 pub const Shortcut = struct {
@@ -22,6 +96,16 @@ pub const Shortcut = struct {
     alt: bool = false,
     shift: bool = false,
     cmd_or_ctrl: bool = false,
+
+    /// Returns `true` when `other` specifies the exact same key and modifier flags.
+    pub fn eql(self: Shortcut, other: Shortcut) bool {
+        return self.key == other.key and
+            self.cmd == other.cmd and
+            self.ctrl == other.ctrl and
+            self.alt == other.alt and
+            self.shift == other.shift and
+            self.cmd_or_ctrl == other.cmd_or_ctrl;
+    }
 
     /// Returns `true` when `ev` matches this shortcut's key and modifier combination.
     pub fn matches(self: Shortcut, ev: KeyEvent) bool {
@@ -36,11 +120,13 @@ pub const Shortcut = struct {
         return true;
     }
 
-    /// Formats this shortcut into a human-readable string (e.g. `"Shift+Cmd+P"`, `"Ctrl+Alt+S"`, `"Alt+Z"`, `"F5"`)
-    /// inside caller-provided `buf` with zero heap allocations.
-    pub fn format(self: Shortcut, buf: []u8) []const u8 {
+    /// Formats this shortcut using `primary_mod` (e.g. `"Cmd"` or `"Ctrl"`) for `.cmd`/`.cmd_or_ctrl`
+    /// modifiers inside caller-provided `buf` with zero heap allocations.
+    pub fn formatWithPrimary(self: Shortcut, primary_mod: []const u8, buf: []u8) []const u8 {
         var pos: usize = 0;
-        if (self.ctrl) {
+        const use_primary = self.cmd or self.cmd_or_ctrl;
+        const primary_is_ctrl = std.mem.eql(u8, primary_mod, "Ctrl");
+        if (self.ctrl and !(use_primary and primary_is_ctrl)) {
             pos = appendSliceBounded(buf, pos, "Ctrl+");
         }
         if (self.alt) {
@@ -49,11 +135,23 @@ pub const Shortcut = struct {
         if (self.shift) {
             pos = appendSliceBounded(buf, pos, "Shift+");
         }
-        if (self.cmd or self.cmd_or_ctrl) {
-            pos = appendSliceBounded(buf, pos, "Cmd+");
+        if (use_primary) {
+            pos = appendSliceBounded(buf, pos, primary_mod);
+            pos = appendSliceBounded(buf, pos, "+");
         }
         pos = appendSliceBounded(buf, pos, keyCodeDisplayName(self.key));
         return buf[0..pos];
+    }
+
+    /// Formats this shortcut using the active platform's primary modifier (`"Cmd"` on macOS, `"Ctrl"` elsewhere).
+    pub fn formatPlatform(self: Shortcut, buf: []u8) []const u8 {
+        return self.formatWithPrimary(primaryModName(), buf);
+    }
+
+    /// Formats this shortcut into a canonical `"Cmd+"`-based string (e.g. `"Shift+Cmd+P"`, `"Ctrl+Alt+S"`, `"Alt+Z"`, `"F5"`)
+    /// inside caller-provided `buf` with zero heap allocations.
+    pub fn format(self: Shortcut, buf: []u8) []const u8 {
+        return self.formatWithPrimary("Cmd", buf);
     }
 
     /// Parses a single shortcut specification string (e.g. `"cmd+shift+b"`, `"shift+cmd+p"`, `"ctrl+alt+s"`, `"f5"`, `"alt+z"`).
@@ -156,19 +254,39 @@ pub const KeyChord = struct {
         return false;
     }
 
-    /// Formats the key chord into human-readable text (e.g. `"Shift+Cmd+B"` or `"Cmd+K Cmd+S"`).
-    pub fn format(self: KeyChord, buf: []u8) []const u8 {
+    /// Returns `true` when two key chords have identical primary and optional secondary shortcuts.
+    pub fn eql(self: KeyChord, other: KeyChord) bool {
+        if (!self.first.eql(other.first)) return false;
+        if (self.second) |s1| {
+            if (other.second) |s2| return s1.eql(s2);
+            return false;
+        }
+        return other.second == null;
+    }
+
+    /// Formats the key chord using `primary_mod` (e.g. `"Cmd"` or `"Ctrl"`) into `buf`.
+    pub fn formatWithPrimary(self: KeyChord, primary_mod: []const u8, buf: []u8) []const u8 {
         var first_buf: [32]u8 = undefined;
-        const first_str = self.first.format(&first_buf);
+        const first_str = self.first.formatWithPrimary(primary_mod, &first_buf);
+        var pos: usize = 0;
+        pos = appendSliceBounded(buf, pos, first_str);
         if (self.second) |sc2| {
             var second_buf: [32]u8 = undefined;
-            const second_str = sc2.format(&second_buf);
-            return std.fmt.bufPrint(buf, "{s} {s}", .{ first_str, second_str }) catch first_str;
-        } else {
-            const copy_len = @min(buf.len, first_str.len);
-            @memcpy(buf[0..copy_len], first_str[0..copy_len]);
-            return buf[0..copy_len];
+            const second_str = sc2.formatWithPrimary(primary_mod, &second_buf);
+            pos = appendSliceBounded(buf, pos, " ");
+            pos = appendSliceBounded(buf, pos, second_str);
         }
+        return buf[0..pos];
+    }
+
+    /// Formats the key chord using the active platform's primary modifier (`"Cmd"` on macOS, `"Ctrl"` elsewhere).
+    pub fn formatPlatform(self: KeyChord, buf: []u8) []const u8 {
+        return self.formatWithPrimary(primaryModName(), buf);
+    }
+
+    /// Formats the key chord into canonical `"Cmd+"`-based text (e.g. `"Shift+Cmd+B"` or `"Cmd+K Cmd+S"`).
+    pub fn format(self: KeyChord, buf: []u8) []const u8 {
+        return self.formatWithPrimary("Cmd", buf);
     }
 };
 
@@ -354,6 +472,322 @@ pub fn CommandEntry(comptime IdType: type, comptime CategoryType: type, comptime
         shortcut_label: []const u8 = "",
         shortcut: ?Shortcut = null,
         handler: ?*const fn (state: *StateType, uic: *Context) void = null,
+    };
+}
+
+/// Generic keybinding entry pairing `CommandId`, `KeyChord`, and `WhenClause`.
+pub fn KeybindingEntry(comptime CommandId: type, comptime WhenClause: type) type {
+    const default_when: WhenClause = if (@hasField(WhenClause, "always")) .always else @enumFromInt(0);
+    return struct {
+        command_id: CommandId,
+        chord: KeyChord,
+        when: WhenClause = default_when,
+        is_custom: bool = false,
+        is_unbound: bool = false,
+
+        pub fn formatDisplay(self: @This(), buf: []u8) []const u8 {
+            return self.chord.format(buf);
+        }
+
+        pub fn formatPlatformDisplay(self: @This(), buf: []u8) []const u8 {
+            return self.chord.formatPlatform(buf);
+        }
+    };
+}
+
+/// Outcome returned by `KeybindingTable.pollDispatch`.
+pub fn KeyDispatchResult(comptime CommandId: type) type {
+    return union(enum) {
+        none,
+        chord_cancelled,
+        pending_chord: Shortcut,
+        command: CommandId,
+    };
+}
+
+/// Reusable VS Code-compatible keybinding registry supporting user JSONC overrides,
+/// `-command` unbinding, JSON serialization, and stateful two-step chord dispatch.
+pub fn KeybindingTable(comptime CommandId: type, comptime WhenClause: type) type {
+    const default_when: WhenClause = if (@hasField(WhenClause, "always")) .always else @enumFromInt(0);
+    return struct {
+        const Self = @This();
+        pub const Entry = KeybindingEntry(CommandId, WhenClause);
+        pub const DispatchResult = KeyDispatchResult(CommandId);
+
+        entries: std.ArrayListUnmanaged(Entry) = .empty,
+        pending_chord: ?Shortcut = null,
+        pending_chord_time_ms: i64 = 0,
+        chord_timeout_ms: i64 = 1500,
+
+        pub fn deinit(self: *Self, alloc: std.mem.Allocator) void {
+            self.entries.deinit(alloc);
+        }
+
+        pub fn clear(self: *Self) void {
+            self.entries.clearRetainingCapacity();
+            self.pending_chord = null;
+            self.pending_chord_time_ms = 0;
+        }
+
+        pub fn hasBindings(self: *const Self) bool {
+            return self.entries.items.len > 0;
+        }
+
+        pub fn addDefault(self: *Self, alloc: std.mem.Allocator, entry: Entry) !void {
+            var e = entry;
+            e.is_custom = false;
+            try self.entries.append(alloc, e);
+        }
+
+        /// Adds or overrides a keybinding entry; custom bindings are placed at index 0
+        /// so they precede default entries.
+        pub fn addOrOverride(self: *Self, alloc: std.mem.Allocator, kb: Entry) !void {
+            var i: usize = 0;
+            while (i < self.entries.items.len) {
+                const existing = self.entries.items[i];
+                const same_scope = (existing.command_id == kb.command_id) and
+                    (existing.when == kb.when or (kb.is_unbound and kb.chord.eql(existing.chord)));
+                if (same_scope) {
+                    _ = self.entries.orderedRemove(i);
+                } else {
+                    i += 1;
+                }
+            }
+            if (kb.is_custom) {
+                try self.entries.insert(alloc, 0, kb);
+            } else {
+                try self.entries.append(alloc, kb);
+            }
+        }
+
+        /// Returns the active (non-unbound) binding for `cmd`, if any.
+        pub fn findBindingForCommand(self: *const Self, cmd: CommandId) ?Entry {
+            for (self.entries.items) |kb| {
+                if (kb.command_id == cmd and !kb.is_unbound) {
+                    return kb;
+                }
+            }
+            return null;
+        }
+
+        pub fn formatShortcutForCommand(self: *const Self, cmd: CommandId, buf: []u8) ?[]const u8 {
+            if (self.findBindingForCommand(cmd)) |kb| {
+                return kb.formatDisplay(buf);
+            }
+            return null;
+        }
+
+        pub fn formatPlatformShortcutForCommand(self: *const Self, cmd: CommandId, buf: []u8) ?[]const u8 {
+            if (self.findBindingForCommand(cmd)) |kb| {
+                return kb.formatPlatformDisplay(buf);
+            }
+            return null;
+        }
+
+        /// Cleans JSONC comments/trailing commas and merges VS Code keybinding entries into the table.
+        pub fn loadFromJsonc(
+            self: *Self,
+            alloc: std.mem.Allocator,
+            json_text: []const u8,
+            parse_cmd: *const fn ([]const u8) ?CommandId,
+            parse_when: *const fn ([]const u8) WhenClause,
+        ) usize {
+            const cleaned = platform.cleanJsonc(alloc, json_text) catch return 0;
+            defer alloc.free(cleaned);
+
+            var parsed = std.json.parseFromSlice(std.json.Value, alloc, cleaned, .{}) catch return 0;
+            defer parsed.deinit();
+
+            if (parsed.value != .array) return 0;
+
+            var count: usize = 0;
+            for (parsed.value.array.items) |item| {
+                if (item != .object) continue;
+                const obj = item.object;
+
+                const key_val = obj.get("key") orelse continue;
+                if (key_val != .string or key_val.string.len == 0) continue;
+
+                const cmd_val = obj.get("command") orelse continue;
+                if (cmd_val != .string or cmd_val.string.len == 0) continue;
+
+                const chord = KeyChord.parse(key_val.string) orelse continue;
+
+                var raw_cmd_str = std.mem.trim(u8, cmd_val.string, " \t\r\n");
+                var is_unbound = false;
+                if (std.mem.startsWith(u8, raw_cmd_str, "-")) {
+                    is_unbound = true;
+                    raw_cmd_str = raw_cmd_str[1..];
+                }
+
+                const cid = parse_cmd(raw_cmd_str) orelse continue;
+
+                var when_clause: WhenClause = default_when;
+                if (obj.get("when")) |w_val| {
+                    if (w_val == .string) {
+                        when_clause = parse_when(w_val.string);
+                    }
+                }
+
+                self.addOrOverride(alloc, .{
+                    .command_id = cid,
+                    .chord = chord,
+                    .when = when_clause,
+                    .is_custom = true,
+                    .is_unbound = is_unbound,
+                }) catch continue;
+
+                count += 1;
+            }
+            return count;
+        }
+
+        /// Loads JSONC keybindings from `path_z`, returning `0` if the file is absent or unreadable.
+        pub fn loadFromFileZ(
+            self: *Self,
+            alloc: std.mem.Allocator,
+            path_z: [*:0]const u8,
+            parse_cmd: *const fn ([]const u8) ?CommandId,
+            parse_when: *const fn ([]const u8) WhenClause,
+        ) usize {
+            const bytes = platform.bundle.readFileAllocZ(alloc, path_z) catch return 0;
+            defer alloc.free(bytes);
+            if (bytes.len == 0) return 0;
+            return self.loadFromJsonc(alloc, bytes, parse_cmd, parse_when);
+        }
+
+        /// Serializes active keybindings as an indented VS Code `keybindings.json` array.
+        pub fn exportToJson(
+            self: *const Self,
+            alloc: std.mem.Allocator,
+            format_cmd: *const fn (CommandId) []const u8,
+            format_when: *const fn (WhenClause) []const u8,
+        ) ![]u8 {
+            var out: std.Io.Writer.Allocating = .init(alloc);
+            errdefer out.deinit();
+
+            var jw: std.json.Stringify = .{
+                .writer = &out.writer,
+                .options = .{ .whitespace = .indent_2 },
+            };
+            try jw.beginArray();
+            for (self.entries.items) |kb| {
+                if (kb.is_unbound) continue;
+
+                var chord_buf: [64]u8 = undefined;
+                const chord_str = kb.chord.format(&chord_buf);
+                var lower_buf: [64]u8 = undefined;
+                const n = @min(chord_str.len, lower_buf.len);
+                for (0..n) |i| {
+                    lower_buf[i] = std.ascii.toLower(chord_str[i]);
+                }
+
+                try jw.beginObject();
+                try jw.objectField("key");
+                try jw.write(lower_buf[0..n]);
+                try jw.objectField("command");
+                try jw.write(format_cmd(kb.command_id));
+                const when_str = format_when(kb.when);
+                if (when_str.len > 0) {
+                    try jw.objectField("when");
+                    try jw.write(when_str);
+                }
+                try jw.endObject();
+            }
+            try jw.endArray();
+            try out.writer.writeByte('\n');
+            return try out.toOwnedSlice();
+        }
+
+        /// Dispatches `.input` pass key events against registered bindings and pending two-step chords.
+        pub fn pollDispatch(
+            self: *Self,
+            uic: *Context,
+            reserve_ctrl_for_terminal: bool,
+            eval_ctx: anytype,
+            comptime eval_when: fn (@TypeOf(eval_ctx), Entry) bool,
+        ) DispatchResult {
+            if (uic.pass != .input) return .none;
+            if (uic.key_events.len == 0) return .none;
+
+            const now_ms: i64 = @intCast(@divTrunc(platform.profiler.nowNs(), std.time.ns_per_ms));
+            if (self.pending_chord != null and self.pending_chord_time_ms > 0 and
+                now_ms - self.pending_chord_time_ms > self.chord_timeout_ms)
+            {
+                self.pending_chord = null;
+                self.pending_chord_time_ms = 0;
+            }
+
+            if (self.pending_chord) |first_sc| {
+                const apple_os = isAppleOs();
+                for (uic.key_events) |kev| {
+                    if (kev.key == .escape) {
+                        self.pending_chord = null;
+                        self.pending_chord_time_ms = 0;
+                        uic.invalidateWindow();
+                        return .chord_cancelled;
+                    }
+                    for (self.entries.items) |kb| {
+                        if (kb.is_unbound) continue;
+                        if (!kb.chord.isChord()) continue;
+                        if (!eval_when(eval_ctx, kb)) continue;
+                        const is_term_binding = if (@hasField(WhenClause, "terminal_focus")) (kb.when == .terminal_focus) else false;
+                        if (reserve_ctrl_for_terminal and !is_term_binding and isTerminalReservedCtrlEventForOs(kev, apple_os)) continue;
+
+                        if (kb.chord.first.matches(.{
+                            .key = first_sc.key,
+                            .cmd = first_sc.cmd,
+                            .ctrl = first_sc.ctrl,
+                            .alt = first_sc.alt,
+                            .shift = first_sc.shift,
+                        })) {
+                            if (kb.chord.second) |sc2| {
+                                if (shortcutMatchesEvent(sc2, kev, apple_os)) {
+                                    self.pending_chord = null;
+                                    self.pending_chord_time_ms = 0;
+                                    uic.invalidateWindow();
+                                    return .{ .command = kb.command_id };
+                                }
+                            }
+                        }
+                    }
+                }
+                self.pending_chord = null;
+                self.pending_chord_time_ms = 0;
+            }
+
+            const apple_os = isAppleOs();
+            for (self.entries.items) |kb| {
+                if (kb.is_unbound) continue;
+                if (!eval_when(eval_ctx, kb)) continue;
+
+                const is_term_binding = if (@hasField(WhenClause, "terminal_focus")) (kb.when == .terminal_focus) else false;
+                const sc = kb.chord.first;
+                var matched = false;
+                for (uic.key_events) |kev| {
+                    if (reserve_ctrl_for_terminal and !is_term_binding and isTerminalReservedCtrlEventForOs(kev, apple_os)) {
+                        continue;
+                    }
+                    if (shortcutMatchesEvent(sc, kev, apple_os)) {
+                        matched = true;
+                        break;
+                    }
+                }
+
+                if (matched) {
+                    if (kb.chord.isChord()) {
+                        self.pending_chord = sc;
+                        self.pending_chord_time_ms = now_ms;
+                        uic.invalidateWindow();
+                        return .{ .pending_chord = sc };
+                    }
+                    uic.invalidateWindow();
+                    return .{ .command = kb.command_id };
+                }
+            }
+
+            return .none;
+        }
     };
 }
 
@@ -689,4 +1123,227 @@ test "Shortcut.parse and KeyChord.parse for VS Code keybindings" {
     try std.testing.expectEqual(KeyCode.escape, parseKeyCode("esc").?);
     try std.testing.expectEqual(KeyCode.tab, parseKeyCode("tab").?);
     try std.testing.expectEqual(KeyCode.key_backslash, parseKeyCode("\\").?);
+
+    // 4. Platform shortcut localization & formatting
+    var loc_buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("Cmd+Shift+P", localizeShortcutLabelForOs("Cmd+Shift+P", true, &loc_buf));
+    try std.testing.expectEqualStrings("Ctrl+Shift+P", localizeShortcutLabelForOs("Cmd+Shift+P", false, &loc_buf));
+    try std.testing.expectEqualStrings("Ctrl+K Ctrl+S", localizeShortcutLabelForOs("Cmd+K Cmd+S", false, &loc_buf));
+    try std.testing.expectEqualStrings("Shift+Ctrl+B", localizeShortcutLabelForOs("Shift+Cmd+B", false, &loc_buf));
+    try std.testing.expectEqualStrings("Ctrl+C", localizeShortcutLabelForOs("Ctrl+C", true, &loc_buf));
+
+    try std.testing.expectEqualStrings("Shift+Ctrl+B", chord_single.formatWithPrimary("Ctrl", &fmt_buf));
+    try std.testing.expectEqualStrings("Ctrl+K Ctrl+S", chord_seq.formatWithPrimary("Ctrl", &fmt_buf));
+}
+
+test "command_registry: KeybindingTable JSONC override/unbind, export roundtrip, and 2-step chord dispatch" {
+    const TestCmd = enum { build, save, open_keys };
+    const TestWhen = enum {
+        always,
+        editor_only,
+
+        fn parse(s: []const u8) @This() {
+            return if (std.ascii.eqlIgnoreCase(s, "editor")) .editor_only else .always;
+        }
+        fn format(self: @This()) []const u8 {
+            return if (self == .editor_only) "editor" else "";
+        }
+    };
+    const Codec = struct {
+        fn parseCmd(s: []const u8) ?TestCmd {
+            if (std.mem.eql(u8, s, "test.build")) return .build;
+            if (std.mem.eql(u8, s, "test.save")) return .save;
+            if (std.mem.eql(u8, s, "test.openKeys")) return .open_keys;
+            return null;
+        }
+        fn fmtCmd(c: TestCmd) []const u8 {
+            return switch (c) {
+                .build => "test.build",
+                .save => "test.save",
+                .open_keys => "test.openKeys",
+            };
+        }
+        fn evalWhen(editor_active: bool, entry: KeybindingEntry(TestCmd, TestWhen)) bool {
+            return switch (entry.when) {
+                .always => true,
+                .editor_only => editor_active,
+            };
+        }
+    };
+
+    var table = KeybindingTable(TestCmd, TestWhen){};
+    defer table.deinit(std.testing.allocator);
+
+    try table.addDefault(std.testing.allocator, .{
+        .command_id = .build,
+        .chord = KeyChord.single(.{ .key = .key_b, .cmd = true, .shift = true }),
+    });
+    try table.addDefault(std.testing.allocator, .{
+        .command_id = .save,
+        .chord = KeyChord.single(.{ .key = .key_s, .cmd = true }),
+        .when = .editor_only,
+    });
+    try table.addDefault(std.testing.allocator, .{
+        .command_id = .open_keys,
+        .chord = KeyChord.init(.{ .key = .key_k, .cmd = true }, .{ .key = .key_s, .cmd = true }),
+    });
+
+    const jsonc =
+        \\// User overrides with trailing commas
+        \\[
+        \\  {
+        \\    "key": "cmd+b",
+        \\    "command": "test.build",
+        \\  },
+        \\  {
+        \\    "key": "cmd+s",
+        \\    "command": "-test.save",
+        \\  },
+        \\]
+    ;
+    const loaded = table.loadFromJsonc(std.testing.allocator, jsonc, Codec.parseCmd, TestWhen.parse);
+    try std.testing.expectEqual(@as(usize, 2), loaded);
+
+    var sc_buf: [48]u8 = undefined;
+    try std.testing.expectEqualStrings("Cmd+B", table.formatShortcutForCommand(.build, &sc_buf).?);
+    try std.testing.expect(table.findBindingForCommand(.save) == null);
+
+    // Export -> clear -> reload roundtrip preserves override
+    const exported = try table.exportToJson(std.testing.allocator, Codec.fmtCmd, TestWhen.format);
+    defer std.testing.allocator.free(exported);
+
+    var table2 = KeybindingTable(TestCmd, TestWhen){};
+    defer table2.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 2), table2.loadFromJsonc(std.testing.allocator, exported, Codec.parseCmd, TestWhen.parse));
+    try std.testing.expectEqualStrings("Cmd+B", table2.formatShortcutForCommand(.build, &sc_buf).?);
+
+    // 2-step chord dispatch & Escape cancellation
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{ .width = 800, .height = 600 };
+    pctx.bindHostStores(&store, &snap);
+    var uic = Context{
+        .arena = std.testing.allocator,
+        .canvas = undefined,
+        .paint = undefined,
+        .font_title = undefined,
+        .font_body = undefined,
+        .font_mono = undefined,
+        .platform_ctx = &pctx,
+        .root_rect = .{ .left = 0, .top = 0, .right = 800, .bottom = 600 },
+    };
+    defer uic.deinit();
+    uic.pass = .input;
+
+    const k_ev = [_]KeyEvent{.{ .key = .key_k, .cmd = true }};
+    uic.key_events = &k_ev;
+    const r1 = table2.pollDispatch(&uic, false, true, Codec.evalWhen);
+    try std.testing.expect(r1 == .pending_chord);
+
+    const esc_ev = [_]KeyEvent{.{ .key = .escape }};
+    uic.key_events = &esc_ev;
+    const r_cancel = table2.pollDispatch(&uic, false, true, Codec.evalWhen);
+    try std.testing.expect(r_cancel == .chord_cancelled);
+
+    uic.key_events = &k_ev;
+    _ = table2.pollDispatch(&uic, false, true, Codec.evalWhen);
+    const s_ev = [_]KeyEvent{.{ .key = .key_s, .cmd = true }};
+    uic.key_events = &s_ev;
+    const r2 = table2.pollDispatch(&uic, false, true, Codec.evalWhen);
+    try std.testing.expectEqual(KeyDispatchResult(TestCmd){ .command = .open_keys }, r2);
+}
+
+test "KeybindingTable reserve_ctrl_for_terminal preserves Ctrl+K/Ctrl+W while keeping Cmd+K chord and F5" {
+    const Cmd = enum {
+        cmd_k_chord,
+        kill_line_ctrl,
+        close_tab_ctrl,
+        f5_run,
+    };
+    const When = enum {
+        always,
+    };
+    const Tbl = KeybindingTable(Cmd, When);
+    const Hooks = struct {
+        fn eval(_: bool, entry: Tbl.Entry) bool {
+            _ = entry;
+            return true;
+        }
+    };
+
+    // Helper checks for macOS vs non-Apple OS terminal reservation
+    try std.testing.expect(isTerminalReservedCtrlEventForOs(.{ .key = .key_k, .ctrl = true }, true));
+    try std.testing.expect(isTerminalReservedCtrlEventForOs(.{ .key = .key_w, .ctrl = true }, true));
+    try std.testing.expect(!isTerminalReservedCtrlEventForOs(.{ .key = .key_k, .cmd = true }, true));
+    try std.testing.expect(isTerminalReservedCtrlEventForOs(.{ .key = .key_c, .ctrl = true }, false));
+    try std.testing.expect(!isTerminalReservedCtrlEventForOs(.{ .key = .key_c, .ctrl = true, .shift = true }, false));
+
+    // `.cmd = true` must NOT match `.ctrl = true` on Apple OS
+    try std.testing.expect(!shortcutMatchesEvent(.{ .key = .key_k, .cmd = true }, .{ .key = .key_k, .ctrl = true }, true));
+    try std.testing.expect(shortcutMatchesEvent(.{ .key = .key_k, .cmd = true }, .{ .key = .key_k, .cmd = true }, true));
+
+    var table = Tbl{};
+    defer table.deinit(std.testing.allocator);
+    try table.addDefault(std.testing.allocator, .{
+        .command_id = .kill_line_ctrl,
+        .chord = KeyChord.single(.{ .key = .key_k, .ctrl = true }),
+    });
+    try table.addDefault(std.testing.allocator, .{
+        .command_id = .close_tab_ctrl,
+        .chord = KeyChord.single(.{ .key = .key_w, .ctrl = true }),
+    });
+    try table.addDefault(std.testing.allocator, .{
+        .command_id = .cmd_k_chord,
+        .chord = KeyChord.init(.{ .key = .key_k, .cmd = true }, .{ .key = .key_s, .cmd = true }),
+    });
+    try table.addDefault(std.testing.allocator, .{
+        .command_id = .f5_run,
+        .chord = KeyChord.single(.{ .key = .f5 }),
+    });
+
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{ .width = 800, .height = 600 };
+    pctx.bindHostStores(&store, &snap);
+    var uic = Context{
+        .arena = std.testing.allocator,
+        .canvas = undefined,
+        .paint = undefined,
+        .font_title = undefined,
+        .font_body = undefined,
+        .font_mono = undefined,
+        .platform_ctx = &pctx,
+        .root_rect = .{ .left = 0, .top = 0, .right = 800, .bottom = 600 },
+    };
+    defer uic.deinit();
+    uic.pass = .input;
+
+    // 1. When reserve_ctrl_for_terminal=true, Ctrl+K and Ctrl+W pass through (.none)
+    const ctrl_k = [_]KeyEvent{.{ .key = .key_k, .ctrl = true }};
+    uic.key_events = &ctrl_k;
+    try std.testing.expectEqual(KeyDispatchResult(Cmd).none, table.pollDispatch(&uic, true, true, Hooks.eval));
+
+    const ctrl_w = [_]KeyEvent{.{ .key = .key_w, .ctrl = true }};
+    uic.key_events = &ctrl_w;
+    try std.testing.expectEqual(KeyDispatchResult(Cmd).none, table.pollDispatch(&uic, true, true, Hooks.eval));
+
+    // 2. When reserve_ctrl_for_terminal=false (non-terminal pane), Ctrl+K dispatches
+    uic.key_events = &ctrl_k;
+    try std.testing.expectEqual(KeyDispatchResult(Cmd){ .command = .kill_line_ctrl }, table.pollDispatch(&uic, false, true, Hooks.eval));
+
+    // 3. Even when terminal has focus (reserve_ctrl_for_terminal=true), Cmd+K Cmd+S and F5 still work!
+    const cmd_k = [_]KeyEvent{.{ .key = .key_k, .cmd = true }};
+    uic.key_events = &cmd_k;
+    try std.testing.expect(table.pollDispatch(&uic, true, true, Hooks.eval) == .pending_chord);
+    const cmd_s = [_]KeyEvent{.{ .key = .key_s, .cmd = true }};
+    uic.key_events = &cmd_s;
+    try std.testing.expectEqual(KeyDispatchResult(Cmd){ .command = .cmd_k_chord }, table.pollDispatch(&uic, true, true, Hooks.eval));
+
+    const f5_ev = [_]KeyEvent{.{ .key = .f5 }};
+    uic.key_events = &f5_ev;
+    try std.testing.expectEqual(KeyDispatchResult(Cmd){ .command = .f5_run }, table.pollDispatch(&uic, true, true, Hooks.eval));
 }

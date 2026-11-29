@@ -17,7 +17,8 @@ const MarkdownDemoConfig = struct {
     code_line_height: f32 = 20.0,
     show_line_numbers: bool = true,
     syntax_highlight: bool = true,
-    split_source_view: bool = true,
+    split_source_view: bool = false,
+    use_full_viewer: bool = true,
     show_dirty_overlay: bool = false,
 };
 
@@ -29,48 +30,50 @@ const DocPreset = struct {
 
 const DOC_PRESETS = [_]DocPreset{
     .{
-        .title = "1. Architecture Guide",
+        .title = "1. Architecture & Diagrams",
         .badge = "CORE",
         .markdown =
-        \\# Zig + Skia UI Architecture
+        \\# Zig + Skia Markdown Preview
         \\
-        \\Welcome to the **Markdown Renderer Component** (`src/ui/markdown.zig`). It parses and renders structured Markdown documents directly onto a hardware-accelerated **Skia Metal** canvas using the 2-phase `Pass.input` and `Pass.paint` pipeline.
+        \\Press <kbd>Shift+Cmd+V</kbd> or <kbd>Cmd+K</kbd> <kbd>V</kbd> to preview Markdown &mdash; supporting ***bold italic***, **strong**, *emphasis*, `inline()`, &rarr; entities, and <https://ziglang.org>.
         \\
         \\> [!TIP]
-        \\> Edit the Markdown source in the middle pane or adjust the **Body Line Height** slider to see real-time layout reflow and word wrapping!
+        \\> Click any **task checkbox** below, toggle `Outline` / `Readable` / zoom (`75%`–`150%`), or switch a Mermaid block between `[Diagram]` and `[Code]`.
         \\
-        \\## Key Rendering Capabilities
+        \\## Interactive Checklist &amp; Equations
         \\
-        \\- [x] Word-wrapped paragraphs with **bold**, *italic*, `inline code`, and ~~strikethrough~~
-        \\- [x] Interactive links like [Zig Language Reference](https://ziglang.org/documentation/master/) and [Skia Graphics](https://skia.org)
-        \\- [x] GitHub-style Callout Alerts (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`)
-        \\- [x] Fenced code blocks with language headers, line numbers, and syntax highlighting
-        \\- [ ] Custom embedded SVG diagrams (planned for next milestone)
+        \\- [x] Native Skia vector **Mermaid** diagrams (`flowchart`, `sequenceDiagram`, `stateDiagram-v2`)
+        \\- [x] Styled display equations with LaTeX formatting &amp; `Copy` button
+        \\- [ ] Click here to toggle live source buffer editing via `toggleTaskListLineInBuffer`
         \\
-        \\## Two-Phase Execution Model
+        \\$$
+        \\\mathcal{O}(N \log N) \implies x_0 + x_1 = \frac{\sqrt{a^2 + b^2}}{2\pi}, \quad \forall n \in \mathbb{N}
+        \\$$
         \\
-        \\| Phase | Responsibility | GPU Calls |
-        \\| :--- | :--- | :---: |
-        \\| `Pass.input` | Layout measurement, scroll physics & hit-testing | `0` |
-        \\| `Pass.paint` | Scissor-clipped drawing with cached `SkTextBlob`s | Minimal |
-        \\| `TextCache` | Direct-mapped 512-slot glyph run cache | Cached |
-        \\
-        \\## Usage Example
-        \\
-        \\Embedding Markdown inside any scrollable container takes a single call on `ui.Context`:
-        \\
-        \\```zig
-        \\var panel = uic.scrollPanel("doc_scroll", .{ .preset = .panel_card });
-        \\defer panel.end();
-        \\
-        \\const res = uic.markdownEx(markdown_src, .{
-        \\    .show_code_line_numbers = true,
-        \\    .syntax_highlight_code = true,
-        \\});
+        \\```mermaid
+        \\flowchart LR
+        \\    A[Markdown AST] --> B{Code Fence?}
+        \\    B -->|mermaid| C[Skia Vector Graph]
+        \\    B -->|code| D[Syntax Highlighter]
+        \\    C --> E((2-Phase Paint))
+        \\    D --> E
         \\```
         \\
-        \\> [!NOTE]
-        \\> All text runs are automatically sub-sliced from the input buffer with **zero string allocations** and cached in `TextCache`.
+        \\### Typography Hierarchy (`H3` &rarr; `H6`)
+        \\#### Section H4 Subheader
+        \\##### Section H5 Detail Label
+        \\###### Section H6 Micro Caption
+        \\
+        \\> [!WARNING]
+        \\> #### Nested Quote Structure
+        \\> 1. Headings (`####`) and numbered/bullet lists inside blockquotes lay out cleanly
+        \\> 2. Wide Markdown tables scroll horizontally instead of crushing narrow columns
+        \\
+        \\| Component | Module | Shortcuts / Status | Role | Layout |
+        \\| :--- | :--- | :---: | :--- | ---: |
+        \\| **Mermaid** | `src/ui/mermaid.zig` | `[Diagram]` / `[Code]` | Vector DAG &amp; sequence renderer | **Auto** |
+        \\| **Math** | `src/ui/markdown.zig` | `$$...$$` / `\[...\]` | Styled LaTeX math cards | **Centered** |
+        \\| **Viewer** | `uic.markdownViewer` | <kbd>Cmd+-</kbd> / <kbd>Cmd+0</kbd> | Outline, zoom &amp; cursor sync | `820pt` |
         ,
     },
     .{
@@ -164,11 +167,16 @@ const MarkdownDemoState = struct {
     ui_ctx: ui.Context,
     config: MarkdownDemoConfig = .{},
     buffers: [DOC_PRESETS.len]ui.CodeEditorBuffer(4096) = undefined,
+    md_views: [DOC_PRESETS.len]ui.MarkdownViewState = @splat(.{ .show_outline = true }),
     buffers_initialized: bool = false,
     last_clicked_url: platform.InlineString(128) = .{},
 
     pub fn init(self: *MarkdownDemoState, ctx: *PlatformContext) void {
-        self.fonts = ui.FontSet.init(ctx, .{});
+        self.fonts = ui.FontSet.init(ctx, .{
+            .h1 = 22.0,
+            .h2 = 17.5,
+            .h3 = 14.5,
+        });
         self.ui_ctx = self.fonts.initContext(self.frame_arena.allocator(), ctx);
 
         if (!self.buffers_initialized) {
@@ -228,6 +236,7 @@ fn buildUi(state: *MarkdownDemoState) void {
         }
 
         uic.sectionHeader("RENDERER OPTIONS");
+        _ = uic.checkbox("Full Document Viewer", &state.config.use_full_viewer);
         _ = uic.checkbox("Split Editable Source", &state.config.split_source_view);
         _ = uic.checkbox("Syntax Highlight Code", &state.config.syntax_highlight);
         _ = uic.checkbox("Code Line Numbers", &state.config.show_line_numbers);
@@ -249,7 +258,7 @@ fn buildUi(state: *MarkdownDemoState) void {
 
     // Optional Live-Editable Raw Markdown Source Pane
     if (state.config.split_source_view and uic.availableWidth() > 520.0) {
-        const source_w = uic.resolveWidth(.fraction(0.45));
+        const source_w = uic.resolveWidth(.fraction(0.42));
         _ = uic.codeEditor("md_source_editor", source_w, 0, active_buf, .{
             .language = .markdown,
             .font = state.fonts.code,
@@ -262,7 +271,38 @@ fn buildUi(state: *MarkdownDemoState) void {
     }
 
     // Rendered Markdown Preview Pane
-    {
+    if (state.config.use_full_viewer) {
+        const vw = uic.availableWidth();
+        const vh = uic.availableHeight();
+        const lc = active_buf.cursorLineCol();
+        const v_res = uic.markdownViewer(
+            uic.fmt("showcase_viewer_{d}", .{doc_idx}),
+            vw,
+            vh,
+            active_buf.slice(),
+            &state.md_views[doc_idx],
+            .{
+                .title = preset.title,
+                .is_dirty = false,
+                .is_bound = false,
+                .src_cursor_line = @intCast(lc.line),
+                .src_line_count = @intCast(@max(@as(usize, 1), active_buf.lineCount())),
+            },
+        );
+        if (v_res.clicked_link) |url| {
+            state.last_clicked_url.set(url);
+            uic.invalidateWindow();
+        }
+        if (v_res.toggled_task_line) |line_no| {
+            if (ui.markdown_mod.toggleTaskListLineInBuffer(active_buf, line_no)) {
+                uic.invalidateWindow();
+            }
+        }
+        if (v_res.open_source_requested) {
+            state.config.split_source_view = !state.config.split_source_view;
+            uic.invalidateWindow();
+        }
+    } else {
         var preview = uic.scrollPanel("md_rendered_preview_scroll", .{
             .preset = .panel_card,
             .padding = ui.Padding.all(22),
@@ -285,6 +325,11 @@ fn buildUi(state: *MarkdownDemoState) void {
         if (md_res.clicked_link) |url| {
             state.last_clicked_url.set(url);
             uic.invalidateWindow();
+        }
+        if (md_res.toggled_task_line) |line_no| {
+            if (ui.markdown_mod.toggleTaskListLineInBuffer(active_buf, line_no)) {
+                uic.invalidateWindow();
+            }
         }
     }
 }

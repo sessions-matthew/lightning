@@ -17,6 +17,9 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const is_windows = (builtin.os.tag == .windows);
+const is_ios = (builtin.os.tag == .ios);
+const is_android = (builtin.os.tag == .linux) and (builtin.abi == .android or builtin.abi == .androideabi);
+const is_wasm = builtin.cpu.arch.isWasm();
 const abi = @import("plugin_abi.zig");
 const state_store = @import("state_store.zig");
 pub const InlineString = state_store.InlineString;
@@ -337,6 +340,7 @@ pub const LspConnection = struct {
     completions_dirty: bool = false,
 
     pub fn isRunning(self: *const LspConnection) bool {
+        if (comptime is_wasm) return false;
         if (comptime is_windows) {
             return self.win_stdin_h != null and self.win_stdout_h != null and self.win_proc_h != null;
         }
@@ -344,6 +348,13 @@ pub const LspConnection = struct {
     }
 
     pub fn stopServer(self: *LspConnection) void {
+        if (comptime is_wasm) {
+            self.stdin_fd = -1;
+            self.stdout_fd = -1;
+            self.child_pid = -1;
+            self.server_status.set("Built-in AST/Lexical Mode");
+            return;
+        }
         if (comptime is_windows) {
             if (self.win_stdin_h) |h| {
                 _ = win32_lsp.CloseHandle(h);
@@ -390,6 +401,11 @@ pub const LspConnection = struct {
         self.stopServer();
         self.language = lang;
         self.probe_attempted = true;
+
+        if (comptime (is_ios or is_android or is_wasm)) {
+            self.server_status.set("Built-in AST/Lexical Mode");
+            return false;
+        }
 
         if (comptime is_windows) {
             var sa = win32_lsp.SECURITY_ATTRIBUTES{};
@@ -554,6 +570,7 @@ pub const LspConnection = struct {
 
     /// Formats a JSON-RPC 2.0 payload with `Content-Length: <len>\r\n\r\n<body>` and writes it non-blockingly.
     pub fn sendFramedJsonRpc(self: *LspConnection, json_body: []const u8) bool {
+        if (comptime is_wasm) return false;
         if (json_body.len == 0) return false;
         var header_buf: [64]u8 = undefined;
         const header = std.fmt.bufPrint(&header_buf, "Content-Length: {d}\r\n\r\n", .{json_body.len}) catch return false;
@@ -700,6 +717,7 @@ pub const LspConnection = struct {
     /// Polls the non-blocking stdout pipe for JSON-RPC responses and `publishDiagnostics` notifications.
     /// Returns `true` if any LSP messages were processed on this tick.
     pub fn pollIo(self: *LspConnection) bool {
+        if (comptime is_wasm) return false;
         if (comptime is_windows) {
             const h_out = self.win_stdout_h orelse return false;
             var temp: [2048]u8 = undefined;

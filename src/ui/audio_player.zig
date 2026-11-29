@@ -111,6 +111,22 @@ pub const AudioPlayerState = struct {
         self.stop();
     }
 
+    /// Stops and releases native OS audio handles prior to `.dylib` reload or snapshot restore
+    /// so no stale pointers outlive `dlclose`.
+    pub fn clearNativeHandles(self: *AudioPlayerState) void {
+        if (comptime is_macos) {
+            if (self.native_sound_handle) |s| {
+                if (self.is_playing) {
+                    self.current_time = macos_sound.currentTime(s);
+                }
+                _ = macos_sound.stop(s);
+                macos_sound.releaseSound(s);
+            }
+        }
+        self.native_sound_handle = null;
+        self.is_playing = false;
+    }
+
     pub fn statusLabel(self: *const AudioPlayerState) []const u8 {
         if (self.is_playing) return "Playing";
         if (self.current_time > 0.01) return "Paused";
@@ -598,30 +614,32 @@ pub fn renderAudioPlayer(
     }
 
     // Advance live playback clock
-    const now_ns = platform.objc.getMonotonicNs();
-    if (view.is_playing) {
-        if (comptime is_macos) {
-            if (view.native_sound_handle) |s| {
-                if (macos_sound.isPlaying(s)) {
-                    view.current_time = macos_sound.currentTime(s);
-                } else if (!view.scrubbing) {
-                    if (view.looping) {
-                        view.current_time = 0.0;
-                        macos_sound.setCurrentTime(s, 0.0);
-                        _ = macos_sound.play(s);
-                    } else {
-                        view.is_playing = false;
-                        view.current_time = view.duration;
+    if (uic.pass == .input and !uic.in_settle_pass) {
+        const now_ns = platform.objc.getMonotonicNs();
+        if (view.is_playing) {
+            if (comptime is_macos) {
+                if (view.native_sound_handle) |s| {
+                    if (macos_sound.isPlaying(s)) {
+                        view.current_time = macos_sound.currentTime(s);
+                    } else if (!view.scrubbing) {
+                        if (view.looping) {
+                            view.current_time = 0.0;
+                            macos_sound.setCurrentTime(s, 0.0);
+                            _ = macos_sound.play(s);
+                        } else {
+                            view.is_playing = false;
+                            view.current_time = view.duration;
+                        }
                     }
+                } else {
+                    advanceSimulatedClock(view, now_ns);
                 }
             } else {
                 advanceSimulatedClock(view, now_ns);
             }
-        } else {
-            advanceSimulatedClock(view, now_ns);
         }
+        view.last_tick_ns = now_ns;
     }
-    view.last_tick_ns = now_ns;
 
     // Layout regions
     const top_bar_h: f32 = 36.0;
@@ -707,6 +725,33 @@ pub fn renderAudioPlayer(
 
         if (view.is_playing) {
             uic.markDirty(full_r);
+        }
+
+        if (uic.reconciler != null) {
+            uic.recordReconcilerWidget(
+                resolved.wid,
+                full_r,
+                root.hashValueFields(.{
+                    view.is_playing,
+                    view.current_time,
+                    view.duration,
+                    view.volume,
+                    view.muted,
+                    view.playback_rate,
+                    view.looping,
+                    view.visualizer_mode,
+                    view.peak_count,
+                    options.file_path,
+                    uic.isHovered(viz_btn_r),
+                    uic.isHovered(play_btn_r),
+                    uic.isHovered(stop_btn_r),
+                    uic.isHovered(back_btn_r),
+                    uic.isHovered(fwd_btn_r),
+                    uic.isHovered(rate_btn_r),
+                    uic.isHovered(loop_btn_r),
+                    uic.isHovered(mute_btn_r),
+                }),
+            );
         }
     }
 
@@ -1045,18 +1090,21 @@ fn renderBottomTransport(
 
     // 2. Play / Pause button
     const play_hovered = uic.isHovered(play_r);
+    uic.paint.setStyle(.fill);
     uic.paint.setColor(if (play_hovered) Color.rgb(2, 132, 199) else Color.rgb(14, 165, 233));
     uic.canvas.drawRoundRect(play_r, 6.0, 6.0, uic.paint);
-    uic.paint.setColor(Color.rgb(255, 255, 255));
-    const play_icon = if (view.is_playing) "⏸" else "▶";
-    _ = uic.drawTextCached(uic.font_body, play_icon, play_r.left + 12.0, play_r.top + 20.0);
+    uic.drawIcon(if (view.is_playing) .pause else .play, play_r, Color.rgb(255, 255, 255));
 
     // 3. Stop button
     const stop_hovered = uic.isHovered(stop_r);
+    uic.paint.setStyle(.fill);
     uic.paint.setColor(if (stop_hovered) Color.rgb(51, 65, 85) else Color.rgb(30, 41, 59));
     uic.canvas.drawRoundRect(stop_r, 4.0, 4.0, uic.paint);
-    uic.paint.setColor(Color.rgb(226, 232, 240));
-    _ = uic.drawTextCached(uic.font_body, "⏹", stop_r.left + 9.0, stop_r.top + 18.0);
+    uic.paint.setStyle(.stroke);
+    uic.paint.setStrokeWidth(1.0);
+    uic.paint.setColor(Color.argb(60, 148, 163, 184));
+    uic.canvas.drawRoundRect(stop_r, 4.0, 4.0, uic.paint);
+    uic.drawIcon(.stop, stop_r, if (stop_hovered) Color.rgb(255, 255, 255) else Color.rgb(226, 232, 240));
 
     // 4. Skip -5s / +5s buttons
     drawPillButton(uic, back_r, "-5s", uic.isHovered(back_r), false);
@@ -1082,12 +1130,16 @@ fn renderBottomTransport(
     _ = uic.drawTextCached(uic.font_mono, time_display, loop_r.right + 14.0, play_r.top + 18.0);
 
     // 8. Volume control (Mute button + slider)
+    const is_muted = view.muted or view.volume < 0.01;
     const mute_hovered = uic.isHovered(mute_r);
+    uic.paint.setStyle(.fill);
     uic.paint.setColor(if (mute_hovered) Color.rgb(51, 65, 85) else Color.rgb(30, 41, 59));
     uic.canvas.drawRoundRect(mute_r, 4.0, 4.0, uic.paint);
-    const mute_icon = if (view.muted or view.volume < 0.01) "🔇" else "🔊";
-    uic.paint.setColor(Color.rgb(241, 245, 249));
-    _ = uic.drawTextCached(uic.font_body, mute_icon, mute_r.left + 6.0, mute_r.top + 18.0);
+    uic.paint.setStyle(.stroke);
+    uic.paint.setStrokeWidth(1.0);
+    uic.paint.setColor(if (is_muted) Color.rgb(56, 189, 248) else Color.argb(60, 148, 163, 184));
+    uic.canvas.drawRoundRect(mute_r, 4.0, 4.0, uic.paint);
+    uic.drawIcon(if (is_muted) .volume_mute else .volume_high, mute_r, if (is_muted or mute_hovered) Color.rgb(255, 255, 255) else Color.rgb(226, 232, 240));
 
     // Volume horizontal bar
     uic.paint.setColor(Color.rgb(30, 41, 59));

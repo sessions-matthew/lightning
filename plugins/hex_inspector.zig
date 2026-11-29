@@ -17,18 +17,7 @@ const HexInspectorState = struct {
 };
 
 fn probeBinary(name: []const u8) bool {
-    const io = std.Options.debug_io;
-    var child = std.process.spawn(io, .{
-        .argv = &.{ "which", name },
-        .stdin = .ignore,
-        .stdout = .ignore,
-        .stderr = .ignore,
-    }) catch return false;
-    const term = child.wait(io) catch return false;
-    return switch (term) {
-        .exited => |code| code == 0,
-        else => false,
-    };
+    return sdk.fs_util.hasExecutableInPath(name);
 }
 
 fn ensureInitialized(state: *HexInspectorState) void {

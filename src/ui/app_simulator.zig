@@ -293,6 +293,41 @@ pub const AppSimulatorState = struct {
         self.sub_ctx.force_full_redraw = true;
         return ok;
     }
+
+    /// Performs a clean cold restart: wipes all `useState` hooks, clears the JSON snapshot buffer,
+    /// and re-invokes `app_init` rather than restoring previous state.
+    pub fn triggerReinitialize(self: *AppSimulatorState) bool {
+        if (!self.initialized or self.dylib_path_len == 0) return false;
+
+        // 1. Clear all useState hooks from the host state store
+        if (self.sub_state_store) |store| {
+            store.deinit();
+            if (self.allocator) |alloc| {
+                store.* = platform.StateStore.init(alloc);
+            }
+        }
+
+        // 2. Clear reload-boundary JSON snapshot buffer so default document state is loaded
+        if (self.sub_snapshot_buf) |snap| {
+            snap.write("");
+        }
+
+        // 3. Reset sub-context pointers and lifecycle counters
+        self.sub_ctx.state = null;
+        self.sub_ctx.state_size = 0;
+        self.sub_ctx.reload_count = 0;
+        self.sub_ctx.frame_count = 0;
+        if (self.sub_state_store != null and self.sub_snapshot_buf != null) {
+            self.sub_ctx.bindHostStores(self.sub_state_store.?, self.sub_snapshot_buf.?);
+        }
+
+        // 4. Force cold re-initialization of the dynamic library
+        self.hot_dylib.watch_path = @ptrCast(&self.dylib_path_buf);
+        const ok = self.hot_dylib.reinitialize(&self.sub_ctx);
+        self.reload_failed = !ok and (self.hot_dylib.handle == null);
+        self.sub_ctx.force_full_redraw = true;
+        return ok;
+    }
 };
 
 pub const AppSimulatorOptions = struct {
@@ -301,6 +336,7 @@ pub const AppSimulatorOptions = struct {
 
 pub const AppSimulatorResult = struct {
     reloaded: bool = false,
+    reinitialized: bool = false,
     needs_continuous_redraw: bool = false,
     device_w: f32 = 820.0,
     device_h: f32 = 1180.0,
@@ -384,7 +420,7 @@ pub fn renderAppSimulator(
     const orient_btn_r = Rect.xywh(dd_btn_r.right + 6.0, btn_y, 74.0, btn_h);
     const fit_btn_r = Rect.xywh(orient_btn_r.right + 6.0, btn_y, 40.0, btn_h);
     const one_btn_r = Rect.xywh(fit_btn_r.right + 4.0, btn_y, 36.0, btn_h);
-    const reload_btn_r = Rect.xywh(one_btn_r.right + 8.0, btn_y, 88.0, btn_h);
+    const restart_btn_r = Rect.xywh(one_btn_r.right + 8.0, btn_y, 76.0, btn_h);
 
     // Floating dropdown overlay placement
     const menu_w: f32 = 296.0;
@@ -434,7 +470,7 @@ pub fn renderAppSimulator(
                     sim.dropdown_open = false;
                     dropdown_just_closed = true;
                     uic.markDirty(full_r);
-                    uic.invalidateWindow();
+                    if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
                     break;
                 }
             }
@@ -444,7 +480,7 @@ pub fn renderAppSimulator(
                 sim.dropdown_open = false;
                 dropdown_just_closed = true;
                 uic.markDirty(full_r);
-                uic.invalidateWindow();
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
             }
 
             // Check item clicks & hover tracking in dropdown
@@ -472,7 +508,7 @@ pub fn renderAppSimulator(
                         sim.sub_ctx.force_full_redraw = true;
                         uic.active_id = 0;
                         uic.markDirty(full_r);
-                        uic.invalidateWindow();
+                        if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
                         break;
                     }
                     cur_y += 24.0;
@@ -495,7 +531,7 @@ pub fn renderAppSimulator(
                         sim.sub_ctx.force_full_redraw = true;
                         uic.active_id = 0;
                         uic.markDirty(full_r);
-                        uic.invalidateWindow();
+                        if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
                     }
                 }
             }
@@ -508,11 +544,11 @@ pub fn renderAppSimulator(
                 _ = uic.trackInteraction(id("sim_tb_orient"), orient_btn_r, full_r);
                 _ = uic.trackInteraction(id("sim_tb_fit"), fit_btn_r, full_r);
                 _ = uic.trackInteraction(id("sim_tb_one"), one_btn_r, full_r);
-                _ = uic.trackInteraction(id("sim_tb_reload"), reload_btn_r, full_r);
+                _ = uic.trackInteraction(id("sim_tb_restart"), restart_btn_r, full_r);
 
                 if (uic.isHovered(dd_btn_r) or uic.isHovered(orient_btn_r) or
                     uic.isHovered(fit_btn_r) or uic.isHovered(one_btn_r) or
-                    uic.isHovered(reload_btn_r))
+                    uic.isHovered(restart_btn_r))
                 {
                     uic.setCursor(.pointing_hand);
                 }
@@ -522,35 +558,35 @@ pub fn renderAppSimulator(
                 if (uic.isHovered(dd_btn_r)) {
                     sim.dropdown_open = !sim.dropdown_open;
                     uic.markDirty(full_r);
-                    uic.invalidateWindow();
+                    if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
                 } else if (!sim.dropdown_open and uic.isHovered(orient_btn_r)) {
                     sim.orientation = sim.orientation.toggle();
                     sim.sub_ctx.force_full_redraw = true;
                     uic.markDirty(full_r);
-                    uic.invalidateWindow();
+                    if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
                 } else if (!sim.dropdown_open and uic.isHovered(fit_btn_r)) {
                     sim.zoom_fit = true;
                     sim.sub_ctx.force_full_redraw = true;
                     uic.markDirty(full_r);
-                    uic.invalidateWindow();
+                    if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
                 } else if (!sim.dropdown_open and uic.isHovered(one_btn_r)) {
                     sim.zoom_fit = false;
                     sim.user_scale = 1.0;
                     sim.sub_ctx.force_full_redraw = true;
                     uic.markDirty(full_r);
-                    uic.invalidateWindow();
-                } else if (!sim.dropdown_open and uic.isHovered(reload_btn_r)) {
-                    _ = sim.triggerManualReload();
+                    if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+                } else if (!sim.dropdown_open and uic.isHovered(restart_btn_r)) {
+                    _ = sim.triggerReinitialize();
                     sim.sub_ctx.force_full_redraw = true;
-                    result.reloaded = true;
+                    result.reinitialized = true;
                     uic.markDirty(full_r);
-                    uic.invalidateWindow();
+                    if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
                 }
             }
         }
 
         // Automatic file modification check on disk
-        if (sim.hot_dylib.checkAndReload(&sim.sub_ctx)) {
+        if (!uic.in_settle_pass and sim.hot_dylib.checkAndReload(&sim.sub_ctx)) {
             sim.sub_ctx.force_full_redraw = true;
             result.reloaded = true;
             uic.markDirty(full_r);
@@ -626,6 +662,31 @@ pub fn renderAppSimulator(
                 hctx.needs_continuous_redraw = true;
             }
         }
+
+        if (uic.reconciler != null) {
+            uic.recordReconcilerWidget(
+                resolved.wid,
+                full_r,
+                root.hashValueFields(.{
+                    sim.preset,
+                    sim.orientation,
+                    sim.zoom_fit,
+                    sim.user_scale,
+                    sim.dropdown_open,
+                    sim.sub_ctx.reload_count,
+                    sim.sub_ctx.frame_count,
+                    sim.sub_ctx.force_full_redraw,
+                    sim.sub_ctx.needs_continuous_redraw,
+                    uic.focused_id == resolved.wid,
+                    uic.hot_id == resolved.wid,
+                    uic.isHovered(dd_btn_r),
+                    uic.isHovered(orient_btn_r),
+                    uic.isHovered(fit_btn_r),
+                    uic.isHovered(one_btn_r),
+                    uic.isHovered(restart_btn_r),
+                }),
+            );
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -663,19 +724,8 @@ pub fn renderAppSimulator(
         drawToolbarChip(uic, font_body, fit_btn_r, "Fit", sim.zoom_fit);
         drawToolbarChip(uic, font_body, one_btn_r, "1:1", !sim.zoom_fit and @abs(sim.user_scale - 1.0) < 0.01);
 
-        // Reload Pill
-        const is_live = (sim.hot_dylib.handle != null);
-        const reload_label = if (is_live)
-            uic.fmt("● Gen #{d}", .{sim.hot_dylib.generation})
-        else
-            "○ Offline";
-        const reload_bg = if (is_live) Color.argb(45, 34, 197, 94) else Color.argb(45, 239, 68, 68);
-        const reload_fg = if (is_live) Color.rgb(34, 197, 94) else Color.rgb(239, 68, 68);
-        uic.paint.setColor(reload_bg);
-        uic.canvas.drawRoundRect(reload_btn_r, 4.0, 4.0, uic.paint);
-        uic.paint.setColor(reload_fg);
-        const rlw = uic.measureTextCached(font_mono, reload_label);
-        uic.drawTextCached(font_mono, reload_label, reload_btn_r.left + (reload_btn_r.right - reload_btn_r.left - rlw) * 0.5, reload_btn_r.top + 16.0);
+        // Restart Button
+        drawToolbarChip(uic, font_mono, restart_btn_r, "↺ Restart", false);
 
         // Path indicator on right side
         const dylib_slice = sim.getDylibPath();
@@ -687,7 +737,7 @@ pub fn renderAppSimulator(
             const path_str = uic.fmt("{s}", .{basename});
             uic.paint.setColor(theme.text_muted);
             const pw = uic.measureTextCached(font_mono, path_str);
-            if (full_r.right - pw - 12.0 > reload_btn_r.right + 20.0) {
+            if (full_r.right - pw - 12.0 > restart_btn_r.right + 20.0) {
                 uic.drawTextCached(font_mono, path_str, full_r.right - pw - 12.0, btn_y + 16.0);
             }
         }
@@ -756,7 +806,7 @@ pub fn renderAppSimulator(
                 if (uic.platform_ctx) |hctx| {
                     hctx.needs_continuous_redraw = true;
                 }
-                uic.invalidateWindow();
+                if (uic.reconciler != null) uic.markDirty(full_r) else uic.invalidateWindow();
             }
             // Consume transient inputs
             sim.sub_ctx.mouse_pressed = false;
@@ -875,4 +925,39 @@ pub fn renderAppSimulator(
     }
 
     return result;
+}
+
+test "AppSimulatorState: triggerReinitialize wipes useState hooks and snapshot buffer" {
+    var sim = AppSimulatorState{};
+    sim.init(std.testing.allocator, null);
+    defer sim.deinit();
+
+    // 1. Put sample data into state store and snapshot buffer
+    const val_ptr = sim.sub_ctx.useState(u32, "counter", 42);
+    try std.testing.expectEqual(@as(u32, 42), val_ptr.*);
+    val_ptr.* = 100;
+    try std.testing.expectEqual(@as(usize, 1), sim.sub_ctx.stateEntryCount());
+
+    sim.sub_snapshot_buf.?.write("{\"doc\": 123}");
+    try std.testing.expectEqualStrings("{\"doc\": 123}", sim.sub_snapshot_buf.?.slice());
+
+    sim.sub_ctx.reload_count = 5;
+    sim.sub_ctx.frame_count = 100;
+
+    // Set a dummy dylib path
+    sim.setDylibPath("dummy.dylib");
+
+    // 2. Trigger reinitialize (since dylib is dummy, checkAndReload returns false/reload_failed)
+    _ = sim.triggerReinitialize();
+
+    // 3. Verify state store and snapshot buffer were wiped clean
+    try std.testing.expectEqual(@as(usize, 0), sim.sub_ctx.stateEntryCount());
+    try std.testing.expectEqualStrings("", sim.sub_snapshot_buf.?.slice());
+    try std.testing.expectEqual(@as(u64, 0), sim.sub_ctx.reload_count);
+    try std.testing.expectEqual(@as(u64, 0), sim.sub_ctx.frame_count);
+    try std.testing.expect(sim.sub_ctx.force_full_redraw);
+
+    // 4. Fresh useState starts with default value
+    const fresh_ptr = sim.sub_ctx.useState(u32, "counter", 42);
+    try std.testing.expectEqual(@as(u32, 42), fresh_ptr.*);
 }

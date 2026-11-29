@@ -6,10 +6,13 @@
 const std = @import("std");
 const ui = @import("ui");
 const state_mod = @import("../state.zig");
+const agy_client = @import("../agy_client.zig");
 const commands = @import("../commands.zig");
 const EditorState = state_mod.EditorState;
 
 const CodeEditorAction = enum {
+    goto_definition,
+    goto_definition_side,
     cut,
     copy,
     paste,
@@ -75,6 +78,7 @@ const PaneModelineAction = enum {
 
 const ExplorerFolderAction = enum {
     open_workspace,
+    open_in_new_window,
     new_file,
     new_folder,
     search_in_folder,
@@ -110,7 +114,14 @@ const GitChangeAction = enum {
 };
 
 const GitCommitAction = enum {
+    open_file_diff,
+    open_file_diff_side,
+    open_commit_diff,
+    open_commit_diff_side,
     toggle_files,
+    amend_commit,
+    backout_commit,
+    unlock_immutable,
     copy_hash,
     copy_subject,
     refresh_status,
@@ -131,6 +142,8 @@ const ProblemItemAction = enum {
 };
 
 const AgentMessageAction = enum {
+    open_referenced_file,
+    edit_retry_prompt,
     copy_message,
     insert_into_buffer,
     new_conversation,
@@ -140,6 +153,8 @@ const AgentMessageAction = enum {
 
 const TitlebarPillAction = enum {
     open_workspace,
+    new_window,
+    open_workspace_new_window,
     quick_open,
     command_palette,
     goto_symbol,
@@ -149,9 +164,11 @@ const TitlebarPillAction = enum {
 };
 
 const TitlebarFileMenuAction = enum {
+    new_window,
     new_file,
     new_folder,
     open_workspace,
+    open_workspace_new_window,
     quick_open,
     save,
     save_as,
@@ -160,6 +177,7 @@ const TitlebarFileMenuAction = enum {
     refresh_workspace,
     close_buffer,
     close_split,
+    close_window,
 };
 
 const TitlebarEditMenuAction = enum {
@@ -209,11 +227,18 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
             const f_opt = state.context_menu_file;
             const f_path = if (f_opt) |fi| wfs[fi % wfs.len].path else "*scratch*";
             const can_debug_file = state.plugins.hasDebuggerForFile(f_path);
-            const buf = if (f_opt) |fi| &state.buffers[fi % wfs.len] else &state.scratch_buf;
+            const buf = if (f_opt) |fi| blk: {
+                const clamped = fi % wfs.len;
+                state.ensureFileLoaded(clamped);
+                break :blk &state.buffers[clamped];
+            } else &state.scratch_buf;
             const lang: ui.CodeLanguage = if (f_opt) |fi| wfs[fi % wfs.len].language else .markdown;
             const has_sel = buf.hasSelection();
             const can_split = state.paneCount() < state_mod.MaxEditorPanes;
             const items = [_]Item{
+                Item.item(.goto_definition, "Go to Definition", "F12"),
+                Item.itemOpts(.goto_definition_side, "Open Definition to the Side", "Cmd+K F12", .{ .disabled = !can_split }),
+                Item.sep(),
                 Item.itemOpts(.cut, "Cut", "Cmd+X", .{ .disabled = !has_sel }),
                 Item.itemOpts(.copy, "Copy", "Cmd+C", .{ .disabled = !has_sel }),
                 Item.item(.paste, "Paste", "Cmd+V"),
@@ -227,7 +252,7 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
                 Item.itemOpts(.toggle_breakpoint, "Toggle Breakpoint", "F9", .{ .disabled = !can_debug_file }),
                 Item.item(.find_in_buffer, "Find in File...", "Cmd+F"),
                 Item.sep(),
-                Item.item(.send_to_agy, if (has_sel) "Send Selection to Antigravity" else "Send File to Antigravity", "Cmd+L"),
+                Item.item(.send_to_agy, if (has_sel) "Send Selection to Agent" else "Send File to Agent", "Shift+Cmd+L"),
                 Item.sep(),
                 Item.itemOpts(.split_right, "Split Editor Right", "Cmd+\\", .{ .disabled = !can_split }),
                 Item.itemOpts(.split_down, "Split Editor Down", "Shift+Cmd+\\", .{ .disabled = !can_split }),
@@ -236,6 +261,8 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
                 state.doc.split_tree.active_pane = @intCast(p_idx);
                 uic.focused_id = state.activeEditorWidgetId();
                 switch (act) {
+                    .goto_definition => state.goToDefinition(false),
+                    .goto_definition_side => state.goToDefinition(true),
                     .cut => {
                         if (buf.cutSelection()) {
                             if (uic.platform_ctx) |pctx| {
@@ -306,7 +333,7 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
                 Item.itemOpts(.clear_selection, "Clear Selection", "Esc", .{ .disabled = !has_sel }),
                 Item.sep(),
                 Item.item(.find_in_pdf, "Find in PDF...", "Cmd+F"),
-                Item.item(.send_to_agy, if (has_sel) "Send Selection to Antigravity" else "Send Page to Antigravity", "Cmd+L"),
+                Item.item(.send_to_agy, if (has_sel) "Send Selection to Agent" else "Send Page to Agent", "Shift+Cmd+L"),
                 Item.sep(),
                 Item.itemOpts(.split_right, "Split Editor Right", "Cmd+\\", .{ .disabled = !can_split }),
                 Item.itemOpts(.split_down, "Split Editor Down", "Shift+Cmd+\\", .{ .disabled = !can_split }),
@@ -372,7 +399,7 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
                 Item.item(.send_sigint, "Send Interrupt (SIGINT)", "Ctrl+C"),
                 Item.itemOpts(.scroll_to_bottom, "Scroll to Bottom", "", .{ .disabled = vt.scroll_offset == 0 }),
                 Item.sep(),
-                Item.itemOpts(.send_to_agy, "Send Selection to Antigravity", "Cmd+L", .{ .disabled = !has_sel }),
+                Item.itemOpts(.send_to_agy, "Send Selection to Agent", "Shift+Cmd+L", .{ .disabled = !has_sel }),
                 Item.sep(),
                 Item.item(.new_terminal, "New Terminal Buffer", "Ctrl+Shift+`"),
                 Item.itemOpts(.split_terminal_side, "Split Terminal to the Side", "", .{ .disabled = state.paneCount() >= state_mod.MaxEditorPanes }),
@@ -431,7 +458,7 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
                 Item.itemOpts(.new_folder, "New Folder...", "", .{ .disabled = is_spec }),
                 Item.sep(),
                 Item.item(.copy_relative_path, "Copy Relative Path", ""),
-                Item.itemOpts(.send_to_agy, "Send File to Antigravity", "", .{ .disabled = is_spec }),
+                Item.itemOpts(.send_to_agy, "Send File to Agent", "", .{ .disabled = is_spec }),
                 Item.sep(),
                 Item.itemOpts(.save, "Save File", "Cmd+S", .{ .disabled = is_spec or !is_dirty }),
                 Item.itemOpts(.discard, "Revert / Discard Changes", "", .{ .disabled = is_spec or !is_dirty, .danger = true }),
@@ -521,6 +548,7 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
             const is_root = (folder.len == 0 or std.mem.eql(u8, folder, "."));
             const items = [_]Item{
                 Item.item(.open_workspace, "Open Workspace Folder...", "Cmd+O"),
+                Item.item(.open_in_new_window, "Open Folder in New Window", "Shift+Cmd+N"),
                 Item.item(.new_file, if (is_root) "New File in Workspace..." else "New File in Folder...", "Shift+Cmd+S"),
                 Item.item(.new_folder, if (is_root) "New Folder in Workspace..." else "New Folder in Folder...", ""),
                 Item.sep(),
@@ -536,6 +564,20 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
             if (uic.contextMenuActions(ExplorerFolderAction, "workbench_ctx_explorer_folder", &state.context_menu, &items)) |act| {
                 switch (act) {
                     .open_workspace => state.openWorkspacePrompt(),
+                    .open_in_new_window => {
+                        if (is_root) {
+                            if (state.hasOpenedWorkspace()) {
+                                _ = state.createNewWindow(state.workspaceRoot());
+                            } else {
+                                state.openWorkspaceInNewWindowPrompt();
+                            }
+                        } else {
+                            var path_buf: [512:0]u8 = @splat(0);
+                            if (state.resolveWorkspacePathZ(folder, &path_buf)) |resolved| {
+                                _ = state.createNewWindow(resolved);
+                            }
+                        }
+                    },
                     .new_file => state.openSaveAsPromptInFolder(folder),
                     .new_folder => state.openNewFolderPromptInFolder(folder),
                     .search_in_folder => {
@@ -570,7 +612,7 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
                 Item.sep(),
                 Item.itemOpts(.copy_symbol_name, "Copy Symbol Name", "", .{ .disabled = no_sym }),
                 Item.itemOpts(.search_symbol, "Search Symbol in Workspace", "Shift+Cmd+F", .{ .disabled = no_sym }),
-                Item.itemOpts(.ask_agy, "Ask Antigravity About Symbol", "Cmd+L", .{ .disabled = no_sym }),
+                Item.itemOpts(.ask_agy, "Ask Agent About Symbol", "Cmd+L", .{ .disabled = no_sym }),
             };
             if (uic.contextMenuActions(OutlineSymbolAction, "workbench_ctx_outline_sym", &state.context_menu, &items)) |act| {
                 switch (act) {
@@ -621,7 +663,7 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
                 Item.sep(),
                 Item.item(.copy_reference, "Copy File:Line Reference", ""),
                 Item.itemOpts(.copy_line, "Copy Matched Line", "", .{ .disabled = snippet.len == 0 }),
-                Item.item(.send_to_agy, "Send Match to Antigravity", "Cmd+L"),
+                Item.item(.send_to_agy, "Send Match to Agent", "Shift+Cmd+L"),
             };
             if (uic.contextMenuActions(SearchMatchAction, "workbench_ctx_search_match", &state.context_menu, &items)) |act| {
                 switch (act) {
@@ -703,38 +745,159 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
         },
         .git_commit => {
             const Item = ui.ActionMenuItem(GitCommitAction);
-            const c_idx = if (state.git_commit_count > 0)
+            const raw_ref = state.context_menu_label.slice();
+            const file_path = state.context_menu_folder.slice();
+
+            var zvcs_idx_opt: ?usize = null;
+            for (state.vcs_graph_data.commits[0..state.vcs_graph_data.commit_count], 0..) |cm, idx| {
+                if (raw_ref.len > 0 and std.mem.eql(u8, cm.hashSlice(), raw_ref)) {
+                    zvcs_idx_opt = idx;
+                    break;
+                }
+            }
+            if (zvcs_idx_opt == null and state.vcs_graph_data.commit_count > 0 and state.context_menu_index < state.vcs_graph_data.commit_count) {
+                if (raw_ref.len == 0 or (raw_ref[0] == 'c' and raw_ref.len > 1)) {
+                    zvcs_idx_opt = state.context_menu_index;
+                }
+            }
+
+            const git_idx = if (state.git_commit_count > 0)
                 @min(state.context_menu_index, state.git_commit_count - 1)
             else
                 0;
-            const has_commit = (state.git_commit_count > 0);
-            const commit = &state.git_commits[c_idx];
-            const items = [_]Item{
-                Item.itemOpts(.toggle_files, "Toggle Commit Files", "Enter", .{ .disabled = !has_commit }),
-                Item.sep(),
-                Item.itemOpts(.copy_hash, "Copy Commit Hash", "", .{ .disabled = !has_commit }),
-                Item.itemOpts(.copy_subject, "Copy Commit Subject", "", .{ .disabled = !has_commit }),
-                Item.sep(),
-                Item.item(.refresh_status, "Refresh Git Status", ""),
-            };
-            if (uic.contextMenuActions(GitCommitAction, "workbench_ctx_git_commit", &state.context_menu, &items)) |act| {
+            const has_git_commit = (state.git_commit_count > 0);
+
+            const commit_ref: []const u8 = if (raw_ref.len > 0)
+                raw_ref
+            else if (zvcs_idx_opt) |zi|
+                state.vcs_graph_data.commits[zi].hashSlice()
+            else if (has_git_commit)
+                state.git_commits[git_idx].hash()
+            else
+                "";
+
+            const commit_subj: []const u8 = if (zvcs_idx_opt) |zi|
+                state.vcs_graph_data.commits[zi].subjectSlice()
+            else if (has_git_commit)
+                state.git_commits[git_idx].subject()
+            else
+                "";
+
+            const has_commit = (commit_ref.len > 0);
+            const is_zvcs = (commit_ref.len >= 2 and commit_ref[0] == 'c' and std.ascii.isDigit(commit_ref[1]));
+            const can_split = (state.paneCount() < state_mod.MaxEditorPanes);
+
+            var items_buf: [16]Item = undefined;
+            var item_len: usize = 0;
+
+            if (file_path.len > 0) {
+                const base_name = if (std.mem.lastIndexOfScalar(u8, file_path, '/')) |s| file_path[s + 1 ..] else file_path;
+                items_buf[item_len] = Item.itemOpts(.open_file_diff, uic.fmt("Open File Diff ({s})", .{base_name}), "Enter", .{ .disabled = !has_commit });
+                item_len += 1;
+                items_buf[item_len] = Item.itemOpts(.open_file_diff_side, "Split File Diff to Side", "Split", .{ .disabled = !has_commit or !can_split });
+                item_len += 1;
+                items_buf[item_len] = Item.sep();
+                item_len += 1;
+            }
+
+            items_buf[item_len] = Item.itemOpts(.open_commit_diff, uic.fmt("Open Commit Diff ({s})", .{commit_ref}), "Diff", .{ .disabled = !has_commit });
+            item_len += 1;
+            items_buf[item_len] = Item.itemOpts(.open_commit_diff_side, "Split Commit Diff to Side", "Split", .{ .disabled = !has_commit or !can_split });
+            item_len += 1;
+            items_buf[item_len] = Item.itemOpts(.toggle_files, "Expand / Collapse Files", "▾ / ▸", .{ .disabled = !has_commit });
+            item_len += 1;
+
+            if (is_zvcs) {
+                items_buf[item_len] = Item.sep();
+                item_len += 1;
+                items_buf[item_len] = Item.itemOpts(.amend_commit, uic.fmt("Amend {s} & Cascade", .{commit_ref}), "T_C' - T_C", .{ .disabled = !has_commit });
+                item_len += 1;
+                items_buf[item_len] = Item.itemOpts(.backout_commit, uic.fmt("Backout {s} (Inverse Merge)", .{commit_ref}), "B + C - A", .{ .disabled = !has_commit });
+                item_len += 1;
+                items_buf[item_len] = Item.itemOpts(.unlock_immutable, "Unlock Immutable Rewrite", "Unlock", .{ .disabled = !has_commit });
+                item_len += 1;
+            }
+
+            items_buf[item_len] = Item.sep();
+            item_len += 1;
+            items_buf[item_len] = Item.itemOpts(.copy_hash, "Copy Commit ID", "", .{ .disabled = !has_commit });
+            item_len += 1;
+            items_buf[item_len] = Item.itemOpts(.copy_subject, "Copy Commit Subject", "", .{ .disabled = commit_subj.len == 0 });
+            item_len += 1;
+            items_buf[item_len] = Item.sep();
+            item_len += 1;
+            items_buf[item_len] = Item.item(.refresh_status, "Refresh Repository Status", "");
+            item_len += 1;
+
+            if (uic.contextMenuActions(GitCommitAction, "workbench_ctx_git_commit", &state.context_menu, items_buf[0..item_len])) |act| {
                 switch (act) {
+                    .open_file_diff => {
+                        if (has_commit and file_path.len > 0) {
+                            state.openGitDiffForFile(file_path, commit_ref, false, false);
+                        }
+                    },
+                    .open_file_diff_side => {
+                        if (has_commit and file_path.len > 0) {
+                            state.openGitDiffForFile(file_path, commit_ref, false, true);
+                        }
+                    },
+                    .open_commit_diff => {
+                        if (has_commit) {
+                            state.openGitDiffForFile("", commit_ref, false, false);
+                        }
+                    },
+                    .open_commit_diff_side => {
+                        if (has_commit) {
+                            state.openGitDiffForFile("", commit_ref, false, true);
+                        }
+                    },
                     .toggle_files => {
-                        if (has_commit) state.doc.commit_expanded[c_idx] = !state.doc.commit_expanded[c_idx];
+                        if (zvcs_idx_opt) |zi| {
+                            for (&state.vcs_graph_views) |*gv| {
+                                gv.toggleExpanded(zi);
+                            }
+                        }
+                        if (is_zvcs) {
+                            _ = state.plugins.dispatchCommandById(state, uic.fmt("zig_vcs.toggle_commit:{s}", .{commit_ref}));
+                        } else if (has_git_commit) {
+                            _ = state.plugins.dispatchCommandById(state, uic.fmt("git_lens.toggle_commit:{s}", .{commit_ref}));
+                            if (git_idx < state.doc.commit_expanded.len) {
+                                state.doc.commit_expanded[git_idx] = !state.doc.commit_expanded[git_idx];
+                            }
+                        }
+                    },
+                    .amend_commit => {
+                        if (is_zvcs) {
+                            _ = state.plugins.dispatchCommandById(state, uic.fmt("zig_vcs.amend_commit:{s}", .{commit_ref}));
+                        }
+                    },
+                    .backout_commit => {
+                        if (is_zvcs) {
+                            _ = state.plugins.dispatchCommandById(state, uic.fmt("zig_vcs.backout_commit:{s}", .{commit_ref}));
+                        }
+                    },
+                    .unlock_immutable => {
+                        if (is_zvcs) {
+                            _ = state.plugins.dispatchCommandById(state, uic.fmt("zig_vcs.unlock_immutable:{s}", .{commit_ref}));
+                        }
                     },
                     .copy_hash => {
                         if (has_commit) {
-                            if (uic.platform_ctx) |pctx| _ = pctx.setClipboardText(commit.hash());
-                            state.setStatusNotice("Copied commit hash to clipboard");
+                            if (uic.platform_ctx) |pctx| _ = pctx.setClipboardText(commit_ref);
+                            state.setStatusNotice("Copied commit ID to clipboard");
                         }
                     },
                     .copy_subject => {
-                        if (has_commit) {
-                            if (uic.platform_ctx) |pctx| _ = pctx.setClipboardText(commit.subject());
+                        if (commit_subj.len > 0) {
+                            if (uic.platform_ctx) |pctx| _ = pctx.setClipboardText(commit_subj);
                             state.setStatusNotice("Copied commit subject to clipboard");
                         }
                     },
-                    .refresh_status => state.refreshGitStatus(),
+                    .refresh_status => {
+                        _ = state.plugins.dispatchCommandById(state, "zig_vcs.refresh");
+                        state.refreshGitStatus();
+                        state.refreshActiveVcsGraphContent();
+                    },
                 }
                 uic.invalidateWindow();
             }
@@ -768,15 +931,25 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
                         _ = state.plugins.ensureUserPluginsDirectoryExists();
                         var dir_buf: [256:0]u8 = @splat(0);
                         if (state.plugins.userPluginsDirectory(&dir_buf)) |dir_slice| {
-                            const io = std.Options.debug_io;
-                            var child = std.process.spawn(io, .{
-                                .argv = &.{ "open", dir_slice },
-                                .stdin = .ignore,
-                                .stdout = .ignore,
-                                .stderr = .ignore,
-                            }) catch null;
-                            if (child) |*c| _ = c.wait(io) catch null;
-                            state.setStatusNotice("Opened ~/.lightning/plugins");
+                            const plat = @import("platform");
+                            if (comptime (plat.is_ios or plat.is_android)) {
+                                state.open_workspace_path.set(dir_slice);
+                                state.open_workspace_selected_idx = 0;
+                                state.show_open_workspace_prompt = true;
+                                state.setStatusNotice("Opened Documents/plugins");
+                            } else {
+                                if (comptime @import("builtin").os.tag == .macos) {
+                                    const io = std.Options.debug_io;
+                                    var child = std.process.spawn(io, .{
+                                        .argv = &.{ "open", dir_slice },
+                                        .stdin = .ignore,
+                                        .stdout = .ignore,
+                                        .stderr = .ignore,
+                                    }) catch null;
+                                    if (child) |*c| _ = c.wait(io) catch null;
+                                }
+                                state.setStatusNotice("Opened ~/.lightning/plugins");
+                            }
                         }
                     },
                     .copy_plugin_id => {
@@ -804,7 +977,7 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
             const diag_msg = state.context_menu_label.slice();
             const items = [_]Item{
                 Item.item(.jump_to_line, "Jump to Problem Line", "Enter"),
-                Item.item(.fix_with_agy, "Fix with Antigravity Agent", "Cmd+L"),
+                Item.item(.fix_with_agy, "Fix with Agent", "Cmd+L"),
                 Item.sep(),
                 Item.itemOpts(.copy_message, "Copy Diagnostic Message", "", .{ .disabled = diag_msg.len == 0 }),
             };
@@ -840,16 +1013,32 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
             const e_idx = if (has_entries) @min(state.context_menu_index, entries.len - 1) else 0;
             const msg_txt = if (has_entries) agt_sess.entryText(entries[e_idx]) else "";
             const no_msg = (msg_txt.len == 0);
+            const is_user_prompt = (has_entries and entries[e_idx].kind == .user_prompt and msg_txt.len > 0);
+            var rel_buf: [256]u8 = undefined;
+            const tool_info = if (has_entries and entries[e_idx].kind == .tool_call)
+                agt_sess.classifyToolEntry(entries[e_idx], &rel_buf)
+            else
+                agy_client.ToolDisplayInfo{};
+            const has_ref_file = (tool_info.open_target.len > 0);
             const items = [_]Item{
+                Item.itemOpts(.open_referenced_file, "Open Referenced File", "", .{ .disabled = !has_ref_file }),
+                Item.itemOpts(.edit_retry_prompt, "Edit / Retry Prompt", "", .{ .disabled = !is_user_prompt }),
+                Item.sep(),
                 Item.itemOpts(.copy_message, "Copy Message Text", "Cmd+C", .{ .disabled = no_msg }),
                 Item.itemOpts(.insert_into_buffer, "Insert into Active Buffer", "", .{ .disabled = no_msg }),
                 Item.sep(),
                 Item.item(.new_conversation, "New Conversation", ""),
                 Item.item(.new_agent_side, "New Agent Buffer to the Side", ""),
-                Item.item(.handoff_terminal, "Handoff to Terminal (agy TUI)", ""),
+                Item.item(.handoff_terminal, if (agt_sess.provider == .codex) "Handoff to Terminal (Codex TUI)" else "Handoff to Terminal (agy TUI)", ""),
             };
             if (uic.contextMenuActions(AgentMessageAction, "workbench_ctx_agent_msg", &state.context_menu, &items)) |act| {
                 switch (act) {
+                    .open_referenced_file => {
+                        if (has_ref_file and !state.openLinkOrFileUrl(tool_info.open_target)) {
+                            state.setStatusNotice("Could not open referenced file");
+                        }
+                    },
+                    .edit_retry_prompt => state.loadContextMenuPromptIntoComposer(msg_txt),
                     .copy_message => {
                         if (uic.platform_ctx) |pctx| {
                             _ = pctx.setClipboardText(msg_txt);
@@ -873,6 +1062,8 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
             const active_opt = state.activeFileIndex();
             const items = [_]Item{
                 Item.item(.open_workspace, "Open Workspace Folder...", "Cmd+O"),
+                Item.item(.new_window, "New Window", "Cmd+N"),
+                Item.item(.open_workspace_new_window, "Open Workspace in New Window...", "Shift+Cmd+N"),
                 Item.item(.quick_open, "Quick Open File...", "Cmd+P"),
                 Item.item(.command_palette, "Command Palette...", "Shift+Cmd+P"),
                 Item.item(.goto_symbol, "Go to Symbol in File...", "@"),
@@ -884,6 +1075,8 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
             if (uic.contextMenuActions(TitlebarPillAction, "workbench_ctx_titlebar_pill", &state.context_menu, &items)) |act| {
                 switch (act) {
                     .open_workspace => state.openWorkspacePrompt(),
+                    .new_window => commands.execute(state, .new_window, false, null),
+                    .open_workspace_new_window => commands.execute(state, .open_workspace_in_new_window, false, null),
                     .quick_open => {
                         state.doc.show_command_palette = true;
                         state.setPaletteQuery("");
@@ -920,10 +1113,12 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
             const active_opt = state.activeFileIndex();
             const can_close_split = state.paneCount() > 1;
             const items = [_]Item{
-                Item.item(.new_file, "New File...", "Ctrl+N"),
+                Item.item(.new_window, "New Window", "Ctrl+N"),
+                Item.item(.new_file, "New File...", ""),
                 Item.item(.new_folder, "New Folder...", ""),
                 Item.sep(),
                 Item.item(.open_workspace, "Open File / Workspace Folder...", "Ctrl+O"),
+                Item.item(.open_workspace_new_window, "Open Folder in New Window...", "Shift+Ctrl+N"),
                 Item.item(.quick_open, "Quick Open File...", "Ctrl+P"),
                 Item.sep(),
                 Item.item(.save, "Save", "Ctrl+S"),
@@ -935,12 +1130,15 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
                 Item.sep(),
                 Item.itemOpts(.close_buffer, "Close Active Buffer", "Ctrl+W", .{ .disabled = active_opt == null }),
                 Item.itemOpts(.close_split, "Close Active Split Pane", "", .{ .disabled = !can_close_split }),
+                Item.item(.close_window, "Close Window", "Shift+Ctrl+W"),
             };
             if (uic.contextMenuActions(TitlebarFileMenuAction, "workbench_ctx_titlebar_file", &state.context_menu, &items)) |act| {
                 switch (act) {
+                    .new_window => commands.execute(state, .new_window, false, null),
                     .new_file => state.openSaveAsPromptInFolder(""),
                     .new_folder => state.openNewFolderPromptInFolder(""),
                     .open_workspace => state.openWorkspacePrompt(),
+                    .open_workspace_new_window => commands.execute(state, .open_workspace_in_new_window, false, null),
                     .quick_open => commands.execute(state, .quick_open, false, null),
                     .save => commands.execute(state, .save_file, false, null),
                     .save_as => state.openSaveAsPrompt(),
@@ -949,6 +1147,7 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
                     .refresh_workspace => commands.execute(state, .refresh_workspace, false, null),
                     .close_buffer => commands.execute(state, .close_active_tab, false, null),
                     .close_split => commands.execute(state, .close_active_split, false, null),
+                    .close_window => commands.execute(state, .close_window, false, null),
                 }
                 uic.invalidateWindow();
             }
@@ -1028,7 +1227,7 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
                 Item.sep(),
                 Item.item(.toggle_sidebar, if (state.doc.show_sidebar) "Hide Primary Sidebar" else "Show Primary Sidebar", "Ctrl+B"),
                 Item.item(.toggle_terminal_panel, if (state.doc.show_bottom_panel) "Hide Bottom Panel" else "Show Bottom Panel", "Ctrl+J"),
-                Item.item(.toggle_agent_panel, if (state.doc.show_agent_panel) "Hide Antigravity Agent Panel" else "Show Antigravity Agent Panel", "Shift+Ctrl+A"),
+                Item.item(.toggle_agent_panel, if (state.doc.show_agent_panel) "Hide Right Side Panel" else "Show Right Side Panel", "Shift+Ctrl+A"),
                 Item.sep(),
                 Item.item(.toggle_minimap, if (state.doc.show_minimap) "Hide Code Minimap" else "Show Code Minimap", ""),
                 Item.item(.toggle_word_wrap, if (is_wrapped) "Disable Soft Word Wrap" else "Enable Soft Word Wrap", "Alt+Z"),
@@ -1037,7 +1236,7 @@ pub fn buildContextMenuOverlay(state: *EditorState) void {
                 Item.itemOpts(.split_down, "Split Editor Down", "Shift+Ctrl+\\", .{ .disabled = !can_split }),
                 Item.sep(),
                 Item.item(.new_terminal_buffer, "New Integrated Terminal Buffer", ""),
-                Item.item(.new_agent_buffer, "New Antigravity Agent Buffer", ""),
+                Item.item(.new_agent_buffer, "New Agent Buffer", ""),
                 Item.item(.open_markdown_preview, "Open Markdown Preview to Side", ""),
                 Item.item(.open_git_diff_preview, "Open Git Diff Viewer to Side", ""),
                 Item.sep(),

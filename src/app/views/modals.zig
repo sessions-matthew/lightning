@@ -14,7 +14,10 @@ const EditorState = state_mod.EditorState;
 
 pub fn buildFindBar(state: *EditorState, file_idx_opt: ?usize) void {
     const uic = &state.ui_ctx;
-    const active_buf = if (file_idx_opt) |file_idx| &state.buffers[file_idx] else &state.scratch_buf;
+    const active_buf = if (file_idx_opt) |file_idx| blk: {
+        state.ensureFileLoaded(file_idx);
+        break :blk &state.buffers[file_idx];
+    } else &state.scratch_buf;
     const active_pane_idx = state.activePaneIndex();
     const pdf_src_opt = state.resolvePdfSourceForPane(active_pane_idx);
     const pdf_doc_opt: ?*const ui.PdfDocumentData = if (pdf_src_opt) |pdf_src|
@@ -28,115 +31,61 @@ pub fn buildFindBar(state: *EditorState, file_idx_opt: ?usize) void {
         else => ui.id("workbench_pdf_preview_3"),
     } else state.activeEditorWidgetId();
 
-    var bar = uic.row(.{
-        .h = .pixels(36),
-        .padding = ui.Padding.xy(12, 4),
-        .gap = 6,
-        .bg_color = skia.Color.rgb(18, 23, 33),
-    });
-    defer bar.end();
-
-    const tf = uic.textFieldInline(
-        "##find_bar_input",
-        &state.find_query,
-        "Find...",
-        .{ .w = .pixels(220) },
-    );
-
-    const query = state.findQuery();
-    const match_count = if (pdf_doc_opt) |pdf_doc|
-        pdf_doc.countTotalSearchMatches(query)
+    const pre_query = state.findQuery();
+    const match_count: usize = if (pre_query.len == 0)
+        0
+    else if (pdf_doc_opt) |pdf_doc|
+        pdf_doc.countTotalSearchMatches(pre_query)
     else
-        active_buf.countMatches(query);
+        active_buf.countMatches(pre_query);
 
-    var shift_enter = false;
-    var cmd_g_next = false;
-    var cmd_g_prev = false;
-    if (uic.pass == .input) {
-        for (uic.key_events) |kev| {
-            if (tf.focused and kev.key == .enter and kev.shift) {
-                shift_enter = true;
-            } else if (kev.key == .key_g and (kev.cmd or kev.ctrl)) {
-                if (kev.shift) cmd_g_prev = true else cmd_g_next = true;
-            }
-        }
-    }
-
+    const res = uic.findBar(&state.find_query, .{
+        .input_id = "##find_bar_input",
+        .match_count = match_count,
+        .restore_focus_id = restore_focus_id,
+    });
+    const query = state.findQuery();
     const pdf_slot = @min(active_pane_idx, state_mod.MaxEditorPanes - 1);
 
-    if ((tf.changed or (tf.submitted and !shift_enter) or cmd_g_next) and query.len > 0) {
-        if (pdf_doc_opt) |pdf_doc| {
-            const pdf_src = pdf_src_opt.?;
-            const pdf_view = state.pdfViewStateForPane(active_pane_idx, pdf_src.file_idx, pdf_src.is_direct_pdf);
-            const step_from_cur = !tf.changed or tf.submitted or cmd_g_next;
-            const cur_m_idx: ?usize = if (step_from_cur and pdf_view.has_active_match) pdf_view.active_match_index else null;
-            if (pdf_doc.findMatch(cur_m_idx, pdf_view.current_page, query, true, step_from_cur)) |next_m| {
-                pdf_view.jumpToSearchMatch(next_m);
-                state.pdf_views[pdf_slot] = pdf_view.*;
-            } else {
-                pdf_view.has_active_match = false;
-                state.pdf_views[pdf_slot].has_active_match = false;
+    switch (res.action) {
+        .none => {},
+        .query_changed, .find_next => {
+            if (query.len > 0) {
+                if (pdf_doc_opt) |pdf_doc| {
+                    const pdf_src = pdf_src_opt.?;
+                    const pdf_view = state.pdfViewStateForPane(active_pane_idx, pdf_src.file_idx, pdf_src.is_direct_pdf);
+                    const step_from_cur = (res.action == .find_next);
+                    const cur_m_idx: ?usize = if (step_from_cur and pdf_view.has_active_match) pdf_view.active_match_index else null;
+                    if (pdf_doc.findMatch(cur_m_idx, pdf_view.current_page, query, true, step_from_cur)) |next_m| {
+                        pdf_view.jumpToSearchMatch(next_m);
+                        state.pdf_views[pdf_slot] = pdf_view.*;
+                    } else if (res.action == .query_changed) {
+                        pdf_view.has_active_match = false;
+                        state.pdf_views[pdf_slot].has_active_match = false;
+                    }
+                } else {
+                    _ = active_buf.findNext(query, true);
+                }
             }
-        } else {
-            _ = active_buf.findNext(query, true);
-        }
-        uic.invalidateWindow();
-    } else if ((shift_enter or cmd_g_prev) and query.len > 0) {
-        if (pdf_doc_opt) |pdf_doc| {
-            const pdf_src = pdf_src_opt.?;
-            const pdf_view = state.pdfViewStateForPane(active_pane_idx, pdf_src.file_idx, pdf_src.is_direct_pdf);
-            const cur_m_idx: ?usize = if (pdf_view.has_active_match) pdf_view.active_match_index else null;
-            if (pdf_doc.findMatch(cur_m_idx, pdf_view.current_page, query, false, true)) |prev_m| {
-                pdf_view.jumpToSearchMatch(prev_m);
-                state.pdf_views[pdf_slot] = pdf_view.*;
+        },
+        .find_prev => {
+            if (query.len > 0) {
+                if (pdf_doc_opt) |pdf_doc| {
+                    const pdf_src = pdf_src_opt.?;
+                    const pdf_view = state.pdfViewStateForPane(active_pane_idx, pdf_src.file_idx, pdf_src.is_direct_pdf);
+                    const cur_m_idx: ?usize = if (pdf_view.has_active_match) pdf_view.active_match_index else null;
+                    if (pdf_doc.findMatch(cur_m_idx, pdf_view.current_page, query, false, true)) |prev_m| {
+                        pdf_view.jumpToSearchMatch(prev_m);
+                        state.pdf_views[pdf_slot] = pdf_view.*;
+                    }
+                } else {
+                    _ = active_buf.findNext(query, false);
+                }
             }
-        } else {
-            _ = active_buf.findNext(query, false);
-        }
-        uic.invalidateWindow();
-    } else if (tf.escaped) {
-        state.doc.show_find_bar = false;
-        uic.focused_id = restore_focus_id;
-        uic.invalidateWindow();
-    }
-
-    if (uic.btn("Prev##find", .{ .w = .pixels(48), .h = 26 })) {
-        if (pdf_doc_opt) |pdf_doc| {
-            const pdf_src = pdf_src_opt.?;
-            const pdf_view = state.pdfViewStateForPane(active_pane_idx, pdf_src.file_idx, pdf_src.is_direct_pdf);
-            const cur_m_idx: ?usize = if (pdf_view.has_active_match) pdf_view.active_match_index else null;
-            if (pdf_doc.findMatch(cur_m_idx, pdf_view.current_page, query, false, true)) |prev_m| {
-                pdf_view.jumpToSearchMatch(prev_m);
-                state.pdf_views[pdf_slot] = pdf_view.*;
-            }
-        } else {
-            _ = active_buf.findNext(query, false);
-        }
-        uic.focused_id = restore_focus_id;
-        uic.invalidateWindow();
-    }
-    if (uic.btn("Next##find", .{ .w = .pixels(48), .h = 26 })) {
-        if (pdf_doc_opt) |pdf_doc| {
-            const pdf_src = pdf_src_opt.?;
-            const pdf_view = state.pdfViewStateForPane(active_pane_idx, pdf_src.file_idx, pdf_src.is_direct_pdf);
-            const cur_m_idx: ?usize = if (pdf_view.has_active_match) pdf_view.active_match_index else null;
-            if (pdf_doc.findMatch(cur_m_idx, pdf_view.current_page, query, true, true)) |next_m| {
-                pdf_view.jumpToSearchMatch(next_m);
-                state.pdf_views[pdf_slot] = pdf_view.*;
-            }
-        } else {
-            _ = active_buf.findNext(query, true);
-        }
-        uic.focused_id = restore_focus_id;
-        uic.invalidateWindow();
-    }
-    if (uic.btn("×##find_close", .{ .w = .pixels(28), .h = 26 })) {
-        state.doc.show_find_bar = false;
-        uic.focused_id = restore_focus_id;
-    }
-
-    if (query.len > 0) {
-        uic.label(uic.fmt("{d} found", .{match_count}), null);
+        },
+        .close => {
+            state.doc.show_find_bar = false;
+        },
     }
 }
 
@@ -248,25 +197,27 @@ pub fn buildCommandPaletteOverlay(state: *EditorState, overlay_rect: skia.c.sk_r
     }
 
     const active_opt = state.activeFileIndex();
-    const palette_input_wid = uic.resolveIdAndLabel("##palette_input").wid;
-
-    // Ensure the palette input has focus when the palette is open
-    uic.ensureOverlayInputFocus(palette_input_wid, &.{
-        ui.id("workbench_palette_input"),
-        ui.scopedIdPath(&.{"vscode_workbench"}, "##palette_input"),
-        ui.scopedIdPath(&.{ "vscode_workbench", "editor_pane" }, "workbench_palette_input"),
-        state.activeEditorWidgetId(),
+    var ov = uic.beginSearchableOverlay(overlay_rect, .{
+        .input_id = "##palette_input",
+        .steal_focus_from = &.{
+            ui.id("workbench_palette_input"),
+            ui.scopedIdPath(&.{"vscode_workbench"}, "##palette_input"),
+            ui.scopedIdPath(&.{ "vscode_workbench", "editor_pane" }, "workbench_palette_input"),
+            state.activeEditorWidgetId(),
+        },
+        .box = .{
+            .direction = .column,
+            .padding = ui.Padding.xy(14, 8),
+            .gap = 4,
+            .bg_color = uic.theme.bg_card,
+            .border_color = uic.theme.border_subtle,
+            .border_width = 1.0,
+            .corner_radius = 8.0,
+        },
     });
+    defer ov.end();
 
-    var palette = uic.overlayBox(overlay_rect, .{
-        .padding = ui.Padding.xy(14, 8),
-        .gap = 4,
-        .bg_color = skia.Color.rgb(20, 26, 38),
-        .border_color = skia.Color.argb(140, 100, 116, 139),
-        .border_width = 1.0,
-        .corner_radius = 8.0,
-    });
-    defer palette.end();
+    const palette_input_wid = ov.input_wid;
 
     // 1. Mode Switcher Bar (`Files`, `> Commands`, `@ Symbols`, `: Go to Line`) + Hint
     const raw_q = state.paletteQuery();
@@ -282,7 +233,7 @@ pub fn buildCommandPaletteOverlay(state: *EditorState, overlay_rect: skia.c.sk_r
         });
         defer mode_row.end();
 
-        if (uic.panelTab("Files (Cmd+P)##pal_m0", is_file_mode)) {
+        if (uic.panelTab(comptime ("Files (" ++ ui.primaryModName() ++ "+P)##pal_m0"), is_file_mode)) {
             state.setPaletteQuery("");
             uic.focused_id = palette_input_wid;
         }
@@ -305,17 +256,12 @@ pub fn buildCommandPaletteOverlay(state: *EditorState, overlay_rect: skia.c.sk_r
     }
 
     // 2. Search Input Box
-    const tf = uic.textFieldInline(
-        "##palette_input",
+    const tf = ov.searchInput(
         &state.palette_query,
         "Type file name, '>' for commands, '@' for symbols, or ':line'...",
         .{ .w = .fill },
+        &state.palette_selected_idx,
     );
-
-    if (tf.changed) {
-        state.palette_selected_idx = 0;
-        uic.invalidateWindow();
-    }
     if (tf.escaped) {
         state.doc.show_command_palette = false;
         uic.focused_id = state.activeEditorWidgetId();
@@ -574,6 +520,7 @@ pub fn buildCommandPaletteOverlay(state: *EditorState, overlay_rect: skia.c.sk_r
             };
             entry_count = 1;
         } else {
+            state.ensureFileLoaded(target_f);
             const buf = &state.buffers[target_f];
             const total_lines = @max(1, buf.lineCount());
 
@@ -642,12 +589,15 @@ pub fn buildCommandPaletteOverlay(state: *EditorState, overlay_rect: skia.c.sk_r
                 .meta = if (file.is_terminal)
                     "zsh"
                 else if (file.is_agent)
-                    "Antigravity Agent"
+                    (if (state.agent_sessions[@min(@as(usize, file.agent_slot), state.agent_sessions.len - 1)].provider == .codex)
+                        "Codex Agent"
+                    else
+                        "Antigravity Agent")
                 else if (file.is_markdown_preview)
                     state.markdownPreviewSourceName(idx)
                 else
                     file.path,
-                .icon_text = if (file.is_agent) "✦" else if (file.is_terminal) "T" else if (file.is_app_preview) "⚡" else if (file.is_waveform_preview) "W" else if (file.is_markdown_preview) "P" else if (is_md) "M" else "Z",
+                .icon_text = if (file.is_agent) "AI" else if (file.is_terminal) "T" else if (file.is_app_preview) "⚡" else if (file.is_waveform_preview) "W" else if (file.is_markdown_preview) "P" else if (is_md) "M" else "Z",
                 .icon_color = if (file.is_agent)
                     skia.Color.rgb(88, 166, 255)
                 else if (file.is_terminal)
@@ -703,63 +653,49 @@ pub fn buildCommandPaletteOverlay(state: *EditorState, overlay_rect: skia.c.sk_r
     }
 
     // 4. Keyboard Up / Down / Tab navigation & Enter execution
-    if (ui.stepListSelection(&state.palette_selected_idx, entry_count, tf)) {
-        uic.invalidateWindow();
+    const nav = ov.pollNavigation(&state.palette_selected_idx, entry_count);
+    if (nav == .dismissed) {
+        state.doc.show_command_palette = false;
+        uic.focused_id = state.activeEditorWidgetId();
+        return;
     }
 
     // 5. Scrollable Results List
-    var clicked_action: ?PaletteItemAction = null;
-    {
-        var list_scroll = uic.scrollPanel("palette_results_scroll", .{
-            .h = .pixels(184),
-            .gap = 2,
-            .bg_color = skia.Color.rgb(15, 20, 29),
-            .padding = ui.Padding.xy(4, 4),
-        });
-        defer list_scroll.end();
-
-        if (entry_count == 0) {
-            uic.label("No matching files, commands, or symbols.", null);
-        } else {
-            const vr = uic.computeVirtualRange(entry_count, 26.0, 2);
-            if (vr.top_spacer_h > 0) uic.spacer(vr.top_spacer_h);
-            for (entries[vr.first..vr.end], vr.first..) |entry, e_idx| {
-                var eid = uic.scopedId(e_idx + 2000);
-                defer eid.end();
-
-                const is_sel = (e_idx == state.palette_selected_idx);
-                if (uic.listItem(.{
-                    .label = entry.label,
-                    .meta = entry.meta,
-                    .icon_text = entry.icon_text,
-                    .icon_color = entry.icon_color,
-                    .selected = is_sel,
-                    .height = 24.0,
-                    .mono_label = entry.mono,
-                })) {
-                    state.palette_selected_idx = e_idx;
-                    clicked_action = entry.action;
-                }
-            }
-            if (vr.bottom_spacer_h > 0) uic.spacer(vr.bottom_spacer_h);
-        }
+    var view_items: [96]ui.SearchableOverlayItem = undefined;
+    for (entries[0..entry_count], 0..) |entry, idx| {
+        view_items[idx] = .{
+            .label = entry.label,
+            .meta = entry.meta,
+            .icon_text = entry.icon_text,
+            .icon_color = entry.icon_color,
+            .height = 24.0,
+            .mono_label = entry.mono,
+        };
     }
 
-    if (clicked_action) |act| {
-        executePaletteAction(state, act);
+    if (ov.resultsList(
+        "palette_results_scroll",
+        184.0,
+        view_items[0..entry_count],
+        &state.palette_selected_idx,
+        "No matching files, commands, or symbols.",
+    )) |clicked_idx| {
+        executePaletteAction(state, entries[clicked_idx].action);
         uic.invalidateWindow();
         return;
     }
 
-    if (tf.submitted) {
-        if (entry_count > 0) {
-            const sel = @min(state.palette_selected_idx, entry_count - 1);
-            executePaletteAction(state, entries[sel].action);
-        } else {
-            state.doc.show_command_palette = false;
-            uic.focused_id = state.activeEditorWidgetId();
-        }
-        uic.invalidateWindow();
+    switch (nav) {
+        .submitted => |sel_opt| {
+            if (sel_opt) |sel| {
+                executePaletteAction(state, entries[sel].action);
+            } else {
+                state.doc.show_command_palette = false;
+                uic.focused_id = state.activeEditorWidgetId();
+            }
+            uic.invalidateWindow();
+        },
+        .dismissed, .none => {},
     }
 }
 
@@ -832,11 +768,18 @@ pub fn buildOpenWorkspacePromptOverlay(state: *EditorState, overlay_rect: skia.c
     var scope = uic.scopedState("editor_pane");
     defer scope.end();
 
+    const new_win = state.open_workspace_in_new_window_mode;
+    const title_str = if (new_win)
+        "Open Folder in New Window"
+    else
+        uic.fmt("Open File / Folder  —  {s}", .{state.workspaceName()});
+    const confirm_str = if (new_win) "Open in New Window" else "Open";
+
     switch (uic.filePickerModal(256, "open_workspace", overlay_rect, &state.open_workspace_path, &state.open_workspace_selected_idx, .{
-        .title = uic.fmt("Open File / Folder  —  {s}", .{state.workspaceName()}),
+        .title = title_str,
         .placeholder = "Enter file or workspace folder path (or ~/...)",
         .hint = "Click folder to browse · Enter to Open · Esc to Cancel",
-        .confirm_label = "Open",
+        .confirm_label = confirm_str,
         .input_id = "##open_workspace_input",
         .outside_click_min_y = 36.0,
         .show_files = true,
@@ -844,14 +787,20 @@ pub fn buildOpenWorkspacePromptOverlay(state: *EditorState, overlay_rect: skia.c
         .gap = 6.0,
     })) {
         .confirmed => {
-            if (state.openWorkspaceFromPrompt()) {
+            const ok = if (new_win)
+                state.createNewWindow(state.openWorkspacePath())
+            else
+                state.openWorkspaceFromPrompt();
+            if (ok) {
                 state.show_open_workspace_prompt = false;
+                state.open_workspace_in_new_window_mode = false;
                 uic.focused_id = state.activeEditorWidgetId();
             }
             uic.invalidateWindow();
         },
         .cancelled => {
             state.show_open_workspace_prompt = false;
+            state.open_workspace_in_new_window_mode = false;
             uic.focused_id = state.activeEditorWidgetId();
             uic.invalidateWindow();
         },

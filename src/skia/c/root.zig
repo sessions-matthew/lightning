@@ -1,6 +1,10 @@
 //! Unified C-ABI bindings for SkiaSharp (`libSkiaSharp`), split by domain.
 //! Uses direct `extern "c"` declarations (no `@cImport`).
 
+const builtin = @import("builtin");
+const is_wasi_guest = (builtin.os.tag == .wasi);
+const guest_skia = @import("../wasm_guest_skia.zig");
+
 pub const types = @import("types.zig");
 pub const canvas = @import("canvas.zig");
 pub const paint = @import("paint.zig");
@@ -137,6 +141,7 @@ pub const sk_surface_new_null = canvas.sk_surface_new_null;
 pub const sk_surface_new_raster = canvas.sk_surface_new_raster;
 pub const sk_surface_new_raster_direct = canvas.sk_surface_new_raster_direct;
 pub const sk_surface_new_render_target = canvas.sk_surface_new_render_target;
+pub const sk_surface_new_backend_render_target = canvas.sk_surface_new_backend_render_target;
 pub const sk_surface_new_metal_layer = canvas.sk_surface_new_metal_layer;
 pub const sk_surface_unref = canvas.sk_surface_unref;
 pub const sk_surface_get_canvas = canvas.sk_surface_get_canvas;
@@ -171,12 +176,28 @@ pub const sk_canvas_clip_path_with_operation = canvas.sk_canvas_clip_path_with_o
 pub const sk_canvas_clip_rrect_with_operation = canvas.sk_canvas_clip_rrect_with_operation;
 pub const sk_canvas_get_local_clip_bounds = canvas.sk_canvas_get_local_clip_bounds;
 pub const sk_canvas_get_device_clip_bounds = canvas.sk_canvas_get_device_clip_bounds;
-pub const sk_canvas_save = canvas.sk_canvas_save;
+pub const sk_canvas_save = if (is_wasi_guest) struct {
+    pub fn f(ptr: *types.sk_canvas_t) callconv(.c) c_int {
+        return (guest_skia.Canvas{ .ptr = ptr }).save();
+    }
+}.f else canvas.sk_canvas_save;
 pub const sk_canvas_save_layer = canvas.sk_canvas_save_layer;
 pub const sk_canvas_save_layer_rec = canvas.sk_canvas_save_layer_rec;
-pub const sk_canvas_restore = canvas.sk_canvas_restore;
-pub const sk_canvas_translate = canvas.sk_canvas_translate;
-pub const sk_canvas_scale = canvas.sk_canvas_scale;
+pub const sk_canvas_restore = if (is_wasi_guest) struct {
+    pub fn f(ptr: *types.sk_canvas_t) callconv(.c) void {
+        (guest_skia.Canvas{ .ptr = ptr }).restore();
+    }
+}.f else canvas.sk_canvas_restore;
+pub const sk_canvas_translate = if (is_wasi_guest) struct {
+    pub fn f(ptr: *types.sk_canvas_t, dx: f32, dy: f32) callconv(.c) void {
+        (guest_skia.Canvas{ .ptr = ptr }).translate(dx, dy);
+    }
+}.f else canvas.sk_canvas_translate;
+pub const sk_canvas_scale = if (is_wasi_guest) struct {
+    pub fn f(ptr: *types.sk_canvas_t, sx: f32, sy: f32) callconv(.c) void {
+        (guest_skia.Canvas{ .ptr = ptr }).scale(sx, sy);
+    }
+}.f else canvas.sk_canvas_scale;
 pub const sk_canvas_rotate_degrees = canvas.sk_canvas_rotate_degrees;
 pub const sk_canvas_rotate_radians = canvas.sk_canvas_rotate_radians;
 pub const sk_canvas_skew = canvas.sk_canvas_skew;
@@ -318,7 +339,11 @@ pub const sk_pathbuilder_rconic_to = path.sk_pathbuilder_rconic_to;
 pub const sk_pathbuilder_rcubic_to = path.sk_pathbuilder_rcubic_to;
 pub const sk_pathbuilder_add_rect = path.sk_pathbuilder_add_rect;
 pub const sk_pathbuilder_add_rrect = path.sk_pathbuilder_add_rrect;
-pub const sk_pathbuilder_add_rounded_rect = path.sk_pathbuilder_add_rounded_rect;
+pub const sk_pathbuilder_add_rounded_rect = if (is_wasi_guest) struct {
+    pub fn f(builder: *types.sk_pathbuilder_t, rect: *const types.sk_rect_t, rx: f32, ry: f32, _: types.sk_path_direction_t) callconv(.c) void {
+        (guest_skia.PathBuilder{ .ptr = builder }).addRoundedRect(rect.*, rx, ry);
+    }
+}.f else path.sk_pathbuilder_add_rounded_rect;
 pub const sk_pathbuilder_add_oval = path.sk_pathbuilder_add_oval;
 pub const sk_pathbuilder_add_circle = path.sk_pathbuilder_add_circle;
 pub const sk_pathbuilder_add_arc = path.sk_pathbuilder_add_arc;
@@ -396,6 +421,10 @@ pub const sk_fontstyle_delete = text.sk_fontstyle_delete;
 // GPU DirectContext functions
 pub const gr_recording_context_unref = gpu.gr_recording_context_unref;
 pub const gr_direct_context_make_metal = gpu.gr_direct_context_make_metal;
+pub const gr_direct_context_make_gl = gpu.gr_direct_context_make_gl;
+pub const gr_gl_framebufferinfo_t = gpu.gr_gl_framebufferinfo_t;
+pub const gr_backendrendertarget_new_gl = gpu.gr_backendrendertarget_new_gl;
+pub const gr_backendrendertarget_delete = gpu.gr_backendrendertarget_delete;
 pub const gr_direct_context_flush = gpu.gr_direct_context_flush;
 pub const gr_direct_context_submit = gpu.gr_direct_context_submit;
 pub const gr_direct_context_flush_and_submit = gpu.gr_direct_context_flush_and_submit;
@@ -405,4 +434,5 @@ pub const gr_direct_context_get_resource_cache_usage = gpu.gr_direct_context_get
 pub const gr_direct_context_purge_unlocked_resources = gpu.gr_direct_context_purge_unlocked_resources;
 pub const gr_direct_context_perform_deferred_cleanup = gpu.gr_direct_context_perform_deferred_cleanup;
 pub const gr_direct_context_free_gpu_resources = gpu.gr_direct_context_free_gpu_resources;
+pub const gr_direct_context_reset_context = gpu.gr_direct_context_reset_context;
 pub const gr_direct_context_release_resources_and_abandon_context = gpu.gr_direct_context_release_resources_and_abandon_context;

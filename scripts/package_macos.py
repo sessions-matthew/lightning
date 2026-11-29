@@ -60,6 +60,14 @@ INFO_PLIST_CONTENT = f"""<?xml version="1.0" encoding="UTF-8"?>
     <string>An application running in Lightning terminal requires access to the microphone.</string>
     <key>NSCameraUsageDescription</key>
     <string>An application running in Lightning terminal requires access to the camera.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Lightning needs access to your Documents folder to open, edit, and run Git commands in your workspaces.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Lightning needs access to your Desktop folder to open, edit, and run Git commands in your workspaces.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Lightning needs access to your Downloads folder to open, edit, and run Git commands in your workspaces.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Lightning needs access to removable volumes to open and edit workspaces.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

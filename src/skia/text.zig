@@ -5,6 +5,7 @@
 const std = @import("std");
 const c = @import("c/root.zig");
 const root = @import("root.zig");
+const guest = @import("wasm_guest_skia.zig");
 const Error = root.Error;
 
 pub const FontEdging = c.sk_font_edging_t;
@@ -181,69 +182,86 @@ pub fn decodeUtf8Next(text: []const u8, idx: *usize) u21 {
     return cp;
 }
 
-pub const Font = struct {
+const NativeFont = struct {
     ptr: *c.sk_font_t,
 
-    pub fn init(typeface: ?Typeface, size: f32) Error!Font {
+    pub fn init(typeface: ?NativeTypeface, size: f32) Error!NativeFont {
         const tf_ptr = if (typeface) |tf| tf.ptr else null;
         const ptr = c.sk_font_new_with_values(tf_ptr, size, 1.0, 0.0) orelse return Error.OutOfMemory;
         c.sk_font_set_embedded_bitmaps(ptr, true);
         return .{ .ptr = ptr };
     }
 
-    pub fn deinit(self: Font) void {
+    pub fn initWithSkew(typeface: ?NativeTypeface, size: f32, skew_x: f32) Error!NativeFont {
+        const tf_ptr = if (typeface) |tf| tf.ptr else null;
+        const ptr = c.sk_font_new_with_values(tf_ptr, size, 1.0, skew_x) orelse return Error.OutOfMemory;
+        c.sk_font_set_embedded_bitmaps(ptr, true);
+        return .{ .ptr = ptr };
+    }
+
+    pub fn initFromRawTypeface(tf_ptr: ?*c.sk_typeface_t, size: f32, skew_x: f32) Error!NativeFont {
+        const ptr = c.sk_font_new_with_values(tf_ptr, size, 1.0, skew_x) orelse return Error.OutOfMemory;
+        c.sk_font_set_embedded_bitmaps(ptr, true);
+        return .{ .ptr = ptr };
+    }
+
+    pub fn deinit(self: NativeFont) void {
         c.sk_font_delete(self.ptr);
     }
 
-    pub fn setEdging(self: Font, edging: FontEdging) void {
+    pub fn getTypefacePtr(self: NativeFont) ?*c.sk_typeface_t {
+        return c.sk_font_get_typeface(self.ptr);
+    }
+
+    pub fn setEdging(self: NativeFont, edging: FontEdging) void {
         c.sk_font_set_edging(self.ptr, edging);
     }
 
-    pub fn setSubpixel(self: Font, subpixel: bool) void {
+    pub fn setSubpixel(self: NativeFont, subpixel: bool) void {
         c.sk_font_set_subpixel(self.ptr, subpixel);
     }
 
-    pub fn getSize(self: Font) f32 {
+    pub fn getSize(self: NativeFont) f32 {
         return c.sk_font_get_size(self.ptr);
     }
 
-    pub fn measureText(self: Font, text: []const u8) f32 {
+    pub fn measureText(self: NativeFont, text: []const u8) f32 {
         if (text.len == 0) return 0;
-        if (TextBlob.shapeUtf8(text, self, false)) |res| {
+        if (NativeTextBlob.shapeUtf8(text, self, false)) |res| {
             return res.width;
         } else |_| {
             return c.sk_font_measure_text(self.ptr, text.ptr, text.len, .utf8, null, null);
         }
     }
 
-    pub fn getMetrics(self: Font) c.sk_fontmetrics_t {
+    pub fn getMetrics(self: NativeFont) c.sk_fontmetrics_t {
         var m: c.sk_fontmetrics_t = undefined;
         _ = c.sk_font_get_metrics(self.ptr, &m);
         return m;
     }
 };
 
-pub const ShapedText = struct {
-    blob: ?TextBlob,
+const NativeShapedText = struct {
+    blob: ?NativeTextBlob,
     width: f32,
 };
 
-pub const TextBlob = struct {
+const NativeTextBlob = struct {
     ptr: *c.sk_textblob_t,
 
-    pub fn initFromUtf8(text: []const u8, font: Font) Error!TextBlob {
+    pub fn initFromUtf8(text: []const u8, font: NativeFont) Error!NativeTextBlob {
         const shaped = try shapeUtf8(text, font, true);
         return shaped.blob orelse Error.InvalidOperation;
     }
 
-    pub fn initFromUtf8WithWidth(text: []const u8, font: Font) Error!ShapedText {
+    pub fn initFromUtf8WithWidth(text: []const u8, font: NativeFont) Error!NativeShapedText {
         return shapeUtf8(text, font, true);
     }
 
     /// Shapes UTF-8 `text` into positioned glyph runs with automatic fallback to `Apple Color Emoji`
     /// and system Unicode fonts whenever the primary `font` lacks a glyph (`glyph == 0`) or encounters
     /// color emoji codepoints. Returns both the `TextBlob` (when `build_blob` is true) and exact advance width.
-    pub fn shapeUtf8(text: []const u8, font: Font, build_blob: bool) Error!ShapedText {
+    pub fn shapeUtf8(text: []const u8, font: NativeFont, build_blob: bool) Error!NativeShapedText {
         if (text.len == 0) return Error.InvalidOperation;
 
         // Fast path check: pure ASCII or single-font UTF-8 text with no missing glyphs and no emoji selectors
@@ -408,32 +426,32 @@ pub const TextBlob = struct {
         return .{ .blob = .{ .ptr = blob }, .width = cur_x };
     }
 
-    pub fn deinit(self: TextBlob) void {
+    pub fn deinit(self: NativeTextBlob) void {
         c.sk_textblob_unref(self.ptr);
     }
 };
 
-pub const Typeface = struct {
+const NativeTypeface = struct {
     ptr: *c.sk_typeface_t,
 
-    pub fn deinit(self: Typeface) void {
+    pub fn deinit(self: NativeTypeface) void {
         c.sk_typeface_unref(self.ptr);
     }
 };
 
-pub const FontMgr = struct {
+const NativeFontMgr = struct {
     ptr: *c.sk_fontmgr_t,
 
-    pub fn initDefault() Error!FontMgr {
+    pub fn initDefault() Error!NativeFontMgr {
         const ptr = c.sk_fontmgr_create_default() orelse return Error.OutOfMemory;
         return .{ .ptr = ptr };
     }
 
-    pub fn deinit(self: FontMgr) void {
+    pub fn deinit(self: NativeFontMgr) void {
         c.sk_fontmgr_unref(self.ptr);
     }
 
-    pub fn matchFamilyStyle(self: FontMgr, family_name: ?[:0]const u8, weight: i32, width: i32, slant: FontSlant) Error!?Typeface {
+    pub fn matchFamilyStyle(self: NativeFontMgr, family_name: ?[:0]const u8, weight: i32, width: i32, slant: FontSlant) Error!?NativeTypeface {
         const style = c.sk_fontstyle_new(weight, width, slant) orelse return Error.OutOfMemory;
         defer c.sk_fontstyle_delete(style);
 
@@ -444,10 +462,16 @@ pub const FontMgr = struct {
         return null;
     }
 
-    pub fn createFromFile(self: FontMgr, path: [:0]const u8) ?Typeface {
+    pub fn createFromFile(self: NativeFontMgr, path: [:0]const u8) ?NativeTypeface {
         if (c.sk_fontmgr_create_from_file(self.ptr, path.ptr, 0)) |tf_ptr| {
             return .{ .ptr = tf_ptr };
         }
         return null;
     }
 };
+
+pub const Font = if (root.is_wasm_guest) guest.Font else NativeFont;
+pub const ShapedText = if (root.is_wasm_guest) guest.ShapedText else NativeShapedText;
+pub const TextBlob = if (root.is_wasm_guest) guest.TextBlob else NativeTextBlob;
+pub const Typeface = if (root.is_wasm_guest) guest.Typeface else NativeTypeface;
+pub const FontMgr = if (root.is_wasm_guest) guest.FontMgr else NativeFontMgr;

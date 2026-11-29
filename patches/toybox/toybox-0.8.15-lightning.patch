@@ -1,0 +1,22 @@
+diff -ruN toybox_verify/toys/posix/ls.c toybox_target/toys/posix/ls.c
+--- toybox_verify/toys/posix/ls.c	2026-10-02 14:31:14
++++ toybox_target/toys/posix/ls.c	2026-11-23 02:11:43
+@@ -514,6 +514,7 @@
+     if (FLAG(Z)) printf(" %-*s "+!FLAG(l), -(int)totals[7], (char *)dt->extra);
+ 
+     if (FLAG(l)||FLAG(o)||FLAG(n)||FLAG(g)) {
++      struct tm tm_buf;
+       struct tm *tm;
+ 
+       // print major/minor, or size
+@@ -526,7 +527,9 @@
+       }
+ 
+       // print time, always in --time-style=long-iso
+-      tm = localtime(&(st->st_mtime));
++      memset(&tm_buf, 0, sizeof(tm_buf));
++      tm = localtime_r(&(st->st_mtime), &tm_buf);
++      if (!tm) tm = &tm_buf;
+       strftime(tmp, sizeof(tmp), " %F %H:%M", tm);
+       if (TT.l>1) {
+         char *s = tmp+strlen(tmp);

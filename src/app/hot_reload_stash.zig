@@ -16,12 +16,12 @@ const EditorState = state_mod.EditorState;
 const EditorDocument = state_mod.EditorDocument;
 const SampleFile = state_mod.SampleFile;
 const MaxEditorPanes = state_mod.MaxEditorPanes;
+const MaxTotalPanes = state_mod.MaxTotalPanes;
 const MaxTabsPerPane = state_mod.MaxTabsPerPane;
 const MaxOpenBuffers = state_mod.MaxOpenBuffers;
 const MaxTerminalBuffers = state_mod.MaxTerminalBuffers;
 const MaxAgentBuffers = state_mod.MaxAgentBuffers;
 const MaxWorkspaceFiles = state_mod.MaxWorkspaceFiles;
-const posix_dir = workspace_fs.posix_dir;
 const isDirectoryOnDisk = workspace_fs.isDirectoryOnDisk;
 
 pub const HotReloadStashCapacity: usize = 16384;
@@ -37,7 +37,12 @@ pub const HotReloadSpecialKind = enum(u8) {
     waveform_preview,
     pdf_preview,
     git_diff_preview,
+    vcs_graph_preview,
     app_preview,
+    debug_disassembly,
+    debug_memory_hex,
+    debug_svd,
+    debug_freertos,
 };
 
 pub const HotReloadSpecialEntry = struct {
@@ -89,19 +94,19 @@ pub const HotReloadStashMeta = struct {
     waveform_custom_vcd: platform.InlineString(4096) = .{},
     pdf_custom_path: platform.InlineString(256) = .{},
     pdf_custom_bytes: platform.InlineString(4096) = .{},
-    pdf_views: [MaxEditorPanes]ui.PdfViewState = @splat(.{}),
-    image_views: [MaxEditorPanes]ui.ImageViewState = @splat(.{}),
-    audio_views: [MaxEditorPanes]ui.AudioPlayerState = @splat(.{}),
-    video_views: [MaxEditorPanes]ui.VideoPlayerState = @splat(.{}),
+    pdf_views: [MaxTotalPanes]ui.PdfViewState = @splat(.{}),
+    image_views: [MaxTotalPanes]ui.ImageViewState = @splat(.{}),
+    audio_views: [MaxTotalPanes]ui.AudioPlayerState = @splat(.{}),
+    video_views: [MaxTotalPanes]ui.VideoPlayerState = @splat(.{}),
     git_diff_custom_text: platform.InlineString(16384) = .{},
     git_diff_custom_path: platform.InlineString(128) = .{},
     git_diff_title: platform.InlineString(128) = .{},
     git_diff_commit: platform.InlineString(16) = .{},
-    git_diff_views: [MaxEditorPanes]ui.DiffViewState = @splat(.{}),
+    git_diff_views: [MaxTotalPanes]ui.DiffViewState = @splat(.{}),
     app_custom_path: platform.InlineString(256) = .{},
-    app_presets: [MaxEditorPanes]ui.DevicePreset = @splat(.ipad_air_11),
-    app_orientations: [MaxEditorPanes]ui.Orientation = @splat(.portrait),
-    app_zoom_fits: [MaxEditorPanes]bool = @splat(true),
+    app_presets: [MaxTotalPanes]ui.DevicePreset = @splat(.ipad_air_11),
+    app_orientations: [MaxTotalPanes]ui.Orientation = @splat(.portrait),
+    app_zoom_fits: [MaxTotalPanes]bool = @splat(true),
 
     focused_id: ui.WidgetId = 0,
 };
@@ -166,7 +171,12 @@ pub fn restoreSpecialBufferSlot(self: *EditorState, sp: HotReloadSpecialEntry) ?
             .waveform_preview => self.files[existing_idx].is_waveform_preview = true,
             .pdf_preview => self.files[existing_idx].is_pdf_preview = true,
             .git_diff_preview => self.files[existing_idx].is_git_diff_preview = true,
+            .vcs_graph_preview => self.files[existing_idx].is_vcs_graph_preview = true,
             .app_preview => self.files[existing_idx].is_app_preview = true,
+            .debug_disassembly => self.files[existing_idx].is_debug_disasm = true,
+            .debug_memory_hex => self.files[existing_idx].is_debug_mem_hex = true,
+            .debug_svd => self.files[existing_idx].is_debug_svd = true,
+            .debug_freertos => self.files[existing_idx].is_debug_freertos = true,
             .none => {},
         }
         return existing_idx;
@@ -220,9 +230,29 @@ pub fn restoreSpecialBufferSlot(self: *EditorState, sp: HotReloadSpecialEntry) ?
             self.files[idx].is_git_diff_preview = true;
             self.files[idx].name = "*Git Diff*";
         },
+        .vcs_graph_preview => {
+            self.files[idx].is_vcs_graph_preview = true;
+            self.files[idx].name = "*VCS Graph*";
+        },
         .app_preview => {
             self.files[idx].is_app_preview = true;
             self.files[idx].name = "*App Preview*";
+        },
+        .debug_disassembly => {
+            self.files[idx].is_debug_disasm = true;
+            self.files[idx].name = "*disassembly*";
+        },
+        .debug_memory_hex => {
+            self.files[idx].is_debug_mem_hex = true;
+            self.files[idx].name = "*memory-hex*";
+        },
+        .debug_svd => {
+            self.files[idx].is_debug_svd = true;
+            self.files[idx].name = "*svd*";
+        },
+        .debug_freertos => {
+            self.files[idx].is_debug_freertos = true;
+            self.files[idx].name = "*freertos*";
         },
         .none => {},
     }
@@ -237,6 +267,31 @@ pub fn restoreSpecialBufferSlot(self: *EditorState, sp: HotReloadSpecialEntry) ?
     return idx;
 }
 
+fn stashAgySession(src: *agy_client.AgySession, uic: *ui.Context, key: []const u8) void {
+    src.closeTransientIo();
+    src.codex.resetRuntimeHandles();
+    const stash = uic.useState(agy_client.AgySession, key, .{});
+    stash.deinit();
+    stash.* = src.*;
+    src.detachPersistentBuffers();
+}
+
+fn restoreAgySession(dst: *agy_client.AgySession, uic: *ui.Context, key: []const u8) void {
+    const stash = uic.useState(agy_client.AgySession, key, .{});
+    dst.deinit();
+    dst.* = stash.*;
+    dst.tx_buf = .empty;
+    dst.rx_buf = .empty;
+    dst.json_scratch = .empty;
+    dst.codex.stdin_fd = -1;
+    dst.codex.stdout_fd = -1;
+    dst.codex.child_pid = -1;
+    dst.codex.ios_vm_proc = null;
+    dst.codex.resetRuntimeHandles();
+    stash.detachPersistentBuffers();
+    _ = uic.removeState(key);
+}
+
 pub fn onBeforeReload(self: *EditorState, ctx: *PlatformContext) void {
     self.ui_ctx.platform_ctx = ctx;
     var scope = self.ui_ctx.scopedState("editor_hot_reload_stash");
@@ -245,77 +300,53 @@ pub fn onBeforeReload(self: *EditorState, ctx: *PlatformContext) void {
     const meta = self.ui_ctx.useState(HotReloadStashMeta, "meta", .{});
     meta.* = .{};
 
-    // 1. Preserve live PTY-backed VTerm instances (bottom panel + `*terminal-N*` buffers) across hot-reload
-    // by transferring ownership of their `master_fd` and `child_pid` into `StateStore` so `deinitResources()`
-    // does not close the PTY descriptors or send SIGHUP to running shell processes.
-    meta.has_bottom_vterm = true;
-    const bottom_vt_stash = self.ui_ctx.useState(ui.VTerm, "vterm_bottom", .{});
-    bottom_vt_stash.* = self.vterm;
-    self.vterm.master_fd = -1;
-    self.vterm.child_pid = -1;
-    self.vterm.win_hpc = null;
-    self.vterm.win_in_write = null;
-    self.vterm.win_out_read = null;
-    self.vterm.win_proc = null;
+    // 1 & 2. Preserve live PTY VTerm instances and Antigravity (`agy`) sessions via heap pointer handoff
+    // on native shared-address-space reloads (skipped in isolated linear-memory Wasm guest reloads).
+    if (comptime !platform.is_wasm_guest) {
+        meta.has_bottom_vterm = true;
+        self.vterm.stashForReload(&self.ui_ctx, "vterm_bottom");
 
-    meta.term_slot_count = self.term_slot_used.len;
-    meta.next_term_number = self.next_term_number;
-    for (0..self.term_slot_used.len) |t_i| {
-        var used_key_buf: [32]u8 = undefined;
-        if (std.fmt.bufPrint(&used_key_buf, "term_used_{d}", .{t_i})) |used_key| {
-            const used_stash = self.ui_ctx.useState(bool, used_key, false);
-            used_stash.* = self.term_slot_used[t_i];
-        } else |_| {}
-        if (self.term_slot_used[t_i]) {
-            var vt_key_buf: [32]u8 = undefined;
-            if (std.fmt.bufPrint(&vt_key_buf, "vterm_slot_{d}", .{t_i})) |vt_key| {
-                const slot_vt_stash = self.ui_ctx.useState(ui.VTerm, vt_key, .{});
-                slot_vt_stash.* = self.term_vterms[t_i];
-                self.term_vterms[t_i].master_fd = -1;
-                self.term_vterms[t_i].child_pid = -1;
-                self.term_vterms[t_i].win_hpc = null;
-                self.term_vterms[t_i].win_in_write = null;
-                self.term_vterms[t_i].win_out_read = null;
-                self.term_vterms[t_i].win_proc = null;
+        meta.term_slot_count = self.term_slot_used.len;
+        meta.next_term_number = self.next_term_number;
+        for (0..self.term_slot_used.len) |t_i| {
+            var used_key_buf: [32]u8 = undefined;
+            if (std.fmt.bufPrint(&used_key_buf, "term_used_{d}", .{t_i})) |used_key| {
+                const used_stash = self.ui_ctx.useState(bool, used_key, false);
+                used_stash.* = self.term_slot_used[t_i];
             } else |_| {}
+            if (self.term_slot_used[t_i]) {
+                var vt_key_buf: [32]u8 = undefined;
+                if (std.fmt.bufPrint(&vt_key_buf, "vterm_slot_{d}", .{t_i})) |vt_key| {
+                    self.term_vterms[t_i].stashForReload(&self.ui_ctx, vt_key);
+                } else |_| {}
+            }
         }
-    }
 
-    // 2. Preserve Antigravity (`agy`) main side-panel and `*agent-N*` buffer sessions & prompts.
-    // Call `deinit()` first to close any transient non-blocking socket and free temporary `tx_buf`/`rx_buf`
-    // heap buffers while keeping the entire value-copied conversation transcript, entries, models, and CSRF state.
-    meta.has_agy_main = true;
-    meta.agy_prompt = self.agy_prompt;
-    self.agy.deinit();
-    self.agy.tx_buf = .empty;
-    self.agy.rx_buf = .empty;
-    self.agy.json_scratch = .empty;
-    const agy_main_stash = self.ui_ctx.useState(agy_client.AgySession, "agy_main", .{});
-    agy_main_stash.* = self.agy;
+        // 2. Preserve Antigravity (`agy`) main side-panel and `*agent-N*` buffer sessions & prompts.
+        meta.has_agy_main = true;
+        meta.agy_prompt = self.agy_prompt;
+        stashAgySession(&self.agy, &self.ui_ctx, "agy_main");
+        self.agent_pkg_installer.detach();
 
-    meta.agent_slot_count = self.agent_slot_used.len;
-    meta.next_agent_number = self.next_agent_number;
-    for (0..self.agent_slot_used.len) |a_i| {
-        var used_key_buf: [32]u8 = undefined;
-        if (std.fmt.bufPrint(&used_key_buf, "agy_used_{d}", .{a_i})) |used_key| {
-            const used_stash = self.ui_ctx.useState(bool, used_key, false);
-            used_stash.* = self.agent_slot_used[a_i];
-        } else |_| {}
-        var prompt_key_buf: [32]u8 = undefined;
-        if (std.fmt.bufPrint(&prompt_key_buf, "agy_prompt_{d}", .{a_i})) |prompt_key| {
-            const prompt_stash = self.ui_ctx.useState(platform.InlineString(8192), prompt_key, .{});
-            prompt_stash.* = self.agent_prompts[a_i];
-        } else |_| {}
-        if (self.agent_slot_used[a_i]) {
-            self.agent_sessions[a_i].deinit();
-            self.agent_sessions[a_i].tx_buf = .empty;
-            self.agent_sessions[a_i].rx_buf = .empty;
-            self.agent_sessions[a_i].json_scratch = .empty;
-            var ag_key_buf: [32]u8 = undefined;
-            if (std.fmt.bufPrint(&ag_key_buf, "agy_slot_{d}", .{a_i})) |ag_key| {
-                const slot_ag_stash = self.ui_ctx.useState(agy_client.AgySession, ag_key, .{});
-                slot_ag_stash.* = self.agent_sessions[a_i];
+        meta.agent_slot_count = self.agent_slot_used.len;
+        meta.next_agent_number = self.next_agent_number;
+        for (0..self.agent_slot_used.len) |a_i| {
+            var used_key_buf: [32]u8 = undefined;
+            if (std.fmt.bufPrint(&used_key_buf, "agy_used_{d}", .{a_i})) |used_key| {
+                const used_stash = self.ui_ctx.useState(bool, used_key, false);
+                used_stash.* = self.agent_slot_used[a_i];
             } else |_| {}
+            var prompt_key_buf: [32]u8 = undefined;
+            if (std.fmt.bufPrint(&prompt_key_buf, "agy_prompt_{d}", .{a_i})) |prompt_key| {
+                const prompt_stash = self.ui_ctx.useState(platform.InlineString(8192), prompt_key, .{});
+                prompt_stash.* = self.agent_prompts[a_i];
+            } else |_| {}
+            if (self.agent_slot_used[a_i]) {
+                var ag_key_buf: [32]u8 = undefined;
+                if (std.fmt.bufPrint(&ag_key_buf, "agy_slot_{d}", .{a_i})) |ag_key| {
+                    stashAgySession(&self.agent_sessions[a_i], &self.ui_ctx, ag_key);
+                } else |_| {}
+            }
         }
     }
 
@@ -344,8 +375,18 @@ pub fn onBeforeReload(self: *EditorState, ctx: *PlatformContext) void {
             kind = .pdf_preview;
         } else if (wf.is_git_diff_preview) {
             kind = .git_diff_preview;
+        } else if (wf.is_vcs_graph_preview) {
+            kind = .vcs_graph_preview;
         } else if (wf.is_app_preview) {
             kind = .app_preview;
+        } else if (wf.is_debug_disasm) {
+            kind = .debug_disassembly;
+        } else if (wf.is_debug_mem_hex) {
+            kind = .debug_memory_hex;
+        } else if (wf.is_debug_svd) {
+            kind = .debug_svd;
+        } else if (wf.is_debug_freertos) {
+            kind = .debug_freertos;
         }
         if (kind == .none) continue;
 
@@ -420,10 +461,13 @@ pub fn onBeforeReload(self: *EditorState, ctx: *PlatformContext) void {
     meta.pdf_custom_bytes = self.pdf_custom_bytes;
     meta.pdf_views = self.pdf_views;
     meta.image_views = self.image_views;
+    for (0..MaxTotalPanes) |ap| {
+        self.audio_views[ap].clearNativeHandles();
+    }
     meta.audio_views = self.audio_views;
     // Clear ObjC generator handles before copying so the stash snapshot never
     // holds raw ARC-managed pointers that may be freed during dlclose/dlopen.
-    for (0..MaxEditorPanes) |vp| {
+    for (0..MaxTotalPanes) |vp| {
         self.video_views[vp].clearNativeHandles();
     }
     meta.video_views = self.video_views;
@@ -433,7 +477,7 @@ pub fn onBeforeReload(self: *EditorState, ctx: *PlatformContext) void {
     meta.git_diff_commit = self.git_diff_commit;
     meta.git_diff_views = self.git_diff_views;
     meta.app_custom_path = self.app_custom_path;
-    for (0..MaxEditorPanes) |p| {
+    for (0..MaxTotalPanes) |p| {
         meta.app_presets[p] = self.app_views[p].preset;
         meta.app_orientations[p] = self.app_views[p].orientation;
         meta.app_zoom_fits[p] = self.app_views[p].zoom_fit;
@@ -470,7 +514,7 @@ pub fn onBeforeReload(self: *EditorState, ctx: *PlatformContext) void {
             entry.loaded_from_disk = self.loaded_from_disk[idx];
             entry.is_dirty = true;
             dirty_count += 1;
-        } else if (is_open and open_state_count < MaxOpenBuffers) {
+        } else if (is_open and open_state_count < MaxOpenBuffers and idx < self.buffer_initialized.len and self.buffer_initialized[idx]) {
             var key_buf: [32]u8 = undefined;
             const key = std.fmt.bufPrint(&key_buf, "open_buf_{d}", .{open_state_count}) catch continue;
             const entry = self.ui_ctx.useState(HotReloadBufferEntry, key, .{});
@@ -513,15 +557,31 @@ pub fn onAfterReload(self: *EditorState) void {
         const len: usize = @min(@as(usize, self.doc.workspace_root_len), 255);
         @memcpy(dir_z[0..len], self.doc.workspace_root_buf[0..len]);
         dir_z[len] = 0;
-        if (isDirectoryOnDisk(&dir_z)) {
-            _ = posix_dir.chdir(&dir_z);
+        self.has_opened_workspace = isDirectoryOnDisk(&dir_z);
+        if (!self.has_opened_workspace) {
+            self.doc.workspace_root_len = 0;
+            self.doc.workspace_root_buf[0] = 0;
         }
+    } else {
+        self.has_opened_workspace = false;
     }
-    self.syncWorkspaceRootFromCwd();
+    const eff_ws = if (self.has_opened_workspace) self.workspaceRoot() else "";
+    if (self.ui_ctx.platform_ctx) |pctx| {
+        pctx.start_empty_workspace = !self.has_opened_workspace;
+        pctx.setActiveWorkspace(eff_ws);
+    }
+    self.buffers_initialized = true;
+    self.vterm.setWorkingDir(eff_ws);
+    self.git_poller.setWorkingDir(eff_ws);
+    self.git_log_page_poller.setWorkingDir(eff_ws);
+    self.git_commit_files_poller.setWorkingDir(eff_ws);
+    self.git_diff_poller.setWorkingDir(eff_ws);
+    self.git_action_poller.setWorkingDir(eff_ws);
+    self.vcs_graph_poller.setWorkingDir(eff_ws);
     self.cached_symbol_file = std.math.maxInt(usize);
     self.cached_diag_file = std.math.maxInt(usize);
     self.refreshWorkspaceFiles(false);
-    self.agy.syncWorkspaceRoot(self.workspaceRoot());
+    self.agy.syncWorkspaceRoot(eff_ws);
 
     if (self.ui_ctx.platform_ctx != null) {
         var scope = self.ui_ctx.scopedState("editor_hot_reload_stash");
@@ -529,97 +589,83 @@ pub fn onAfterReload(self: *EditorState) void {
 
         const meta = self.ui_ctx.useState(HotReloadStashMeta, "meta", .{});
 
-        // 1. Restore live PTY-backed VTerm instances (bottom panel + `*terminal-N*` buffers)
-        if (meta.has_bottom_vterm) {
-            const bottom_vt_stash = self.ui_ctx.useState(ui.VTerm, "vterm_bottom", .{});
-            self.vterm.deinit();
-            self.vterm = bottom_vt_stash.*;
-            bottom_vt_stash.master_fd = -1;
-            bottom_vt_stash.child_pid = -1;
-            meta.has_bottom_vterm = false;
-        }
-        self.next_term_number = @max(@as(u16, 1), meta.next_term_number);
-        if (meta.term_slot_count > 0) {
-            _ = self.ensureTerminalSlot(meta.term_slot_count - 1);
-        }
-        for (0..meta.term_slot_count) |t_i| {
-            var used = false;
-            var used_key_buf: [32]u8 = undefined;
-            if (std.fmt.bufPrint(&used_key_buf, "term_used_{d}", .{t_i})) |used_key| {
-                used = self.ui_ctx.useState(bool, used_key, false).*;
-            } else |_| {}
-            self.term_slot_used[t_i] = used;
-            if (used) {
-                var vt_key_buf: [32]u8 = undefined;
-                if (std.fmt.bufPrint(&vt_key_buf, "vterm_slot_{d}", .{t_i})) |vt_key| {
-                    const slot_vt_stash = self.ui_ctx.useState(ui.VTerm, vt_key, .{});
-                    self.term_vterms[t_i].deinit();
-                    self.term_vterms[t_i] = slot_vt_stash.*;
-                    slot_vt_stash.master_fd = -1;
-                    slot_vt_stash.child_pid = -1;
-                    slot_vt_stash.win_hpc = null;
-                    slot_vt_stash.win_in_write = null;
-                    slot_vt_stash.win_out_read = null;
-                    slot_vt_stash.win_proc = null;
-                } else |_| {}
+        // 1 & 2. Restore VTerm and AgySession instances on native reloads (skipped in isolated Wasm guest)
+        if (comptime !platform.is_wasm_guest) {
+            if (meta.has_bottom_vterm) {
+                self.vterm.restoreAfterReload(&self.ui_ctx, "vterm_bottom", eff_ws);
+                meta.has_bottom_vterm = false;
             }
-        }
-
-        // 2. Restore Antigravity (`agy`) main side-panel and `*agent-N*` buffer sessions & prompts
-        if (meta.has_agy_main) {
-            const agy_main_stash = self.ui_ctx.useState(agy_client.AgySession, "agy_main", .{});
-            const fresh_ls_port = self.agy.ls_port;
-            const fresh_alt_port = self.agy.alt_port;
-            const fresh_csrf_buf = self.agy.csrf_buf;
-            const fresh_csrf_len = self.agy.csrf_len;
-            self.agy.deinit();
-            self.agy = agy_main_stash.*;
-            self.agy.tx_buf = .empty;
-            self.agy.rx_buf = .empty;
-            self.agy.json_scratch = .empty;
-            if (fresh_ls_port != 0 and fresh_csrf_len > 0) {
-                self.agy.ls_port = fresh_ls_port;
-                self.agy.alt_port = fresh_alt_port;
-                self.agy.csrf_buf = fresh_csrf_buf;
-                self.agy.csrf_len = fresh_csrf_len;
+            self.next_term_number = @max(@as(u16, 1), meta.next_term_number);
+            if (meta.term_slot_count > 0) {
+                _ = self.ensureTerminalSlot(meta.term_slot_count - 1);
             }
-            self.agy.syncWorkspaceRoot(self.workspaceRoot());
-            self.agy_prompt = meta.agy_prompt;
-            meta.has_agy_main = false;
-        }
-
-        self.next_agent_number = @max(@as(u16, 1), meta.next_agent_number);
-        if (meta.agent_slot_count > 0) {
-            _ = self.ensureAgentSlot(meta.agent_slot_count - 1);
-        }
-        for (0..meta.agent_slot_count) |a_i| {
-            var used = false;
-            var used_key_buf: [32]u8 = undefined;
-            if (std.fmt.bufPrint(&used_key_buf, "agy_used_{d}", .{a_i})) |used_key| {
-                used = self.ui_ctx.useState(bool, used_key, false).*;
-            } else |_| {}
-            self.agent_slot_used[a_i] = used;
-            var prompt_key_buf: [32]u8 = undefined;
-            if (std.fmt.bufPrint(&prompt_key_buf, "agy_prompt_{d}", .{a_i})) |prompt_key| {
-                self.agent_prompts[a_i] = self.ui_ctx.useState(platform.InlineString(8192), prompt_key, .{}).*;
-            } else |_| {}
-            if (used) {
-                var ag_key_buf: [32]u8 = undefined;
-                if (std.fmt.bufPrint(&ag_key_buf, "agy_slot_{d}", .{a_i})) |ag_key| {
-                    const slot_ag_stash = self.ui_ctx.useState(agy_client.AgySession, ag_key, .{});
-                    self.agent_sessions[a_i].deinit();
-                    self.agent_sessions[a_i] = slot_ag_stash.*;
-                    self.agent_sessions[a_i].tx_buf = .empty;
-                    self.agent_sessions[a_i].rx_buf = .empty;
-                    self.agent_sessions[a_i].json_scratch = .empty;
-                    if (self.agy.ls_port != 0 and self.agy.csrf_len > 0) {
-                        self.agent_sessions[a_i].ls_port = self.agy.ls_port;
-                        self.agent_sessions[a_i].alt_port = self.agy.alt_port;
-                        self.agent_sessions[a_i].csrf_buf = self.agy.csrf_buf;
-                        self.agent_sessions[a_i].csrf_len = self.agy.csrf_len;
-                    }
-                    self.agent_sessions[a_i].syncWorkspaceRoot(self.workspaceRoot());
+            for (0..meta.term_slot_count) |t_i| {
+                var used = false;
+                var used_key_buf: [32]u8 = undefined;
+                if (std.fmt.bufPrint(&used_key_buf, "term_used_{d}", .{t_i})) |used_key| {
+                    used = self.ui_ctx.useState(bool, used_key, false).*;
+                    _ = self.ui_ctx.removeState(used_key);
                 } else |_| {}
+                self.term_slot_used[t_i] = used;
+                if (used) {
+                    var vt_key_buf: [32]u8 = undefined;
+                    if (std.fmt.bufPrint(&vt_key_buf, "vterm_slot_{d}", .{t_i})) |vt_key| {
+                        self.term_vterms[t_i].restoreAfterReload(&self.ui_ctx, vt_key, eff_ws);
+                    } else |_| {}
+                }
+            }
+
+            if (meta.has_agy_main) {
+                const fresh_ls_port = self.agy.ls_port;
+                const fresh_alt_port = self.agy.alt_port;
+                const fresh_csrf_buf = self.agy.csrf_buf;
+                const fresh_csrf_len = self.agy.csrf_len;
+                restoreAgySession(&self.agy, &self.ui_ctx, "agy_main");
+                if (self.agy.provider == .antigravity and fresh_ls_port != 0 and fresh_csrf_len > 0) {
+                    self.agy.ls_port = fresh_ls_port;
+                    self.agy.alt_port = fresh_alt_port;
+                    self.agy.csrf_buf = fresh_csrf_buf;
+                    self.agy.csrf_len = fresh_csrf_len;
+                }
+                self.agy.syncWorkspaceRoot(eff_ws);
+                self.agy_prompt = meta.agy_prompt;
+                meta.has_agy_main = false;
+            }
+
+            self.next_agent_number = @max(@as(u16, 1), meta.next_agent_number);
+            if (meta.agent_slot_count > 0) {
+                _ = self.ensureAgentSlot(meta.agent_slot_count - 1);
+            }
+            for (0..meta.agent_slot_count) |a_i| {
+                var used = false;
+                var used_key_buf: [32]u8 = undefined;
+                if (std.fmt.bufPrint(&used_key_buf, "agy_used_{d}", .{a_i})) |used_key| {
+                    used = self.ui_ctx.useState(bool, used_key, false).*;
+                    _ = self.ui_ctx.removeState(used_key);
+                } else |_| {}
+                self.agent_slot_used[a_i] = used;
+                var prompt_key_buf: [32]u8 = undefined;
+                if (std.fmt.bufPrint(&prompt_key_buf, "agy_prompt_{d}", .{a_i})) |prompt_key| {
+                    self.agent_prompts[a_i] = self.ui_ctx.useState(platform.InlineString(8192), prompt_key, .{}).*;
+                    _ = self.ui_ctx.removeState(prompt_key);
+                } else |_| {}
+                if (used) {
+                    var ag_key_buf: [32]u8 = undefined;
+                    if (std.fmt.bufPrint(&ag_key_buf, "agy_slot_{d}", .{a_i})) |ag_key| {
+                        restoreAgySession(&self.agent_sessions[a_i], &self.ui_ctx, ag_key);
+                        if (self.agent_sessions[a_i].provider == .antigravity and
+                            self.agy.provider == .antigravity and
+                            self.agy.ls_port != 0 and
+                            self.agy.csrf_len > 0)
+                        {
+                            self.agent_sessions[a_i].ls_port = self.agy.ls_port;
+                            self.agent_sessions[a_i].alt_port = self.agy.alt_port;
+                            self.agent_sessions[a_i].csrf_buf = self.agy.csrf_buf;
+                            self.agent_sessions[a_i].csrf_len = self.agy.csrf_len;
+                        }
+                        self.agent_sessions[a_i].syncWorkspaceRoot(eff_ws);
+                    } else |_| {}
+                }
             }
         }
 
@@ -708,10 +754,13 @@ pub fn onAfterReload(self: *EditorState) void {
         self.pdf_views = meta.pdf_views;
         self.image_views = meta.image_views;
         self.audio_views = meta.audio_views;
+        for (0..MaxTotalPanes) |ap| {
+            self.audio_views[ap].clearNativeHandles();
+        }
         // Defensively clear ObjC handles on the restored copy so the new
         // dylib never dereferences a pointer from the unloaded old image.
         self.video_views = meta.video_views;
-        for (0..MaxEditorPanes) |vp| {
+        for (0..MaxTotalPanes) |vp| {
             self.video_views[vp].clearNativeHandles();
         }
         self.git_diff_custom_text = meta.git_diff_custom_text;
@@ -720,7 +769,7 @@ pub fn onAfterReload(self: *EditorState) void {
         self.git_diff_commit = meta.git_diff_commit;
         self.git_diff_views = meta.git_diff_views;
         self.app_custom_path = meta.app_custom_path;
-        for (0..MaxEditorPanes) |p| {
+        for (0..MaxTotalPanes) |p| {
             self.app_views[p].preset = meta.app_presets[p];
             self.app_views[p].orientation = meta.app_orientations[p];
             self.app_views[p].zoom_fit = meta.app_zoom_fits[p];
@@ -740,23 +789,25 @@ pub fn onAfterReload(self: *EditorState) void {
             const key = std.fmt.bufPrint(&key_buf, "dirty_buf_{d}", .{slot_i}) catch continue;
             const entry = self.ui_ctx.useState(HotReloadBufferEntry, key, .{});
             const rel_path = entry.path.slice();
-            if (rel_path.len == 0) continue;
-            if (findBufferIndexByReloadKey(self, rel_path)) |f_idx| {
-                const buf = self.ensureBufferSlotInit(f_idx);
-                buf.resetWithSlice(entry.content.slice());
-                buf.cursor = @min(entry.cursor, buf.len);
-                buf.selection_anchor = @min(entry.selection_anchor, buf.len);
-                buf.scroll_state = entry.scroll_state;
-                self.buffer_word_wrap[f_idx] = entry.word_wrap;
-                self.saved_versions[f_idx] = entry.saved_version;
-                if (entry.edit_version != entry.saved_version) {
-                    buf.edit_version = entry.edit_version;
-                } else {
-                    buf.edit_version = entry.saved_version +% 1;
-                    if (buf.edit_version == 0) buf.edit_version = 1;
+            if (rel_path.len > 0) {
+                if (findBufferIndexByReloadKey(self, rel_path)) |f_idx| {
+                    const buf = self.ensureBufferSlotInit(f_idx);
+                    buf.resetWithSlice(entry.content.slice());
+                    buf.cursor = @min(entry.cursor, buf.len);
+                    buf.selection_anchor = @min(entry.selection_anchor, buf.len);
+                    buf.scroll_state = entry.scroll_state;
+                    self.buffer_word_wrap[f_idx] = entry.word_wrap;
+                    self.saved_versions[f_idx] = entry.saved_version;
+                    if (entry.edit_version != entry.saved_version) {
+                        buf.edit_version = entry.edit_version;
+                    } else {
+                        buf.edit_version = entry.saved_version +% 1;
+                        if (buf.edit_version == 0) buf.edit_version = 1;
+                    }
+                    self.loaded_from_disk[f_idx] = entry.loaded_from_disk;
                 }
-                self.loaded_from_disk[f_idx] = entry.loaded_from_disk;
             }
+            _ = self.ui_ctx.removeState(key);
         }
 
         const open_count = @min(meta.open_state_count, MaxOpenBuffers);
@@ -765,17 +816,19 @@ pub fn onAfterReload(self: *EditorState) void {
             const key = std.fmt.bufPrint(&key_buf, "open_buf_{d}", .{slot_i}) catch continue;
             const entry = self.ui_ctx.useState(HotReloadBufferEntry, key, .{});
             const rel_path = entry.path.slice();
-            if (rel_path.len == 0) continue;
-            if (findBufferIndexByReloadKey(self, rel_path)) |f_idx| {
-                if (!self.loaded_from_disk[f_idx] and !self.files[f_idx].isSpecial()) {
-                    self.loadFileFromDiskOrFallback(f_idx);
+            if (rel_path.len > 0) {
+                if (findBufferIndexByReloadKey(self, rel_path)) |f_idx| {
+                    if (!self.loaded_from_disk[f_idx] and !self.files[f_idx].isSpecial()) {
+                        self.loadFileFromDiskOrFallback(f_idx);
+                    }
+                    const buf = self.ensureBufferSlotInit(f_idx);
+                    buf.cursor = @min(entry.cursor, buf.len);
+                    buf.selection_anchor = @min(entry.selection_anchor, buf.len);
+                    buf.scroll_state = entry.scroll_state;
+                    self.buffer_word_wrap[f_idx] = entry.word_wrap;
                 }
-                const buf = self.ensureBufferSlotInit(f_idx);
-                buf.cursor = @min(entry.cursor, buf.len);
-                buf.selection_anchor = @min(entry.selection_anchor, buf.len);
-                buf.scroll_state = entry.scroll_state;
-                self.buffer_word_wrap[f_idx] = entry.word_wrap;
             }
+            _ = self.ui_ctx.removeState(key);
         }
 
         if (meta.scratch_dirty) {
@@ -792,9 +845,11 @@ pub fn onAfterReload(self: *EditorState) void {
                 if (self.scratch_buf.edit_version == 0) self.scratch_buf.edit_version = 1;
             }
         }
+        _ = self.ui_ctx.removeState("dirty_scratch");
         meta.dirty_count = 0;
         meta.open_state_count = 0;
         meta.scratch_dirty = false;
+        _ = self.ui_ctx.removeState("meta");
     }
 }
 
@@ -816,16 +871,22 @@ test "EditorState: lazy CodeEditorBuffer initialization and hot-reload dirty buf
     state_before.initResources(&pctx);
     defer state_before.deinitResources();
 
-    // 1. Verify lazy buffer initialization: slots in `0..file_count` are initialized
+    // 1. Verify lazy buffer initialization: unopened discovered workspace files stay uninitialized
     try std.testing.expect(state_before.file_count > 0);
     try std.testing.expectEqual(state_before.file_count, state_before.buffer_initialized.len);
+    var lazy_uninit_count: usize = 0;
     for (0..state_before.file_count) |i| {
-        try std.testing.expect(state_before.buffer_initialized[i]);
+        if (!state_before.files[i].isSpecial() and !state_before.loaded_from_disk[i]) {
+            try std.testing.expect(!state_before.buffer_initialized[i]);
+            lazy_uninit_count += 1;
+        }
     }
+    try std.testing.expect(lazy_uninit_count > 0);
 
     // 2. Open a file and make an unsaved edit, plus edit the scratch buffer
     const target_idx = state_before.findWorkspaceFileIndexByPath("build.zig") orelse 0;
     state_before.openFile(target_idx);
+    try std.testing.expect(state_before.buffer_initialized[target_idx]);
     const unsaved_text = "// UNSAVED_HOT_RELOAD_EDIT_MARKER\npub fn build() void {}\n";
     state_before.buffers[target_idx].resetWithSlice(unsaved_text);
     state_before.buffers[target_idx].cursor = 12;
@@ -849,6 +910,8 @@ test "EditorState: lazy CodeEditorBuffer initialization and hot-reload dirty buf
     try std.testing.expect(state_before.files[agent_before_idx].is_agent);
     const agent_slot = state_before.files[agent_before_idx].agent_slot;
     state_before.agent_prompts[agent_slot].set("draft agent prompt across hot reload");
+    state_before.agent_sessions[agent_slot].pushChatEntry(.user_prompt, "Reload chat check", "");
+    state_before.agent_sessions[agent_slot].recordPromptHistory("Reload history check");
 
     state_before.openMarkdownPreviewBuffer(false);
     try std.testing.expect(state_before.findBufferIndexByReloadKey("*Markdown Preview*") != null);
@@ -891,9 +954,9 @@ test "EditorState: lazy CodeEditorBuffer initialization and hot-reload dirty buf
     try std.testing.expectEqual(term_slot, state_after.files[term_after_idx].terminal_slot);
     try std.testing.expect(state_after.term_slot_used[term_slot]);
     try std.testing.expectEqual(@as(u16, 2), state_after.next_term_number);
-    try std.testing.expectEqual(@as(u21, 'H'), state_after.term_vterms[term_slot].grid[0][0].ch);
-    try std.testing.expectEqual(@as(u21, 'O'), state_after.term_vterms[term_slot].grid[0][1].ch);
-    try std.testing.expectEqual(@as(u21, 'T'), state_after.term_vterms[term_slot].grid[0][2].ch);
+    try std.testing.expectEqual(@as(u21, 'H'), state_after.term_vterms[term_slot].gridCell(0, 0).ch);
+    try std.testing.expectEqual(@as(u21, 'O'), state_after.term_vterms[term_slot].gridCell(0, 1).ch);
+    try std.testing.expectEqual(@as(u21, 'T'), state_after.term_vterms[term_slot].gridCell(0, 2).ch);
     try std.testing.expect(state_after.isBufferOpen(term_after_idx));
 
     const agent_after_idx = state_after.findBufferIndexByReloadKey("*agent-1*") orelse return error.MissingRestoredAgentBuffer;
@@ -902,6 +965,12 @@ test "EditorState: lazy CodeEditorBuffer initialization and hot-reload dirty buf
     try std.testing.expect(state_after.agent_slot_used[agent_slot]);
     try std.testing.expectEqual(@as(u16, 2), state_after.next_agent_number);
     try std.testing.expectEqualStrings("draft agent prompt across hot reload", state_after.agent_prompts[agent_slot].slice());
+    try std.testing.expectEqual(@as(usize, 1), state_after.agent_sessions[agent_slot].entry_count);
+    try std.testing.expectEqualStrings(
+        "Reload chat check",
+        state_after.agent_sessions[agent_slot].entryText(state_after.agent_sessions[agent_slot].chatEntries()[0]),
+    );
+    try std.testing.expectEqualStrings("Reload history check", state_after.agent_sessions[agent_slot].promptHistoryAt(0).?);
     try std.testing.expect(state_after.isBufferOpen(agent_after_idx));
 
     const md_after_idx = state_after.findBufferIndexByReloadKey("*Markdown Preview*") orelse return error.MissingRestoredMarkdownPreview;

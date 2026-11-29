@@ -1,0 +1,108 @@
+diff -ruN zig_lib_curated/compiler_rt.zig zig_lib_target/compiler_rt.zig
+--- zig_lib_curated/compiler_rt.zig	2026-11-28 20:17:41
++++ zig_lib_target/compiler_rt.zig	2026-11-17 21:19:19
+@@ -23,9 +23,8 @@
+     unreachable;
+ 
+ pub inline fn symbol(comptime func: *const anyopaque, comptime name: []const u8) void {
+-    // The function shouldn't be exported at all when testing compiler_rt.
+-    // Instead, we just need to reference the function so that it's compiled.
+-    if (!builtin.is_test) @export(func, .{
++    // The function shouldn't be exported only when testing compiler_rt itself as the root module.
++    if (!(@import("root") == compiler_rt and builtin.is_test)) @export(func, .{
+         .name = name,
+         .linkage = if (ofmt_c) .strong else .weak,
+         .visibility = .hidden,
+diff -ruN zig_lib_curated/std/Io/Threaded.zig zig_lib_target/std/Io/Threaded.zig
+--- zig_lib_curated/std/Io/Threaded.zig	2026-11-28 20:17:41
++++ zig_lib_target/std/Io/Threaded.zig	2026-11-17 21:05:20
+@@ -354,7 +354,7 @@
+             }
+         }
+     },
+-    .wasi, .ios, .tvos, .visionos, .watchos => struct {
++    .wasi => struct {
+         fn deinit(this: @This()) void {
+             _ = this;
+         }
+@@ -14468,9 +14468,7 @@
+     };
+ }
+ 
+-pub fn recoverableOsBugDetected() void {
+-    if (is_debug) unreachable;
+-}
++pub fn recoverableOsBugDetected() void {}
+ 
+ pub fn clockToPosix(clock: Io.Clock) posix.clockid_t {
+     return switch (clock) {
+diff -ruN zig_lib_curated/std/Io.zig zig_lib_target/std/Io.zig
+--- zig_lib_curated/std/Io.zig	2026-11-28 20:17:41
++++ zig_lib_target/std/Io.zig	2026-11-17 21:44:38
+@@ -2933,18 +2933,15 @@
+ 
+ pub fn unreachableRecancel(userdata: ?*anyopaque) void {
+     _ = userdata;
+-    unreachable;
+ }
+ 
+ pub fn unreachableSwapCancelProtection(userdata: ?*anyopaque, new: CancelProtection) CancelProtection {
+     _ = userdata;
+-    _ = new;
+-    unreachable;
++    return new;
+ }
+ 
+ pub fn unreachableCheckCancel(userdata: ?*anyopaque) Cancelable!void {
+     _ = userdata;
+-    unreachable;
+ }
+ 
+ pub fn noFutexWait(userdata: ?*anyopaque, ptr: *const u32, expected: u32, timeout: Timeout) Cancelable!void {
+diff -ruN zig_lib_curated/std/Progress.zig zig_lib_target/std/Progress.zig
+--- zig_lib_curated/std/Progress.zig	2026-11-28 20:17:41
++++ zig_lib_target/std/Progress.zig	2026-11-17 20:58:22
+@@ -600,8 +600,7 @@
+ pub fn start(io: Io, options: Options) Node {
+     // Ensure there is only 1 global Progress object.
+     if (global_progress.node_end_index != 0) {
+-        debug_start_trace.dump();
+-        unreachable;
++        return .none;
+     }
+     debug_start_trace.add("first initialized here");
+ 
+diff -ruN zig_lib_curated/std/process.zig zig_lib_target/std/process.zig
+--- zig_lib_curated/std/process.zig	2026-11-28 20:17:41
++++ zig_lib_target/std/process.zig	2026-11-17 20:37:44
+@@ -254,7 +254,7 @@
+ /// process image. If this is `false` then calling `replace` or `replaceFile`
+ /// functions will return `error.OperationUnsupported`.
+ pub const can_replace = switch (native_os) {
+-    .windows, .haiku, .wasi => false,
++    .windows, .haiku, .wasi, .ios, .tvos, .visionos, .watchos => false,
+     else => true,
+ };
+ 
+@@ -645,7 +645,13 @@
+ /// mechanisms are tested and so that external tools checking for resource
+ /// leaks can be accurate. In release builds, this calls `exit` with code zero,
+ /// and does not return.
++/// Optional hook used when running another program (e.g. an embedded compiler)
++/// on a worker thread inside a host process so `exit`/`fatal`/`cleanExit`
++/// terminate only that worker thread instead of killing the host process.
++pub var in_process_exit_hook: ?*const fn (u8) noreturn = null;
++
+ pub fn cleanExit(io: Io) void {
++    if (in_process_exit_hook != null) return;
+     if (builtin.mode == .debug) return;
+     _ = io.lockStderr(&.{}, .no_color) catch {};
+     exit(0);
+@@ -863,6 +869,7 @@
+ 
+ /// Exits all threads of the program with the specified status code.
+ pub fn exit(status: u8) noreturn {
++    if (in_process_exit_hook) |hook| hook(status);
+     if (builtin.link_libc) {
+         std.c.exit(status);
+     } else switch (native_os) {

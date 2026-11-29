@@ -220,12 +220,16 @@ pub fn main() !void {
         var poller = git_client.GitStatusPoller{};
         defer poller.deinit();
         var statuses: [workspace_defaults.WORKSPACE_FILES.len]git_client.GitFileStatus = @splat(.{});
-        var commits: [6]git_client.GitCommitEntry = @splat(.{});
-        var commit_count: usize = 0;
+        var commits: std.ArrayListUnmanaged(git_client.GitCommitEntry) = .empty;
+        defer {
+            for (commits.items) |*c| c.deinit(std.heap.c_allocator);
+            commits.deinit(std.heap.c_allocator);
+        }
+        var has_more = false;
 
         const t_git0 = platform.profiler.nowNs();
         poller.requestRefresh();
-        _ = poller.poll(&workspace_defaults.WORKSPACE_FILES, null, &statuses, &commits, &commit_count);
+        _ = poller.poll(std.heap.c_allocator, &workspace_defaults.WORKSPACE_FILES, null, &statuses, &commits, &has_more);
         const dt_async_us = (platform.profiler.nowNs() - t_git0) / 1000;
 
         std.debug.print(
@@ -496,8 +500,7 @@ pub fn main() !void {
                 const extra = std.fmt.bufPrint(&extra_buf, "\n- Streaming delta token chunk #{d} with `inline_code`.", .{f_i}) catch "";
                 if (state.agy.entry_count > 0 and state.agy.transcript_len + extra.len < agy_client.TranscriptCapacity) {
                     const last_idx = state.agy.entry_count - 1;
-                    @memcpy(state.agy.transcript_buf[state.agy.transcript_len .. state.agy.transcript_len + extra.len], extra);
-                    state.agy.transcript_len += extra.len;
+                    state.agy.appendTranscript(extra);
                     state.agy.entries[last_idx].end = @intCast(state.agy.transcript_len);
                     state.agy.scroll_to_bottom_frames = 2;
                     state.agy.ui_generation +%= 1;
@@ -792,6 +795,81 @@ pub fn main() !void {
                 .{ avg_hd_us, hw_copy_us, raw_extract_us, max_hd_fps },
             );
         }
+    }
+
+    // ------------------------------------------------------------------------
+    // 11. Pure-Zig AArch64 Userspace VM Throughput Benchmark (5M instructions)
+    // ------------------------------------------------------------------------
+    {
+        const text_off: usize = 0x1000;
+        const data_off: usize = 0x2000;
+        const total_sz: usize = 0x2100;
+        var elf = try std.heap.c_allocator.alloc(u8, total_sz);
+        defer std.heap.c_allocator.free(elf);
+        @memset(elf, 0);
+
+        @memcpy(elf[0..4], "\x7FELF");
+        elf[4] = 2;
+        elf[5] = 1;
+        elf[6] = 1;
+        std.mem.writeInt(u16, elf[16..18], 2, .little); // ET_EXEC
+        std.mem.writeInt(u16, elf[18..20], 183, .little); // EM_AARCH64
+        std.mem.writeInt(u32, elf[20..24], 1, .little);
+        std.mem.writeInt(u64, elf[24..32], 0x401000, .little); // e_entry
+        std.mem.writeInt(u64, elf[32..40], 64, .little); // e_phoff
+        std.mem.writeInt(u16, elf[52..54], 64, .little);
+        std.mem.writeInt(u16, elf[54..56], 56, .little);
+        std.mem.writeInt(u16, elf[56..58], 1, .little);
+
+        const ph = elf[64..120];
+        std.mem.writeInt(u32, ph[0..4], 1, .little); // PT_LOAD
+        std.mem.writeInt(u32, ph[4..8], 7, .little); // RWX
+        std.mem.writeInt(u64, ph[8..16], text_off, .little);
+        std.mem.writeInt(u64, ph[16..24], 0x401000, .little);
+        std.mem.writeInt(u64, ph[24..32], 0x401000, .little);
+        std.mem.writeInt(u64, ph[32..40], total_sz - text_off, .little);
+        std.mem.writeInt(u64, ph[40..48], 0x4000, .little);
+        std.mem.writeInt(u64, ph[48..56], 0x1000, .little);
+        _ = data_off;
+
+        const loop_insns = [_]u32{
+            0xD284_0001, // mov x1, #0x2000
+            0xF2A0_0801, // movk x1, #0x40, lsl #16 -> x1 = 0x402000
+            0xD294_2402, // mov x2, #0xa120
+            0xF2A0_00E2, // movk x2, #0x7, lsl #16 -> x2 = 500_000
+            0xD280_0003, // mov x3, #0
+            0xD280_0008, // mov x8, #0
+            // Loop head (+24 bytes, 10 instructions):
+            0x9100_0463, // add x3, x3, #1
+            0xD240_0064, // eor x4, x3, #1
+            0xD37D_F084, // lsl x4, x4, #3
+            0xF900_0424, // str x4, [x1, #8]
+            0xF940_0425, // ldr x5, [x1, #8]
+            0xA901_1424, // stp x4, x5, [x1, #16]
+            0xA941_1C26, // ldp x6, x7, [x1, #16]
+            0x9AC6_5D08, // crc32cx w8, w8, x6
+            0xF100_0442, // subs x2, x2, #1
+            0x54FF_FEE1, // b.ne -36
+            0xD280_0000, // mov x0, #0
+            0xD280_0BC8, // mov x8, #94 (exit_group)
+            0xD400_0001, // svc #0
+        };
+        for (loop_insns, 0..) |insn, idx| {
+            std.mem.writeInt(u32, elf[text_off + idx * 4 ..][0..4], insn, .little);
+        }
+
+        const guest_insns: u64 = 6 + 500_000 * 10 + 3;
+        const t_vm = platform.profiler.nowNs();
+        const vm_rc = platform.linux_arm64_vm.runBytesSynchronous(elf, .{
+            .exe_path = "/tmp/vm_bench",
+        });
+        const vm_dt_ns = @max(@as(u64, 1), platform.profiler.nowNs() - t_vm);
+        const mips = (@as(f64, @floatFromInt(guest_insns)) * 1000.0) / @as(f64, @floatFromInt(vm_dt_ns));
+        const ns_per_inst = @as(f64, @floatFromInt(vm_dt_ns)) / @as(f64, @floatFromInt(guest_insns));
+        std.debug.print(
+            "[11. Linux ARM64 VM] {d}M guest insns: rc={d}  elapsed={d} ms  throughput={d:.1} MIPS  ({d:.2} ns/inst)\n",
+            .{ guest_insns / 1_000_000, vm_rc, vm_dt_ns / 1_000_000, mips, ns_per_inst },
+        );
     }
 
     std.debug.print("================================================================================\n\n", .{});

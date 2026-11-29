@@ -65,25 +65,13 @@ pub fn detectLanguageForPath(rel_path: []const u8) ui.CodeLanguage {
     return ui.CodeLanguage.fromPath(rel_path);
 }
 
-pub fn isBinaryContent(probe: []const u8) bool {
-    if (probe.len >= 4) {
-        const magic = std.mem.readInt(u32, probe[0..4], .little);
-        if (magic == 0xFEEDFACF or magic == 0xFEEDFACE or magic == 0xCAFEBABE or magic == 0x464C457F) {
-            return true;
-        }
-    }
-    for (probe) |b| {
-        if (b == 0) return true;
-    }
-    return false;
-}
+pub const isBinaryContent = platform.fs_util.isBinaryContent;
+pub const isAbsolutePath = platform.fs_util.isAbsolutePath;
+pub const resolvePathInWorkspaceZ = platform.fs_util.resolvePathInDirZ;
 
-pub fn isBinaryFileOnDisk(rel_path: []const u8) bool {
-    var path_buf: [256]u8 = undefined;
-    if (rel_path.len >= path_buf.len) return false;
-    @memcpy(path_buf[0..rel_path.len], rel_path);
-    path_buf[rel_path.len] = 0;
-    const path_z: [*:0]const u8 = @ptrCast(path_buf[0..rel_path.len]);
+pub fn isBinaryFileInWorkspace(workspace_root: []const u8, rel_path: []const u8) bool {
+    var path_buf: [512:0]u8 = @splat(0);
+    const path_z = (resolvePathInWorkspaceZ(workspace_root, rel_path, &path_buf) orelse return false).ptr;
     const fsize = regularFileSizeOnDisk(path_z) orelse return true;
     if (fsize > 1024 * 1024) return true;
     if (fsize == 0) return false;
@@ -96,6 +84,10 @@ pub fn isBinaryFileOnDisk(rel_path: []const u8) bool {
         return isBinaryContent(probe[0..n]);
     }
     return false;
+}
+
+pub fn isBinaryFileOnDisk(rel_path: []const u8) bool {
+    return isBinaryFileInWorkspace(".", rel_path);
 }
 
 pub fn isBinaryExtension(rel_path: []const u8) bool {
@@ -138,86 +130,9 @@ pub fn isSupportedWorkspaceFile(rel_path: []const u8) bool {
     return !shouldIgnoreScannedPath(rel_path);
 }
 
-pub fn unwrapICloudPlaceholder(name: []const u8) ?[]const u8 {
-    if (name.len > 8 and name[0] == '.' and std.mem.endsWith(u8, name, ".icloud")) {
-        const unwrapped = name[1 .. name.len - 7];
-        if (unwrapped.len > 0 and unwrapped[0] != '.') {
-            return unwrapped;
-        }
-    }
-    return null;
-}
-
-pub fn getICloudPlaceholderPath(path: []const u8, buf: *[512:0]u8) ?[*:0]const u8 {
-    if (path.len == 0 or path.len >= 490) return null;
-    const dir = std.fs.path.dirname(path);
-    const base = std.fs.path.basename(path);
-    if (base.len == 0) return null;
-    if (base.len > 8 and base[0] == '.' and std.mem.endsWith(u8, base, ".icloud")) return null;
-
-    const formatted = if (dir) |d|
-        std.fmt.bufPrint(buf[0..510], "{s}/.{s}.icloud", .{ d, base }) catch return null
-    else
-        std.fmt.bufPrint(buf[0..510], ".{s}.icloud", .{base}) catch return null;
-
-    buf[formatted.len] = 0;
-    return @ptrCast(buf[0..formatted.len :0]);
-}
-
-pub fn writeSliceToDiskAtomic(dest_path_z: [*:0]const u8, slice: []const u8) bool {
-    const dest_slice = std.mem.sliceTo(dest_path_z, 0);
-    if (dest_slice.len == 0) return false;
-
-    // Write to sibling temporary file in the same directory so rename() is guaranteed
-    // to be an atomic metadata swap within the same APFS / filesystem volume.
-    var tmp_buf: [512:0]u8 = @splat(0);
-    const dir = std.fs.path.dirname(dest_slice);
-    const base = std.fs.path.basename(dest_slice);
-
-    const tmp_slice = if (dir) |d|
-        std.fmt.bufPrint(tmp_buf[0..510], "{s}/.{s}.editor_tmp", .{ d, base }) catch null
-    else
-        std.fmt.bufPrint(tmp_buf[0..510], ".{s}.editor_tmp", .{base}) catch null;
-
-    if (tmp_slice) |tmp_str| {
-        tmp_buf[tmp_str.len] = 0;
-        const tmp_z: [*:0]const u8 = @ptrCast(tmp_buf[0..tmp_str.len :0]);
-        if (std.c.fopen(tmp_z, "wb")) |fp| {
-            var write_ok = true;
-            if (slice.len > 0) {
-                const written = std.c.fwrite(slice.ptr, 1, slice.len, fp);
-                if (written != slice.len) write_ok = false;
-            }
-            if (write_ok) {
-                const fd = posix_dir.fileno(fp);
-                if (fd >= 0) {
-                    _ = posix_dir.fsync(fd);
-                }
-            }
-            _ = std.c.fclose(fp);
-
-            if (write_ok) {
-                if (posix_dir.rename(tmp_z, dest_path_z) == 0) {
-                    return true;
-                }
-            }
-            _ = posix_dir.unlink(tmp_z);
-        }
-    }
-
-    // Direct write fallback
-    const fp = std.c.fopen(dest_path_z, "wb") orelse return false;
-    defer _ = std.c.fclose(fp);
-    if (slice.len > 0) {
-        const written = std.c.fwrite(slice.ptr, 1, slice.len, fp);
-        if (written != slice.len) return false;
-    }
-    const fd = posix_dir.fileno(fp);
-    if (fd >= 0) {
-        _ = posix_dir.fsync(fd);
-    }
-    return true;
-}
+pub const unwrapICloudPlaceholder = platform.fs_util.unwrapICloudPlaceholder;
+pub const getICloudPlaceholderPath = platform.fs_util.getICloudPlaceholderPath;
+pub const writeSliceToDiskAtomic = platform.fs_util.writeSliceToDiskAtomic;
 
 pub fn regularFileSizeOnDisk(path_z: [*:0]const u8) ?usize {
     if (platform.fs_util.regularFileSizeOnDisk(path_z)) |sz| return sz;
@@ -277,24 +192,26 @@ pub fn findProjectRootForFile(abs_file_path: []const u8) ?[]const u8 {
     return std.fs.path.dirname(abs_file_path);
 }
 
-pub fn fileExistsOnDisk(rel_path: []const u8) bool {
-    var path_buf: [256]u8 = undefined;
-    if (rel_path.len >= path_buf.len) return false;
-    @memcpy(path_buf[0..rel_path.len], rel_path);
-    path_buf[rel_path.len] = 0;
-    const path_z: [*:0]const u8 = @ptrCast(path_buf[0..rel_path.len]);
+pub fn fileExistsInWorkspace(workspace_root: []const u8, rel_path: []const u8) bool {
+    var path_buf: [512:0]u8 = @splat(0);
+    const path_z = (resolvePathInWorkspaceZ(workspace_root, rel_path, &path_buf) orelse return false).ptr;
     return regularFileSizeOnDisk(path_z) != null;
+}
+
+pub fn fileExistsOnDisk(rel_path: []const u8) bool {
+    return fileExistsInWorkspace(".", rel_path);
 }
 
 pub fn shouldIgnoreDirectoryName(name: []const u8) bool {
     if (std.mem.eql(u8, name, ".vscode")) return false;
     if (name.len == 0 or name[0] == '.') return true;
     const ignored_dirs = [_][]const u8{
-        "vendor",      "zig-out",     "node_modules", "target",   "__pycache__",
-        "build",       "IAR",         "RVDS",         "Keil",     "CCS",
-        "MPLAB",       "Renesas",     "Rowley",       "Softune",  "Tasking",
-        "WizC",        "CodeWarrior", "oWatcom",      "SDCC",     "Paradigm",
-        "BCC",         "MSP430X",
+        "vendor",             "zig-out",           "node_modules",       "target",  "__pycache__",
+        "build",              "cmake-build-debug", "cmake-build-release", "cmake-build-relwithdebinfo", "venv",
+        "IAR",                "RVDS",              "Keil",               "CCS",
+        "MPLAB",              "Renesas",           "Rowley",             "Softune", "Tasking",
+        "WizC",               "CodeWarrior",       "oWatcom",            "SDCC",    "Paradigm",
+        "BCC",                "MSP430X",
     };
     for (ignored_dirs) |ig| {
         if (std.mem.eql(u8, name, ig)) return true;
@@ -356,65 +273,16 @@ pub fn folderPathHash(folder_path: []const u8) u64 {
     return if (h == 0) 1 else h;
 }
 
+pub const mkdirRecursiveInWorkspace = platform.fs_util.mkdirRecursiveInDir;
+
 pub fn mkdirRecursive(rel_path: []const u8) bool {
-    if (rel_path.len == 0 or rel_path.len >= 254 or rel_path[0] == '/' or std.mem.indexOfPos(u8, rel_path, 0, "..") != null) {
-        return false;
-    }
-    var buf: [256:0]u8 = @splat(0);
-    var i: usize = 0;
-    while (i <= rel_path.len) : (i += 1) {
-        if (i == rel_path.len or rel_path[i] == '/') {
-            if (i > 0) {
-                @memcpy(buf[0..i], rel_path[0..i]);
-                buf[i] = 0;
-                _ = posix_dir.mkdir(&buf, 0o755);
-            }
-        }
-    }
-    @memcpy(buf[0..rel_path.len], rel_path);
-    buf[rel_path.len] = 0;
-    return isDirectoryOnDisk(&buf);
+    return mkdirRecursiveInWorkspace(".", rel_path);
 }
 
+pub const removeDirectoryRecursiveInWorkspace = platform.fs_util.removeDirectoryRecursiveInDir;
+
 pub fn removeDirectoryRecursive(rel_dir: []const u8, depth: usize) bool {
-    if (depth > 12 or rel_dir.len == 0 or rel_dir.len >= 254) return false;
-    if (std.mem.eql(u8, rel_dir, ".") or std.mem.eql(u8, rel_dir, "..") or rel_dir[0] == '/' or std.mem.indexOfPos(u8, rel_dir, 0, "..") != null) {
-        return false;
-    }
-
-    var dir_z: [256:0]u8 = @splat(0);
-    @memcpy(dir_z[0..rel_dir.len], rel_dir);
-    dir_z[rel_dir.len] = 0;
-
-    {
-        const dirp = posix_dir.opendir(&dir_z) orelse return false;
-        defer _ = posix_dir.closedir(dirp);
-
-        while (posix_dir.readdir(dirp)) |ent| {
-            const namlen: usize = @min(@as(usize, ent.d_namlen), ent.d_name.len);
-            const name = ent.d_name[0..namlen];
-            if (name.len == 0 or std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
-
-            var child_buf: [256:0]u8 = @splat(0);
-            const child_slice = std.fmt.bufPrint(child_buf[0..254], "{s}/{s}", .{ rel_dir, name }) catch continue;
-            child_buf[child_slice.len] = 0;
-
-            const is_dir = if (ent.d_type == posix_dir.DT_DIR)
-                true
-            else if (ent.d_type == 0)
-                isDirectoryOnDisk(&child_buf)
-            else
-                false;
-
-            if (is_dir) {
-                _ = removeDirectoryRecursive(child_slice, depth + 1);
-            } else {
-                _ = posix_dir.unlink(&child_buf);
-            }
-        }
-    }
-
-    return posix_dir.rmdir(&dir_z) == 0;
+    return removeDirectoryRecursiveInWorkspace(".", rel_dir, depth);
 }
 
 test "workspace_fs: directory filtering, binary content checks, mtime, and candidate path helpers" {

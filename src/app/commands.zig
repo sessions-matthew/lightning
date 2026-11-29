@@ -29,6 +29,7 @@ pub const Category = enum {
     workspace,
     developer,
     plugins,
+    debug,
     navigation,
     tasks,
     preferences,
@@ -48,6 +49,7 @@ pub const Category = enum {
             .workspace => "Workspace",
             .developer => "Developer",
             .plugins => "Plugins",
+            .debug => "Debug",
             .navigation => "Go",
             .tasks => "Tasks",
             .preferences => "Preferences",
@@ -64,6 +66,7 @@ pub const CommandId = enum {
     supercomplete_trigger,
     supercomplete_restart,
     agy_toggle_panel,
+    agy_focus_prompt,
     agy_send_selection_or_file,
     agy_fix_diagnostics,
     agy_interrupt_turn,
@@ -72,8 +75,13 @@ pub const CommandId = enum {
     agy_cycle_mode,
     agy_cycle_effort,
     agy_handoff_tui,
+    agy_preview_demo_transcript,
+    agy_preview_demo_question,
+    agent_switch_provider,
     new_agent_buffer,
     new_agent_side,
+    new_codex_agent_buffer,
+    new_codex_agent_side,
     new_terminal_buffer,
     new_terminal_side,
     open_markdown_preview,
@@ -86,10 +94,17 @@ pub const CommandId = enum {
     open_pdf_preview_side,
     open_git_diff_preview,
     open_git_diff_preview_side,
+    open_vcs_graph_preview,
+    open_vcs_graph_preview_side,
     open_app_preview,
     open_app_preview_side,
     select_app_preview_dylib,
+    reload_app_preview,
+    reinitialize_app_preview,
     open_workspace_folder,
+    open_workspace_in_new_window,
+    new_window,
+    close_window,
     refresh_workspace,
     split_right,
     split_down,
@@ -114,8 +129,25 @@ pub const CommandId = enum {
     find_in_file,
     goto_symbol_mode,
     goto_line_mode,
+    goto_definition,
+    goto_definition_side,
+    goto_bracket,
+    navigate_back,
     open_user_plugins_folder,
     reload_all_plugins,
+    debug_open_panel,
+    debug_toggle_console,
+    debug_start_continue,
+    debug_step_over,
+    debug_step_into,
+    debug_step_out,
+    debug_restart,
+    debug_stop,
+    debug_toggle_breakpoint,
+    debug_reset_halt,
+    debug_flash_firmware,
+    debug_preview_demo_local,
+    debug_preview_demo_embedded,
     open_keybindings,
     open_keybindings_json,
 };
@@ -126,6 +158,8 @@ pub const CommandSpec = struct {
     category: Category = .view,
     shortcut_display: []const u8 = "",
     shortcut: ?Shortcut = null,
+    chord: ?ui.KeyChord = null,
+    when: keybindings_mod.WhenClause = .always,
     icon_text: []const u8,
     show_in_palette: bool = true,
 
@@ -200,21 +234,52 @@ pub const COMMANDS = [_]CommandSpec{
     .{ .id = .supercomplete_restart, .label = "Supercomplete: Reconnect Engine", .icon_text = "↺" },
     .{
         .id = .agy_toggle_panel,
-        .label = "Agent: Toggle Antigravity Agent Panel",
+        .label = "Agent: Toggle Agent Panel",
+        .category = .agent,
         .shortcut_display = "Shift+Cmd+J",
         .shortcut = .{ .key = .key_j, .cmd = true, .shift = true },
-        .icon_text = "✦",
+        .icon_text = "AI",
     },
-    .{ .id = .agy_send_selection_or_file, .label = "Agent: Send Selection or File to Antigravity", .icon_text = "✦" },
-    .{ .id = .agy_fix_diagnostics, .label = "Agent: Fix Diagnostics in Active File", .icon_text = "✦" },
+    .{
+        .id = .agy_send_selection_or_file,
+        .label = "Agent: Send Selection or File to Agent",
+        .category = .agent,
+        .shortcut_display = "Shift+Cmd+L",
+        .shortcut = .{ .key = .key_l, .cmd = true, .shift = true },
+        .icon_text = "AI",
+    },
+    .{
+        .id = .agy_focus_prompt,
+        .label = "Agent: Focus Agent Prompt",
+        .category = .agent,
+        .shortcut_display = "Cmd+L",
+        .shortcut = .{ .key = .key_l, .cmd = true, .shift = false },
+        .icon_text = "AI",
+    },
+    .{ .id = .agy_fix_diagnostics, .label = "Agent: Fix Diagnostics in Active File", .icon_text = "AI" },
     .{ .id = .agy_interrupt_turn, .label = "Agent: Interrupt Current Turn (SIGTERM)", .icon_text = "■" },
-    .{ .id = .agy_reset_conversation, .label = "Agent: Reset Antigravity Conversation", .icon_text = "↺" },
-    .{ .id = .agy_load_conversation, .label = "Agent: Load / Resume Past Antigravity Conversation...", .icon_text = "✦" },
+    .{ .id = .agy_reset_conversation, .label = "Agent: Reset Agent Conversation", .icon_text = "↺" },
+    .{ .id = .agy_load_conversation, .label = "Agent: Load / Resume Past Agent Conversation...", .icon_text = "AI" },
     .{ .id = .agy_cycle_mode, .label = "Agent: Cycle Execution Mode (auto / accept-edits / plan)", .icon_text = "⚙" },
     .{ .id = .agy_cycle_effort, .label = "Agent: Cycle Reasoning Effort (low..max)", .icon_text = "⚡" },
     .{ .id = .agy_handoff_tui, .label = "Agent: Open Conversation in Interactive Terminal (TUI)", .icon_text = "T" },
-    .{ .id = .new_agent_buffer, .label = "Agent: Create New Agent Buffer", .icon_text = "✦" },
-    .{ .id = .new_agent_side, .label = "Agent: Create New Agent Buffer to the Side", .icon_text = "✦" },
+    .{ .id = .agent_switch_provider, .label = "Agent: Switch Provider (Antigravity / Codex)", .category = .agent, .icon_text = "⇄" },
+    .{
+        .id = .agy_preview_demo_transcript,
+        .label = "Developer: Preview Demo Agent Transcript",
+        .category = .developer,
+        .icon_text = "AI",
+    },
+    .{
+        .id = .agy_preview_demo_question,
+        .label = "Developer: Preview Demo Agent Question",
+        .category = .developer,
+        .icon_text = "?",
+    },
+    .{ .id = .new_agent_buffer, .label = "Agent: Create New Agent Buffer", .icon_text = "AI" },
+    .{ .id = .new_agent_side, .label = "Agent: Create New Agent Buffer to the Side", .icon_text = "AI" },
+    .{ .id = .new_codex_agent_buffer, .label = "Agent: Create New Codex Agent Buffer", .category = .agent, .icon_text = "AI" },
+    .{ .id = .new_codex_agent_side, .label = "Agent: Create New Codex Agent Buffer to the Side", .category = .agent, .icon_text = "AI" },
     .{
         .id = .new_terminal_buffer,
         .label = "Terminal: Create New Terminal Buffer",
@@ -223,8 +288,22 @@ pub const COMMANDS = [_]CommandSpec{
         .icon_text = "T",
     },
     .{ .id = .new_terminal_side, .label = "Terminal: Create New Terminal to the Side", .icon_text = "T" },
-    .{ .id = .open_markdown_preview, .label = "Markdown: Open Preview Buffer", .icon_text = "M" },
-    .{ .id = .open_markdown_preview_side, .label = "Markdown: Open Preview to the Side", .icon_text = "M" },
+    .{
+        .id = .open_markdown_preview,
+        .label = "Markdown: Open Preview Buffer",
+        .shortcut_display = "Shift+Cmd+V",
+        .shortcut = .{ .key = .key_v, .cmd = true, .shift = true },
+        .when = .not_terminal_focus,
+        .icon_text = "M",
+    },
+    .{
+        .id = .open_markdown_preview_side,
+        .label = "Markdown: Open Preview to the Side",
+        .shortcut_display = "Cmd+K V",
+        .chord = ui.KeyChord.init(.{ .key = .key_k, .cmd = true }, .{ .key = .key_v }),
+        .when = .not_terminal_focus,
+        .icon_text = "M",
+    },
     .{ .id = .create_bound_markdown_preview, .label = "Markdown: Create Preview Buffer Tied to Current Buffer", .icon_text = "M" },
     .{ .id = .create_bound_markdown_preview_side, .label = "Markdown: Create Preview Tied to Current Buffer to the Side", .icon_text = "M" },
     .{ .id = .open_waveform_preview, .label = "Waveform: Open Waveform Preview Buffer", .icon_text = "W" },
@@ -233,9 +312,41 @@ pub const COMMANDS = [_]CommandSpec{
     .{ .id = .open_pdf_preview_side, .label = "PDF: Open PDF Document Preview to the Side", .icon_text = "P" },
     .{ .id = .open_git_diff_preview, .label = "Git: Open Diff View Buffer", .icon_text = "D" },
     .{ .id = .open_git_diff_preview_side, .label = "Git: Open Diff View to the Side", .icon_text = "D" },
+    .{ .id = .open_vcs_graph_preview, .label = "VCS: Open Vector Commit DAG Graph Buffer", .icon_text = "G" },
+    .{ .id = .open_vcs_graph_preview_side, .label = "VCS: Open Vector Commit DAG Graph to the Side", .icon_text = "G" },
     .{ .id = .open_app_preview, .label = "App: Open App Simulator Buffer", .icon_text = "⚡" },
     .{ .id = .open_app_preview_side, .label = "App: Open App Simulator to the Side", .icon_text = "⚡" },
     .{ .id = .select_app_preview_dylib, .label = "App: Select Preview App .dylib...", .icon_text = "📱" },
+    .{
+        .id = .reinitialize_app_preview,
+        .label = "App: Re-initialize Simulator (Cold Restart / Reset State)",
+        .shortcut_display = "Cmd+Shift+R",
+        .shortcut = .{ .key = .key_r, .cmd = true, .shift = true },
+        .icon_text = "↺",
+    },
+    .{
+        .id = .reload_app_preview,
+        .label = "App: Hot Reload Simulator (Preserve State)",
+        .shortcut_display = "Cmd+R",
+        .shortcut = .{ .key = .key_r, .cmd = true, .shift = false },
+        .icon_text = "⚡",
+    },
+    .{
+        .id = .open_workspace_in_new_window,
+        .label = "File: Open Workspace Folder in New Window...",
+        .category = .file,
+        .shortcut_display = "Shift+Cmd+N",
+        .shortcut = .{ .key = .key_n, .cmd = true, .shift = true },
+        .icon_text = "⊞",
+    },
+    .{
+        .id = .new_window,
+        .label = "File: New Window",
+        .category = .file,
+        .shortcut_display = "Cmd+N",
+        .shortcut = .{ .key = .key_n, .cmd = true, .shift = false },
+        .icon_text = "⊞",
+    },
     .{
         .id = .open_workspace_folder,
         .label = "File: Open Workspace Folder...",
@@ -266,10 +377,18 @@ pub const COMMANDS = [_]CommandSpec{
         .icon_text = "S",
     },
     .{
+        .id = .close_window,
+        .label = "View: Close Window",
+        .category = .view,
+        .shortcut_display = "Shift+Cmd+W",
+        .shortcut = .{ .key = .key_w, .cmd = true, .shift = true },
+        .icon_text = "×",
+    },
+    .{
         .id = .close_active_tab,
         .label = "View: Close Active Editor Tab",
         .shortcut_display = "Cmd+W",
-        .shortcut = .{ .key = .key_w, .cmd = true },
+        .shortcut = .{ .key = .key_w, .cmd = true, .shift = false },
         .icon_text = "×",
     },
     .{ .id = .close_active_split, .label = "View: Close Active Split Group", .icon_text = "×" },
@@ -315,7 +434,44 @@ pub const COMMANDS = [_]CommandSpec{
         .label = "Go to Line / Column...",
         .shortcut_display = "Cmd+G / :",
         .shortcut = .{ .key = .key_g, .cmd = true },
+        .when = .not_find_bar_visible,
         .icon_text = ":",
+    },
+    .{
+        .id = .goto_definition,
+        .label = "Go to Definition",
+        .category = .navigation,
+        .shortcut_display = "F12",
+        .shortcut = .{ .key = .f12 },
+        .when = .editor_text_focus,
+        .icon_text = "→",
+    },
+    .{
+        .id = .goto_definition_side,
+        .label = "Go: Open Definition to the Side",
+        .category = .navigation,
+        .shortcut_display = "Cmd+K F12",
+        .chord = ui.KeyChord.init(.{ .key = .key_k, .cmd = true }, .{ .key = .f12 }),
+        .when = .editor_text_focus,
+        .icon_text = "⊞",
+    },
+    .{
+        .id = .goto_bracket,
+        .label = "Go to Bracket",
+        .category = .navigation,
+        .shortcut_display = "Shift+Cmd+M",
+        .shortcut = .{ .key = .key_m, .cmd = true, .shift = true },
+        .when = .editor_text_focus,
+        .icon_text = "{}",
+    },
+    .{
+        .id = .navigate_back,
+        .label = "Go Back",
+        .category = .navigation,
+        .shortcut_display = "Ctrl+-",
+        .shortcut = .{ .key = .key_minus, .ctrl = true },
+        .when = .not_terminal_focus,
+        .icon_text = "←",
     },
     .{
         .id = .toggle_sidebar,
@@ -377,10 +533,109 @@ pub const COMMANDS = [_]CommandSpec{
         .icon_text = "↺",
     },
     .{
+        .id = .debug_open_panel,
+        .label = "Debug: Open Debug Panel",
+        .category = .debug,
+        .shortcut_display = "Shift+Cmd+D",
+        .shortcut = .{ .key = .key_d, .cmd = true, .shift = true },
+        .icon_text = "▶",
+    },
+    .{
+        .id = .debug_toggle_console,
+        .label = "Debug: Toggle Debug Console",
+        .category = .debug,
+        .shortcut_display = "Shift+Cmd+Y",
+        .shortcut = .{ .key = .key_y, .cmd = true, .shift = true },
+        .icon_text = ">_",
+    },
+    .{
+        .id = .debug_stop,
+        .label = "Debug: Stop Debugging",
+        .category = .debug,
+        .shortcut_display = "Shift+F5",
+        .shortcut = .{ .key = .f5, .shift = true },
+        .when = .not_terminal_focus,
+        .icon_text = "■",
+    },
+    .{
+        .id = .debug_start_continue,
+        .label = "Debug: Start / Continue Debugging",
+        .category = .debug,
+        .shortcut_display = "F5",
+        .shortcut = .{ .key = .f5 },
+        .when = .not_terminal_focus,
+        .icon_text = "▶",
+    },
+    .{
+        .id = .debug_step_over,
+        .label = "Debug: Step Over",
+        .category = .debug,
+        .shortcut_display = "F10",
+        .shortcut = .{ .key = .f10 },
+        .when = .not_terminal_focus,
+        .icon_text = "↷",
+    },
+    .{
+        .id = .debug_step_out,
+        .label = "Debug: Step Out",
+        .category = .debug,
+        .shortcut_display = "Shift+F11",
+        .shortcut = .{ .key = .f11, .shift = true },
+        .when = .not_terminal_focus,
+        .icon_text = "↑",
+    },
+    .{
+        .id = .debug_step_into,
+        .label = "Debug: Step Into",
+        .category = .debug,
+        .shortcut_display = "F11",
+        .shortcut = .{ .key = .f11 },
+        .when = .not_terminal_focus,
+        .icon_text = "↓",
+    },
+    .{
+        .id = .debug_restart,
+        .label = "Debug: Restart Debugging",
+        .category = .debug,
+        .icon_text = "↺",
+    },
+    .{
+        .id = .debug_toggle_breakpoint,
+        .label = "Debug: Toggle Breakpoint on Current Line",
+        .category = .debug,
+        .shortcut_display = "F9",
+        .icon_text = "●",
+    },
+    .{
+        .id = .debug_reset_halt,
+        .label = "Debug: Reset & Halt Target (Embedded)",
+        .category = .debug,
+        .icon_text = "⏹",
+    },
+    .{
+        .id = .debug_flash_firmware,
+        .label = "Debug: Flash Firmware to Target (Embedded)",
+        .category = .debug,
+        .icon_text = "⚡",
+    },
+    .{
+        .id = .debug_preview_demo_local,
+        .label = "Debug: Preview Demo Local Session",
+        .category = .debug,
+        .icon_text = "▶",
+    },
+    .{
+        .id = .debug_preview_demo_embedded,
+        .label = "Debug: Preview Demo Embedded Session",
+        .category = .debug,
+        .icon_text = "▶",
+    },
+    .{
         .id = .open_keybindings,
         .label = "Preferences: Open Keyboard Shortcuts",
         .category = .preferences,
         .shortcut_display = "Cmd+K Cmd+S",
+        .chord = ui.KeyChord.init(.{ .key = .key_k, .cmd = true }, .{ .key = .key_s, .cmd = true }),
         .icon_text = "⚙",
     },
     .{
@@ -394,8 +649,8 @@ pub const COMMANDS = [_]CommandSpec{
 comptime {
     // Verify at compile time that every command with a keybinding has a display label.
     for (COMMANDS) |cmd| {
-        if (cmd.shortcut != null and cmd.shortcut_display.len == 0) {
-            @compileError("CommandSpec with .shortcut must also specify .shortcut_display");
+        if ((cmd.shortcut != null or cmd.chord != null) and cmd.shortcut_display.len == 0) {
+            @compileError("CommandSpec with .shortcut or .chord must also specify .shortcut_display");
         }
     }
 }
@@ -405,7 +660,7 @@ comptime {
 /// with automatic chord handling (`Cmd+K Cmd+S`) and user overrides, falling back to
 /// the static `COMMANDS` table if the manager has not yet been initialized.
 pub fn dispatchGlobalShortcuts(state: *EditorState, active_bottom_tab: ?*u8) bool {
-    if (state.keybindings.bindings.items.len > 0) {
+    if (state.keybindings.hasBindings()) {
         return state.keybindings.dispatch(state, active_bottom_tab);
     }
 
@@ -416,20 +671,22 @@ pub fn dispatchGlobalShortcuts(state: *EditorState, active_bottom_tab: ?*u8) boo
         // Skip Cmd+G when the Find Bar is open so Cmd+G can be used for find-next if desired
         if (spec.id == .goto_line_mode and state.doc.show_find_bar) continue;
 
-        // When a terminal (`VTerm`) has focus, reserve `Ctrl+<key>` (without `Cmd`) for POSIX
-        // terminal/vim control sequences (`^W`, `^F`, `^B`, `^P`, `^J`, `^G`, `^S`, `^\`).
-        if (term_focused) {
-            var has_cmd_match = false;
-            for (uic.key_events) |kev| {
-                if (kev.key == sc.key and kev.cmd and kev.shift == sc.shift and kev.alt == sc.alt) {
-                    has_cmd_match = true;
-                    break;
-                }
+        // When a terminal (`VTerm`) has focus, reserve `Ctrl+<key>` (without `Cmd` on Apple OSes)
+        // for POSIX terminal/vim control sequences (`^K`, `^W`, `^F`, `^B`, `^P`, `^J`, `^G`, `^S`, `^\`).
+        const apple_os = ui.command_registry_mod.isAppleOs();
+        var matched = false;
+        for (uic.key_events) |kev| {
+            if (term_focused and ui.command_registry_mod.isTerminalReservedCtrlEventForOs(kev, apple_os)) {
+                continue;
             }
-            if (!has_cmd_match) continue;
+            if (ui.command_registry_mod.shortcutMatchesEvent(sc, kev, apple_os)) {
+                matched = true;
+                break;
+            }
         }
 
-        if (uic.shortcut(sc)) {
+        if (matched) {
+            uic.invalidateWindow();
             execute(state, spec.id, false, active_bottom_tab);
             return true;
         }
@@ -472,29 +729,40 @@ pub fn execute(
             uic.focused_id = uic.resolveIdAndLabel("##palette_input").wid;
             return;
         },
+        .goto_definition => state.goToDefinition(false),
+        .goto_definition_side => state.goToDefinition(true),
+        .goto_bracket => state.jumpToMatchingBracketActive(),
+        .navigate_back => state.navigateBack(),
         .supercomplete_toggle => state.toggleSupercomplete(),
         .supercomplete_trigger => state.triggerSupercomplete(),
         .supercomplete_restart => state.reconnectSupercomplete(),
         .agy_toggle_panel => {
             state.doc.show_agent_panel = !state.doc.show_agent_panel;
             state.doc.show_command_palette = false;
-            if (state.doc.show_agent_panel) {
-                uic.focused_id = ui.scopedIdPath(&.{ "vscode_workbench", "agy_agent_panel" }, "##agy_prompt_input");
+            state.doc.right_panel_active = state.doc.show_agent_panel;
+            uic.focused_id = state.activeEditorWidgetId();
+            return;
+        },
+        .agy_focus_prompt => {
+            state.doc.show_command_palette = false;
+            if (state.findAgentPaneSlot()) |p_slot| {
+                if (state_mod.EditorState.isRightPaneSlot(p_slot)) state.doc.show_agent_panel = true;
+                state.setActivePaneSlot(p_slot);
+                uic.focused_id = state_mod.EditorState.editorWidgetIdForPane(p_slot);
             } else {
-                uic.focused_id = state.activeEditorWidgetId();
+                const res = state.openOrCreateAgentInCurrentSplit();
+                uic.focused_id = state_mod.EditorState.editorWidgetIdForPane(res.pane_slot);
             }
             return;
         },
         .agy_send_selection_or_file => {
             state.doc.show_command_palette = false;
             state.sendAgySelectionOrFilePrompt("Review and explain this code.");
-            uic.focused_id = ui.scopedIdPath(&.{ "vscode_workbench", "agy_agent_panel" }, "##agy_prompt_input");
             return;
         },
         .agy_fix_diagnostics => {
             state.doc.show_command_palette = false;
             state.sendAgyDiagnosticsPrompt();
-            uic.focused_id = ui.scopedIdPath(&.{ "vscode_workbench", "agy_agent_panel" }, "##agy_prompt_input");
             return;
         },
         .agy_interrupt_turn => state.activeAgySession().interruptTurn(),
@@ -507,16 +775,50 @@ pub fn execute(
         .agy_cycle_mode => {
             const sess = state.activeAgySession();
             sess.cycleMode();
-            state.setStatusNotice(uic.fmt("agy mode: {s}", .{sess.mode.label()}));
+            state.setStatusNotice(uic.fmt("{s} mode: {s}", .{ sess.provider.cliName(), sess.mode.label() }));
         },
         .agy_cycle_effort => {
             const sess = state.activeAgySession();
             sess.cycleEffort();
-            state.setStatusNotice(uic.fmt("agy effort: {s}", .{sess.effort.label()}));
+            state.setStatusNotice(uic.fmt("{s} effort: {s}", .{ sess.provider.cliName(), sess.effort.label() }));
         },
         .agy_handoff_tui => state.handoffAgyToTerminal(),
+        .agy_preview_demo_transcript => {
+            state.doc.show_command_palette = false;
+            const slot = if (state.findAgentPaneSlot()) |p_slot| blk: {
+                if (state_mod.EditorState.isRightPaneSlot(p_slot)) state.doc.show_agent_panel = true;
+                state.setActivePaneSlot(p_slot);
+                uic.focused_id = state_mod.EditorState.editorWidgetIdForPane(p_slot);
+                const f_idx = state.paneActiveFile(p_slot).?;
+                break :blk state.ensureAgentSlot(state.workspaceFiles()[f_idx].agent_slot);
+            } else state.openOrCreateAgentInCurrentSplit().slot;
+            state.agent_sessions[slot].seedDemoShowcase(.rich_conversation, state.workspaceRoot());
+            state.setStatusNotice("Loaded demo agent transcript preview");
+            uic.invalidateWindow();
+            return;
+        },
+        .agy_preview_demo_question => {
+            state.doc.show_command_palette = false;
+            const slot = if (state.findAgentPaneSlot()) |p_slot| blk: {
+                if (state_mod.EditorState.isRightPaneSlot(p_slot)) state.doc.show_agent_panel = true;
+                state.setActivePaneSlot(p_slot);
+                uic.focused_id = state_mod.EditorState.editorWidgetIdForPane(p_slot);
+                const f_idx = state.paneActiveFile(p_slot).?;
+                break :blk state.ensureAgentSlot(state.workspaceFiles()[f_idx].agent_slot);
+            } else state.openOrCreateAgentInCurrentSplit().slot;
+            state.agent_sessions[slot].seedDemoShowcase(.pending_question, state.workspaceRoot());
+            state.setStatusNotice("Loaded demo agent question preview");
+            uic.invalidateWindow();
+            return;
+        },
+        .agent_switch_provider => {
+            const sess = state.activeAgySession();
+            state.switchAgentSessionProvider(sess, sess.provider.next());
+        },
         .new_agent_buffer => state.createAgentBuffer(false),
         .new_agent_side => state.createAgentBuffer(true),
+        .new_codex_agent_buffer => state.createAgentBufferWithProvider(false, .codex),
+        .new_codex_agent_side => state.createAgentBufferWithProvider(true, .codex),
         .new_terminal_buffer => state.createTerminalBuffer(false),
         .new_terminal_side => state.createTerminalBuffer(true),
         .open_markdown_preview => state.openMarkdownPreviewBuffer(false),
@@ -529,14 +831,40 @@ pub fn execute(
         .open_pdf_preview_side => state.openPdfPreviewBuffer(true),
         .open_git_diff_preview => state.openGitDiffPreviewBuffer(false),
         .open_git_diff_preview_side => state.openGitDiffPreviewBuffer(true),
+        .open_vcs_graph_preview => state.openVcsGraphPreviewBuffer(false),
+        .open_vcs_graph_preview_side => state.openVcsGraphPreviewBuffer(true),
         .open_app_preview => state.openAppPreviewBuffer(false),
         .open_app_preview_side => state.openAppPreviewBuffer(true),
         .select_app_preview_dylib => {
             state.openPaletteWithPrefix("app: ");
             return;
         },
+        .reload_app_preview => {
+            const slot = @min(state.activePaneIndex(), state_mod.MaxEditorPanes - 1);
+            _ = state.app_views[slot].triggerManualReload();
+            state.setStatusNotice("Reloaded preview app (state preserved)");
+        },
+        .reinitialize_app_preview => {
+            const slot = @min(state.activePaneIndex(), state_mod.MaxEditorPanes - 1);
+            _ = state.app_views[slot].triggerReinitialize();
+            state.setStatusNotice("Re-initialized preview app (cold restart: state reset)");
+        },
         .open_workspace_folder => {
             state.openWorkspacePrompt();
+            return;
+        },
+        .open_workspace_in_new_window => {
+            state.openWorkspaceInNewWindowPrompt();
+            return;
+        },
+        .new_window => {
+            state.doc.show_command_palette = false;
+            _ = state.createNewWindow("");
+            return;
+        },
+        .close_window => {
+            state.doc.show_command_palette = false;
+            state.closeWindow();
             return;
         },
         .refresh_workspace => state.refreshWorkspaceFiles(true),
@@ -618,20 +946,103 @@ pub fn execute(
             _ = state.plugins.ensureUserPluginsDirectoryExists();
             var dir_buf: [256:0]u8 = @splat(0);
             if (state.plugins.userPluginsDirectory(&dir_buf)) |dir_slice| {
-                const io = std.Options.debug_io;
-                var child = std.process.spawn(io, .{
-                    .argv = &.{ "open", dir_slice },
-                    .stdin = .ignore,
-                    .stdout = .ignore,
-                    .stderr = .ignore,
-                }) catch null;
-                if (child) |*c| _ = c.wait(io) catch null;
-                state.setStatusNotice("Opened ~/.lightning/plugins");
+                const plat = @import("platform");
+                if (comptime (plat.is_ios or plat.is_android)) {
+                    state.open_workspace_path.set(dir_slice);
+                    state.open_workspace_selected_idx = 0;
+                    state.show_open_workspace_prompt = true;
+                    state.setStatusNotice("Opened Documents/plugins");
+                } else {
+                    if (comptime @import("builtin").os.tag == .macos) {
+                        const io = std.Options.debug_io;
+                        var child = std.process.spawn(io, .{
+                            .argv = &.{ "open", dir_slice },
+                            .stdin = .ignore,
+                            .stdout = .ignore,
+                            .stderr = .ignore,
+                        }) catch null;
+                        if (child) |*c| _ = c.wait(io) catch null;
+                    }
+                    state.setStatusNotice("Opened ~/.lightning/plugins");
+                }
             }
         },
         .reload_all_plugins => {
             _ = state.plugins.scanAndReloadPlugins(state, true);
             state.setStatusNotice("Scanned plugins (~/.lightning/plugins, zig-out/plugins)");
+        },
+        .debug_open_panel => {
+            state.openDebugSidebar();
+        },
+        .debug_toggle_console => {
+            state.doc.show_command_palette = false;
+            if (!state.doc.show_bottom_panel or state.doc.bottom_panel_tab != 3) {
+                state.openDebugConsole();
+                if (active_bottom_tab) |tab| tab.* = 3;
+            } else {
+                state.doc.show_bottom_panel = false;
+                uic.focused_id = state.activeEditorWidgetId();
+            }
+            return;
+        },
+        .debug_start_continue => {
+            state.openDebugSidebar();
+            _ = state.plugins.dispatchCommandById(state, "lldb_debug.launch");
+        },
+        .debug_step_over => {
+            _ = state.plugins.dispatchCommandById(state, "lldb_debug.step_over");
+        },
+        .debug_step_into => {
+            _ = state.plugins.dispatchCommandById(state, "lldb_debug.step_into");
+        },
+        .debug_step_out => {
+            _ = state.plugins.dispatchCommandById(state, "lldb_debug.step_out");
+        },
+        .debug_restart => {
+            _ = state.plugins.dispatchCommandById(state, "lldb_debug.restart");
+        },
+        .debug_stop => {
+            _ = state.plugins.dispatchCommandById(state, "lldb_debug.stop");
+        },
+        .debug_toggle_breakpoint => {
+            if (state.activeFileIndex()) |f_idx| {
+                const wf = state.workspaceFiles()[f_idx];
+                const line_1based: u32 = @intCast(state.buffers[f_idx].cursorLineCol().line);
+                const added = state.plugins.toggleBreakpoint(wf.path, line_1based);
+                state.setStatusNotice(uic.fmt("{s} breakpoint at {s}:{d} ({d} total)", .{
+                    if (added) "Set" else "Cleared",
+                    wf.name,
+                    line_1based,
+                    state.plugins.breakpoint_count,
+                }));
+            } else {
+                const line_1based: u32 = @intCast(state.scratch_buf.cursorLineCol().line);
+                const added = state.plugins.toggleBreakpoint("*scratch*", line_1based);
+                state.setStatusNotice(uic.fmt("{s} breakpoint at *scratch*:{d} ({d} total)", .{
+                    if (added) "Set" else "Cleared",
+                    line_1based,
+                    state.plugins.breakpoint_count,
+                }));
+            }
+            uic.invalidateWindow();
+        },
+        .debug_reset_halt => {
+            _ = state.plugins.dispatchCommandById(state, "lldb_debug.reset_halt");
+        },
+        .debug_flash_firmware => {
+            _ = state.plugins.dispatchCommandById(state, "lldb_debug.flash");
+        },
+        .debug_preview_demo_local => {
+            state.openDebugSidebar();
+            state.openDebugConsole();
+            if (active_bottom_tab) |tab| tab.* = 3;
+            _ = state.plugins.dispatchCommandById(state, "lldb_debug.demo_local");
+        },
+        .debug_preview_demo_embedded => {
+            state.openDebugSidebar();
+            state.openDebugConsole();
+            if (active_bottom_tab) |tab| tab.* = 3;
+            _ = state.plugins.dispatchCommandById(state, "lldb_debug.demo_embedded");
         },
         .run_build_task => {
             tasks_mod.runBuildTask(state, active_bottom_tab);
@@ -1065,6 +1476,434 @@ test "commands: vscode-like keybinding system and Command+Shift+B build executio
     const dispatched_custom = dispatchGlobalShortcuts(state, &bottom_tab);
     try std.testing.expect(dispatched_custom);
 }
+
+test "commands: reload_app_preview and reinitialize_app_preview execution and shortcuts" {
+    const platform = @import("platform");
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{ .width = 1280.0, .height = 800.0 };
+    pctx.bindHostStores(&store, &snap);
+
+    const state = try std.testing.allocator.create(EditorState);
+    defer std.testing.allocator.destroy(state);
+    state.* = .{
+        .frame_arena = std.heap.ArenaAllocator.init(std.testing.allocator),
+        .fonts = undefined,
+        .ui_ctx = undefined,
+    };
+    state.initResources(&pctx);
+    defer state.deinitResources();
+
+    // Verify commands exist in registry with correct shortcuts
+    var found_reload: ?CommandSpec = null;
+    var found_reinit: ?CommandSpec = null;
+    for (COMMANDS) |spec| {
+        if (spec.id == .reload_app_preview) found_reload = spec;
+        if (spec.id == .reinitialize_app_preview) found_reinit = spec;
+    }
+    try std.testing.expect(found_reload != null);
+    try std.testing.expect(found_reinit != null);
+    try std.testing.expectEqualStrings("Cmd+R", found_reload.?.shortcut_display);
+    try std.testing.expectEqualStrings("Cmd+Shift+R", found_reinit.?.shortcut_display);
+
+    // Initialize simulator state in active pane
+    const active_pane = state.activePaneIndex();
+    state.app_views[active_pane].init(std.testing.allocator, &pctx);
+    state.app_views[active_pane].setDylibPath("dummy.dylib");
+    _ = state.app_views[active_pane].sub_ctx.useState(u32, "test_counter", 99);
+    state.app_views[active_pane].sub_snapshot_buf.?.write("snapshot data");
+
+    // Execute reload command
+    execute(state, .reload_app_preview, false, null);
+    try std.testing.expectEqualStrings("Reloaded preview app (state preserved)", state.status_notice.slice());
+
+    // Execute re-initialize command
+    execute(state, .reinitialize_app_preview, false, null);
+    try std.testing.expectEqualStrings("Re-initialized preview app (cold restart: state reset)", state.status_notice.slice());
+    try std.testing.expectEqual(@as(usize, 0), state.app_views[active_pane].sub_ctx.stateEntryCount());
+    try std.testing.expectEqualStrings("", state.app_views[active_pane].sub_snapshot_buf.?.slice());
+}
+
+test "commands: Cmd+N (new_window), Shift+Cmd+N (open_workspace_in_new_window), and Shift+Cmd+W (close_window) dispatch" {
+    const platform = @import("platform");
+
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+
+    const Stub = struct {
+        var last_win_action: u32 = 0;
+        fn pickFolder(_: [*]u8, _: usize) callconv(.c) usize {
+            return 0;
+        }
+        fn onWindowAction(action: u32, _: f32, _: f32) callconv(.c) void {
+            last_win_action = action;
+        }
+    };
+    Stub.last_win_action = 0;
+
+    var pctx = platform.PlatformContext{
+        .width = 1280.0,
+        .height = 800.0,
+        .host_pick_folder = Stub.pickFolder,
+        .host_window_action = Stub.onWindowAction,
+    };
+    pctx.bindHostStores(&store, &snap);
+
+    const state = try std.testing.allocator.create(EditorState);
+    defer std.testing.allocator.destroy(state);
+    state.* = .{
+        .frame_arena = std.heap.ArenaAllocator.init(std.testing.allocator),
+        .fonts = undefined,
+        .ui_ctx = undefined,
+    };
+    state.initResources(&pctx);
+    defer state.deinitResources();
+
+    var orig_ws_buf: [256]u8 = undefined;
+    const orig_ws_len = @min(state.workspaceRoot().len, orig_ws_buf.len);
+    @memcpy(orig_ws_buf[0..orig_ws_len], state.workspaceRoot()[0..orig_ws_len]);
+    const orig_ws = orig_ws_buf[0..orig_ws_len];
+
+    // 1. Verify KeybindingManager resolves distinct non-shadowing shortcuts
+    const kb_new = state.keybindings.findBindingForCommand(.new_window).?;
+    const kb_open_new = state.keybindings.findBindingForCommand(.open_workspace_in_new_window).?;
+    const kb_close_win = state.keybindings.findBindingForCommand(.close_window).?;
+    const kb_close_tab = state.keybindings.findBindingForCommand(.close_active_tab).?;
+    try std.testing.expectEqual(platform.KeyCode.key_n, kb_new.chord.first.key);
+    try std.testing.expect(!kb_new.chord.first.shift);
+    try std.testing.expectEqual(platform.KeyCode.key_n, kb_open_new.chord.first.key);
+    try std.testing.expect(kb_open_new.chord.first.shift);
+    try std.testing.expectEqual(platform.KeyCode.key_w, kb_close_win.chord.first.key);
+    try std.testing.expect(kb_close_win.chord.first.shift);
+    try std.testing.expectEqual(platform.KeyCode.key_w, kb_close_tab.chord.first.key);
+    try std.testing.expect(!kb_close_tab.chord.first.shift);
+
+    platform.enableTestNewWindowCapture(true);
+    defer platform.enableTestNewWindowCapture(false);
+
+    // 2. Cmd+N dispatches .new_window with an empty workspace without mutating active window
+    state.ui_ctx.pass = .input;
+    const cmd_n_ev = [_]platform.KeyEvent{.{ .key = .key_n, .cmd = true, .shift = false }};
+    state.ui_ctx.key_events = &cmd_n_ev;
+    try std.testing.expect(dispatchGlobalShortcuts(state, null));
+    try std.testing.expectEqual(@as(usize, 1), platform.getTestNewWindowCount());
+    try std.testing.expectEqualStrings("", platform.getLastTestNewWindowWorkspace());
+    try std.testing.expectEqualStrings(orig_ws, state.workspaceRoot());
+
+    // 3. Shift+Cmd+N picks a workspace folder and opens it in a new window while keeping original window unchanged
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    var tmp_abs_buf: [512]u8 = undefined;
+    const tmp_abs_len = try std.Io.Dir.realPathFile(tmp_dir.dir, std.testing.io, ".", &tmp_abs_buf);
+    const tmp_abs = tmp_abs_buf[0..tmp_abs_len];
+
+    platform.setTestPickedFolder(tmp_abs);
+    defer platform.setTestPickedFolder(null);
+
+    const shift_cmd_n_ev = [_]platform.KeyEvent{.{ .key = .key_n, .cmd = true, .shift = true }};
+    state.ui_ctx.key_events = &shift_cmd_n_ev;
+    try std.testing.expect(dispatchGlobalShortcuts(state, null));
+    state.ui_ctx.pass = .input;
+    state.pollWorkspaceWatch();
+    try std.testing.expectEqual(@as(usize, 2), platform.getTestNewWindowCount());
+    try std.testing.expectEqualStrings(tmp_abs, platform.getLastTestNewWindowWorkspace());
+    try std.testing.expectEqualStrings(orig_ws, state.workspaceRoot());
+
+    // 4. Cmd+W closes the active tab (does NOT trigger ActionCloseWindow), while Shift+Cmd+W closes window
+    if (state.fileCount() > 0) {
+        state.openFile(0);
+    }
+    Stub.last_win_action = 0;
+    const cmd_w_ev = [_]platform.KeyEvent{.{ .key = .key_w, .cmd = true, .shift = false }};
+    state.ui_ctx.key_events = &cmd_w_ev;
+    try std.testing.expect(dispatchGlobalShortcuts(state, null));
+    try std.testing.expectEqual(@as(u32, 0), Stub.last_win_action);
+
+    const shift_cmd_w_ev = [_]platform.KeyEvent{.{ .key = .key_w, .cmd = true, .shift = true }};
+    state.ui_ctx.key_events = &shift_cmd_w_ev;
+    try std.testing.expect(dispatchGlobalShortcuts(state, null));
+    try std.testing.expectEqual(platform.PlatformContext.ActionCloseWindow, Stub.last_win_action);
+}
+
+test "commands: Cmd+L focuses agent prompt, Shift+Cmd+L sends selection, and demo preview commands seed showcase" {
+    const platform = @import("platform");
+    const skia = @import("skia");
+    const modals = @import("views/modals.zig");
+
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{ .width = 1280.0, .height = 800.0 };
+    pctx.bindHostStores(&store, &snap);
+
+    const state = try std.testing.allocator.create(EditorState);
+    defer std.testing.allocator.destroy(state);
+    state.* = .{
+        .frame_arena = std.heap.ArenaAllocator.init(std.testing.allocator),
+        .fonts = undefined,
+        .ui_ctx = undefined,
+    };
+    state.initResources(&pctx);
+    defer state.deinitResources();
+
+    // 1. KeybindingManager resolves Cmd+L -> agy_focus_prompt and Shift+Cmd+L -> agy_send_selection_or_file
+    const kb_focus = state.keybindings.findBindingForCommand(.agy_focus_prompt).?;
+    try std.testing.expectEqual(platform.KeyCode.key_l, kb_focus.chord.first.key);
+    try std.testing.expect(kb_focus.chord.first.cmd);
+    try std.testing.expect(!kb_focus.chord.first.shift);
+
+    const kb_send = state.keybindings.findBindingForCommand(.agy_send_selection_or_file).?;
+    try std.testing.expectEqual(platform.KeyCode.key_l, kb_send.chord.first.key);
+    try std.testing.expect(kb_send.chord.first.cmd);
+    try std.testing.expect(kb_send.chord.first.shift);
+
+    try std.testing.expectEqualStrings("agent.focusPrompt", keybindings_mod.commandToVSCodeId(.agy_focus_prompt));
+    try std.testing.expectEqual(CommandId.agy_focus_prompt, keybindings_mod.vsCodeIdToCommand("agent.focusPrompt").?);
+    try std.testing.expectEqual(CommandId.agy_preview_demo_transcript, keybindings_mod.vsCodeIdToCommand("agent.previewDemoTranscript").?);
+    try std.testing.expectEqual(CommandId.agy_preview_demo_question, keybindings_mod.vsCodeIdToCommand("agent.previewDemoQuestion").?);
+
+    // 2. Dispatching Cmd+L opens an agent buffer in the current split and focuses it (without opening the right panel)
+    state.doc.show_agent_panel = false;
+    state.doc.right_panel_active = false;
+    state.ui_ctx.pass = .input;
+    const cmd_l_ev = [_]platform.KeyEvent{.{ .key = .key_l, .cmd = true, .shift = false }};
+    state.ui_ctx.key_events = &cmd_l_ev;
+    try std.testing.expect(dispatchGlobalShortcuts(state, null));
+    try std.testing.expect(!state.doc.show_agent_panel);
+    try std.testing.expect(state.findAgentPaneSlot() != null);
+    try std.testing.expectEqual(state.activeEditorWidgetId(), state.ui_ctx.focused_id);
+
+    // 3. Dispatching Shift+Cmd+L executes .agy_send_selection_or_file (without shadowing by Cmd+L)
+    if (state.fileCount() > 0) state.openFileInPane(0, 0);
+    state.activeAgySession().prompt_history_count = 0;
+    const shift_cmd_l_ev = [_]platform.KeyEvent{.{ .key = .key_l, .cmd = true, .shift = true }};
+    state.ui_ctx.key_events = &shift_cmd_l_ev;
+    try std.testing.expect(dispatchGlobalShortcuts(state, null));
+    try std.testing.expect(state.activeAgySession().promptHistoryAt(0) != null);
+    try std.testing.expect(std.mem.indexOf(u8, state.activeAgySession().promptHistoryAt(0).?, "Review and explain this code.") != null);
+
+    // 4. Demo preview commands populate activeAgySession and open agent in current split
+    state.doc.show_agent_panel = false;
+    state.setActivePaneSlot(0);
+    execute(state, .agy_preview_demo_transcript, true, null);
+    try std.testing.expect(!state.doc.show_agent_panel);
+    try std.testing.expectEqual(@as(u64, 18420), state.activeAgySession().usage.total_tokens);
+    try std.testing.expect(state.activeAgySession().chatEntries().len >= 7);
+
+    state.doc.show_agent_panel = false;
+    state.setActivePaneSlot(0);
+    execute(state, .agy_preview_demo_question, true, null);
+    try std.testing.expect(!state.doc.show_agent_panel);
+    try std.testing.expect(state.activeAgySession().pending_question.active);
+    try std.testing.expectEqual(@as(usize, 2), state.activeAgySession().pending_question.question_count);
+
+    // 5. Command palette & Find bar render cleanly in 2-phase pass without crashing
+    const surface = try skia.Surface.initRasterN32Premul(800, 600);
+    defer surface.deinit();
+    state.doc.show_command_palette = true;
+    state.setPaletteQuery("> Preview Demo");
+    state.ui_ctx.beginPass(.input, state.frame_arena.allocator(), surface.canvas(), skia.Rect.xywh(0, 0, 800, 600), 0, 0, false, false, false);
+    modals.buildCommandPaletteOverlay(state, skia.Rect.xywh(120, 48, 560, 260));
+    state.ui_ctx.endPass();
+    state.ui_ctx.beginPass(.paint, state.frame_arena.allocator(), surface.canvas(), skia.Rect.xywh(0, 0, 800, 600), 0, 0, false, false, false);
+    modals.buildCommandPaletteOverlay(state, skia.Rect.xywh(120, 48, 560, 260));
+    state.ui_ctx.endPass();
+}
+
+test "commands: debug category, 13 debug commands, unique shortcuts, and dispatch" {
+    const platform = @import("platform");
+
+    try std.testing.expectEqualStrings("Debug", Category.debug.label());
+
+    // 1. Verify no duplicate shortcuts exist across the entire COMMANDS table
+    for (COMMANDS, 0..) |a, i| {
+        const sc_a = a.shortcut orelse continue;
+        for (COMMANDS[i + 1 ..]) |b| {
+            const sc_b = b.shortcut orelse continue;
+            const same = (sc_a.key == sc_b.key and
+                sc_a.cmd == sc_b.cmd and
+                sc_a.ctrl == sc_b.ctrl and
+                sc_a.alt == sc_b.alt and
+                sc_a.shift == sc_b.shift and
+                sc_a.cmd_or_ctrl == sc_b.cmd_or_ctrl);
+            try std.testing.expect(!same);
+        }
+    }
+
+    const debug_ids = [_]CommandId{
+        .debug_open_panel,
+        .debug_toggle_console,
+        .debug_start_continue,
+        .debug_step_over,
+        .debug_step_into,
+        .debug_step_out,
+        .debug_restart,
+        .debug_stop,
+        .debug_toggle_breakpoint,
+        .debug_reset_halt,
+        .debug_flash_firmware,
+        .debug_preview_demo_local,
+        .debug_preview_demo_embedded,
+    };
+    for (debug_ids) |did| {
+        var found: ?CommandSpec = null;
+        for (COMMANDS) |spec| {
+            if (spec.id == did) {
+                found = spec;
+                break;
+            }
+        }
+        try std.testing.expect(found != null);
+        try std.testing.expectEqual(Category.debug, found.?.category);
+        const vscode_id = keybindings_mod.commandToVSCodeId(did);
+        try std.testing.expectEqual(did, keybindings_mod.vsCodeIdToCommand(vscode_id).?);
+    }
+
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{ .width = 1280.0, .height = 800.0 };
+    pctx.bindHostStores(&store, &snap);
+
+    const state = try std.testing.allocator.create(EditorState);
+    defer std.testing.allocator.destroy(state);
+    state.* = .{
+        .frame_arena = std.heap.ArenaAllocator.init(std.testing.allocator),
+        .fonts = undefined,
+        .ui_ctx = undefined,
+    };
+    state.initResources(&pctx);
+    defer state.deinitResources();
+
+    const DbgMock = struct {
+        var last_cmd_buf: [64]u8 = @splat(0);
+        var last_cmd_len: usize = 0;
+        var count: usize = 0;
+
+        fn reset() void {
+            last_cmd_len = 0;
+            count = 0;
+        }
+
+        fn onCommand(_: *platform.plugin_sdk.PluginContext, cmd_id: []const u8) void {
+            count += 1;
+            const n = @min(cmd_id.len, last_cmd_buf.len);
+            @memcpy(last_cmd_buf[0..n], cmd_id[0..n]);
+            last_cmd_len = n;
+        }
+
+        fn renderSidebar(_: *platform.plugin_sdk.PluginContext) void {}
+        fn renderBottom(_: *platform.plugin_sdk.PluginContext) void {}
+    };
+    DbgMock.reset();
+
+    const dbg_desc = platform.plugin_sdk.createPluginDescriptor(.{
+        .id = "lldb_debug.debugger",
+        .display_name = "Mock LLDB Debugger",
+        .sidebar_icon = .debug,
+        .debug_extensions = ".zig,.c",
+        .on_command = DbgMock.onCommand,
+        .render_sidebar = DbgMock.renderSidebar,
+        .render_bottom_panel = DbgMock.renderBottom,
+    });
+    const dbg_idx = state.plugins.registerStaticPlugin(state, dbg_desc).?;
+
+    // 2. Shift+Cmd+D opens Debug Sidebar
+    state.doc.show_sidebar = false;
+    state.doc.active_sidebar_view = 0;
+    state.ui_ctx.pass = .input;
+    const shift_cmd_d = [_]platform.KeyEvent{.{ .key = .key_d, .cmd = true, .shift = true }};
+    state.ui_ctx.key_events = &shift_cmd_d;
+    try std.testing.expect(dispatchGlobalShortcuts(state, null));
+    try std.testing.expect(state.doc.show_sidebar);
+    try std.testing.expectEqual(@as(u8, @intCast(3 + dbg_idx)), state.doc.active_sidebar_view);
+
+    // 3. Shift+Cmd+Y toggles Bottom Panel tab 3 (Debug Console)
+    state.doc.show_bottom_panel = false;
+    state.doc.bottom_panel_tab = 0;
+    const shift_cmd_y = [_]platform.KeyEvent{.{ .key = .key_y, .cmd = true, .shift = true }};
+    state.ui_ctx.key_events = &shift_cmd_y;
+    try std.testing.expect(dispatchGlobalShortcuts(state, &state.doc.bottom_panel_tab));
+    try std.testing.expect(state.doc.show_bottom_panel);
+    try std.testing.expectEqual(@as(u8, 3), state.doc.bottom_panel_tab);
+
+    try std.testing.expect(dispatchGlobalShortcuts(state, &state.doc.bottom_panel_tab));
+    try std.testing.expect(!state.doc.show_bottom_panel);
+
+    // 4. F5, Shift+F5, F10, F11, Shift+F11 dispatch to debugger plugin when editor is focused
+    state.doc.show_sidebar = false;
+    const f5_ev = [_]platform.KeyEvent{.{ .key = .f5 }};
+    state.ui_ctx.key_events = &f5_ev;
+    try std.testing.expect(dispatchGlobalShortcuts(state, null));
+    try std.testing.expect(state.doc.show_sidebar);
+    try std.testing.expectEqualStrings("lldb_debug.launch", DbgMock.last_cmd_buf[0..DbgMock.last_cmd_len]);
+
+    const f10_ev = [_]platform.KeyEvent{.{ .key = .f10 }};
+    state.ui_ctx.key_events = &f10_ev;
+    try std.testing.expect(dispatchGlobalShortcuts(state, null));
+    try std.testing.expectEqualStrings("lldb_debug.step_over", DbgMock.last_cmd_buf[0..DbgMock.last_cmd_len]);
+
+    const f11_ev = [_]platform.KeyEvent{.{ .key = .f11 }};
+    state.ui_ctx.key_events = &f11_ev;
+    try std.testing.expect(dispatchGlobalShortcuts(state, null));
+    try std.testing.expectEqualStrings("lldb_debug.step_into", DbgMock.last_cmd_buf[0..DbgMock.last_cmd_len]);
+
+    const shift_f11_ev = [_]platform.KeyEvent{.{ .key = .f11, .shift = true }};
+    state.ui_ctx.key_events = &shift_f11_ev;
+    try std.testing.expect(dispatchGlobalShortcuts(state, null));
+    try std.testing.expectEqualStrings("lldb_debug.step_out", DbgMock.last_cmd_buf[0..DbgMock.last_cmd_len]);
+
+    const shift_f5_ev = [_]platform.KeyEvent{.{ .key = .f5, .shift = true }};
+    state.ui_ctx.key_events = &shift_f5_ev;
+    try std.testing.expect(dispatchGlobalShortcuts(state, null));
+    try std.testing.expectEqualStrings("lldb_debug.stop", DbgMock.last_cmd_buf[0..DbgMock.last_cmd_len]);
+
+    // 5. Execute remaining debug commands (restart, reset_halt, flash, demo_local, demo_embedded, toggle_breakpoint)
+    execute(state, .debug_restart, true, null);
+    try std.testing.expectEqualStrings("lldb_debug.restart", DbgMock.last_cmd_buf[0..DbgMock.last_cmd_len]);
+
+    execute(state, .debug_reset_halt, true, null);
+    try std.testing.expectEqualStrings("lldb_debug.reset_halt", DbgMock.last_cmd_buf[0..DbgMock.last_cmd_len]);
+
+    execute(state, .debug_flash_firmware, true, null);
+    try std.testing.expectEqualStrings("lldb_debug.flash", DbgMock.last_cmd_buf[0..DbgMock.last_cmd_len]);
+
+    state.doc.show_sidebar = false;
+    state.doc.show_bottom_panel = false;
+    state.doc.bottom_panel_tab = 0;
+    execute(state, .debug_preview_demo_local, true, &state.doc.bottom_panel_tab);
+    try std.testing.expect(state.doc.show_sidebar);
+    try std.testing.expect(state.doc.show_bottom_panel);
+    try std.testing.expectEqual(@as(u8, 3), state.doc.bottom_panel_tab);
+    try std.testing.expectEqualStrings("lldb_debug.demo_local", DbgMock.last_cmd_buf[0..DbgMock.last_cmd_len]);
+
+    state.doc.show_sidebar = false;
+    state.doc.show_bottom_panel = false;
+    state.doc.bottom_panel_tab = 0;
+    execute(state, .debug_preview_demo_embedded, true, &state.doc.bottom_panel_tab);
+    try std.testing.expect(state.doc.show_sidebar);
+    try std.testing.expect(state.doc.show_bottom_panel);
+    try std.testing.expectEqual(@as(u8, 3), state.doc.bottom_panel_tab);
+    try std.testing.expectEqualStrings("lldb_debug.demo_embedded", DbgMock.last_cmd_buf[0..DbgMock.last_cmd_len]);
+
+    // Toggle breakpoint on active buffer cursor line
+    state.plugins.clearBreakpoints();
+    state.openScratchInActivePane();
+    state.scratch_buf.setText("line1\nline2\nline3\n");
+    state.scratch_buf.jumpToLine(2);
+    execute(state, .debug_toggle_breakpoint, true, null);
+    try std.testing.expectEqual(@as(usize, 1), state.plugins.breakpoint_count);
+    try std.testing.expectEqual(@as(u32, 2), state.plugins.breakpoints[0].line);
+    execute(state, .debug_toggle_breakpoint, true, null);
+    try std.testing.expectEqual(@as(usize, 0), state.plugins.breakpoint_count);
+}
+
 
 
 

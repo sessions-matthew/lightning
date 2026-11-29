@@ -84,7 +84,20 @@ pub const DiffViewResult = struct {
     open_file_requested: bool = false,
     stage_toggle_requested: bool = false,
     refresh_requested: bool = false,
+    clear_file_filter_requested: bool = false,
+    select_file_requested: bool = false,
+    selected_file_path: [80]u8 = @splat(0),
+    selected_file_path_len: u8 = 0,
     clicked_new_line: ?usize = null,
+
+    pub fn setSelectedFile(self: *DiffViewResult, s: []const u8) void {
+        const n = @min(s.len, self.selected_file_path.len);
+        @memcpy(self.selected_file_path[0..n], s[0..n]);
+        self.selected_file_path_len = @intCast(n);
+    }
+    pub fn selectedFileSlice(self: *const DiffViewResult) []const u8 {
+        return self.selected_file_path[0..self.selected_file_path_len];
+    }
 };
 
 pub const ParsedDiff = struct {
@@ -167,9 +180,27 @@ pub fn parseUnifiedDiff(diff_text: []const u8, out: *ParsedDiff) void {
             continue;
         }
 
+        if (std.mem.startsWith(u8, line, "+++ ")) {
+            in_hunk = false;
+            const prev_is_file_hdr = (out.line_count > 0 and out.lines[out.line_count - 1].kind == .file_header and !std.mem.startsWith(u8, out.lines[out.line_count - 1].text, "Date:"));
+            if (!prev_is_file_hdr) {
+                var header_label = line["+++ ".len..];
+                if (std.mem.startsWith(u8, header_label, "b/")) {
+                    header_label = header_label[2..];
+                }
+                out.lines[out.line_count] = .{
+                    .kind = .file_header,
+                    .old_line = 0,
+                    .new_line = 0,
+                    .text = header_label,
+                };
+                out.line_count += 1;
+            }
+            continue;
+        }
+
         if (std.mem.startsWith(u8, line, "index ") or
             std.mem.startsWith(u8, line, "--- ") or
-            std.mem.startsWith(u8, line, "+++ ") or
             std.mem.startsWith(u8, line, "new file mode ") or
             std.mem.startsWith(u8, line, "deleted file mode "))
         {
@@ -453,6 +484,11 @@ pub fn renderDiffViewer(
             if (uic.btn(stage_btn_label, .{ .w = .pixels(stage_w), .h = 24 })) {
                 result.stage_toggle_requested = true;
             }
+        } else if (std.mem.indexOf(u8, opts.title, " @ ") != null) {
+            const all_w: f32 = if (compact_bar) 56.0 else 72.0;
+            if (uic.btn("All Files##diff_all_commit_btn", .{ .w = .pixels(all_w), .h = 24 })) {
+                result.clear_file_filter_requested = true;
+            }
         }
 
         if (uic.btn("↺##diff_refresh_btn", .{ .w = .pixels(24), .h = 24 })) {
@@ -508,6 +544,9 @@ pub fn renderDiffViewer(
                 if (clicked_gutter and ln > 0) {
                     result.open_file_requested = true;
                     result.clicked_new_line = ln;
+                } else if (resolveRowFileHeaderPath(parsed, view_state.mode, clicked_row)) |fh_path| {
+                    result.select_file_requested = true;
+                    result.setSelectedFile(fh_path);
                 }
                 uic.markDirty(canvas_rect);
                 uic.invalidateWindow();
@@ -551,6 +590,27 @@ pub fn renderDiffViewer(
     }
 
     return result;
+}
+
+fn resolveRowFileHeaderPath(parsed: *const ParsedDiff, mode: DiffViewMode, row_idx: usize) ?[]const u8 {
+    const hdr_text: []const u8 = if (mode == .unified) blk: {
+        if (row_idx >= parsed.line_count) return null;
+        const dl = parsed.lines[row_idx];
+        if (dl.kind != .file_header) return null;
+        break :blk dl.text;
+    } else blk: {
+        if (row_idx >= parsed.split_row_count) return null;
+        const sr = parsed.split_rows[row_idx];
+        if (!sr.is_header or sr.header_kind != .file_header) return null;
+        break :blk sr.header_text;
+    };
+    if (std.mem.startsWith(u8, hdr_text, "commit ") or
+        std.mem.startsWith(u8, hdr_text, "Author:") or
+        std.mem.startsWith(u8, hdr_text, "Date:"))
+    {
+        return null;
+    }
+    return hdr_text;
 }
 
 fn resolveRowNewLine(parsed: *const ParsedDiff, mode: DiffViewMode, row_idx: usize) usize {

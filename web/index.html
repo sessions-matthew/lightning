@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Lightning Editor (WebAssembly)</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="lightning-root">
+    <canvas id="lightning-canvas" tabindex="0"></canvas>
+    <div id="loading-overlay">
+      <div class="loader-card">
+        <div class="spinner"></div>
+        <div class="loader-title">Lightning</div>
+        <div id="loader-status" class="loader-sub">Loading WebAssembly + Skia...</div>
+      </div>
+    </div>
+    <div id="drop-banner" class="hidden">Drop a <code>.wasm</code> plugin module to hot-load it live</div>
+  </div>
+  <script src="lightning_web.js"></script>
+  <script async src="lightning_engine.js"></script>
+</body>
+</html>

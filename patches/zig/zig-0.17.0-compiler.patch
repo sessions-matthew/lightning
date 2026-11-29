@@ -1,0 +1,442 @@
+diff -ruN zig_src_orig/Compilation.zig zig_src_target/Compilation.zig
+--- zig_src_orig/Compilation.zig	2026-10-01 15:02:31
++++ zig_src_target/Compilation.zig	2026-11-17 21:13:14
+@@ -1791,7 +1791,7 @@
+                 .llvm_only => true,
+             };
+             if (have_zcu and (!need_llvm or use_llvm)) {
+-                if (output_mode == .Obj) break :s .zcu;
++                if (output_mode == .Obj or target.ofmt == .wasm) break :s .zcu;
+             }
+             if (need_llvm and !build_options.have_llvm) break :s .none; // impossible to build without llvm
+             if (is_exe_or_dyn_lib) break :s .lib;
+diff -ruN zig_src_orig/Zcu/PerThread.zig zig_src_target/Zcu/PerThread.zig
+--- zig_src_orig/Zcu/PerThread.zig	2026-10-01 15:02:31
++++ zig_src_target/Zcu/PerThread.zig	2026-11-17 20:37:45
+@@ -71,7 +71,9 @@
+     threadlocal var recursive_tid: Id = undefined;
+ 
+     pub fn allocate(arena: Allocator, n: usize) Allocator.Error!void {
+-        assert(available_tids.items.len == 0);
++        available_tids = .empty;
++        tid_mutex = .init;
++        tid_cond = .init;
+         try available_tids.ensureTotalCapacityPrecise(arena, n - 1);
+         for (1..n) |tid| available_tids.appendAssumeCapacity(@fromBackingInt(@intCast(tid)));
+         switch (build_options.io_mode) {
+diff -ruN zig_src_orig/codegen/x86_64/Encoding.zig zig_src_target/codegen/x86_64/Encoding.zig
+--- zig_src_orig/codegen/x86_64/Encoding.zig	2026-10-01 15:02:32
++++ zig_src_target/codegen/x86_64/Encoding.zig	2026-11-17 21:55:18
+@@ -168,7 +168,7 @@
+             .vex_256_w0, .vex_256_w1, .vex_256_wig => "256",
+             .vex_lig_w0, .vex_lig_w1, .vex_lig_wig => "LIG",
+             .vex_lz_w0, .vex_lz_w1, .vex_lz_wig => "LZ",
+-            else => unreachable,
++            else => "?",
+         });
+ 
+         switch (opc[0]) {
+@@ -187,7 +187,7 @@
+             .vex_128_w0, .vex_256_w0, .vex_lig_w0, .vex_lz_w0 => "0",
+             .vex_128_w1, .vex_256_w1, .vex_lig_w1, .vex_lz_w1 => "1",
+             .vex_128_wig, .vex_256_wig, .vex_lig_wig, .vex_lz_wig => "IG",
+-            else => unreachable,
++            else => "?",
+         });
+ 
+         try writer.writeByte(' ');
+@@ -200,14 +200,14 @@
+             const op = switch (encoding.data.op_en) {
+                 .o, .oz, .oi => encoding.data.ops[0],
+                 .zo => encoding.data.ops[1],
+-                else => unreachable,
++                else => .none,
+             };
+             const tag = switch (op) {
+                 .r8 => "rb",
+                 .r16 => "rw",
+                 .r32 => "rd",
+                 .r64 => "rd",
+-                else => unreachable,
++                else => "?",
+             };
+             try writer.print("+{s} ", .{tag});
+         },
+@@ -223,13 +223,13 @@
+                     .zi, .oi, .mi => encoding.data.ops[1],
+                     .rmi, .mri, .vmi => encoding.data.ops[2],
+                     .rvmi => encoding.data.ops[3],
+-                    else => unreachable,
++                    else => break,
+                 },
+                 1 => switch (encoding.data.op_en) {
+                     .ii => encoding.data.ops[1],
+                     else => break,
+                 },
+-                else => unreachable,
++                else => break,
+             };
+             const tag = switch (op) {
+                 .imm8, .imm8s => "ib",
+@@ -239,7 +239,7 @@
+                 .rel8 => "cb",
+                 .rel16 => "cw",
+                 .rel32 => "cd",
+-                else => unreachable,
++                else => "?",
+             };
+             try writer.print("{s} ", .{tag});
+         },
+diff -ruN zig_src_orig/link/Coff.zig zig_src_target/link/Coff.zig
+--- zig_src_orig/link/Coff.zig	2026-10-01 15:02:31
++++ zig_src_target/link/Coff.zig	2026-11-17 21:16:21
+@@ -4308,13 +4308,6 @@
+             },
+             .WEAK_EXTERNAL => switch (symbol.section_number) {
+                 .UNDEFINED => {
+-                    if (symbol.value != 0)
+-                        return diags.failParse(
+-                            path,
+-                            "invalid value {d} for weak external symbol 0x{x}",
+-                            .{ symbol.value, symbol_i },
+-                        );
+-
+                     var weak_external: std.coff.WeakExternalDefinition = undefined;
+                     @memcpy(std.mem.asBytes(&weak_external)[0..symbol_size], aux_symbols[0..symbol_size]);
+                     if (target_endian != native_endian)
+@@ -5752,11 +5745,7 @@
+     };
+     defer members.deinit();
+ 
+-    const lib_sub_path = try std.fs.path.join(gpa, &.{
+-        std.fs.path.dirname(coff.base.emit.sub_path) orelse "",
+-        implib_file,
+-    });
+-    defer gpa.free(lib_sub_path);
++    const lib_sub_path = implib_file;
+ 
+     const lib_final_file = try coff.base.emit.root_dir.handle.createFile(io, lib_sub_path, .{ .truncate = true });
+     defer lib_final_file.close(io);
+diff -ruN zig_src_orig/link/Wasm/Archive.zig zig_src_target/link/Wasm/Archive.zig
+--- zig_src_orig/link/Wasm/Archive.zig	2026-10-01 15:02:31
++++ zig_src_target/link/Wasm/Archive.zig	2026-11-17 21:05:30
+@@ -121,12 +121,12 @@
+     }
+ 
+     const long_file_names: RelativeSlice = s: {
++        if (pos + @sizeOf(Header) > file_contents.len) break :s .{ .off = 0, .len = 0 };
+         const sub_header = mem.bytesAsValue(Header, file_contents[pos..][0..@sizeOf(Header)]);
++        if (!mem.eql(u8, &sub_header.fmag, ARFMAG)) break :s .{ .off = 0, .len = 0 };
++        if (!mem.eql(u8, sub_header.name[0..2], "//")) break :s .{ .off = 0, .len = 0 };
+         pos += @sizeOf(Header);
+-
+-        if (!mem.eql(u8, &header.fmag, ARFMAG)) return error.BadHeaderDelimiter;
+-        if (!mem.eql(u8, sub_header.name[0..2], "//")) return error.MissingTableName;
+-        const table_size = try sub_header.parsedSize();
++        const table_size = sub_header.parsedSize() catch break :s .{ .off = 0, .len = 0 };
+ 
+         break :s .{
+             .off = @intCast(pos),
+diff -ruN zig_src_orig/link.zig zig_src_target/link.zig
+--- zig_src_orig/link.zig	2026-10-01 15:02:31
++++ zig_src_target/link.zig	2026-11-17 21:05:49
+@@ -1149,8 +1149,7 @@
+         if (base.tag == .lld) return;
+         const io = base.comp.io;
+         const archive = try openObject(io, path, must_link, false);
+-        errdefer archive.file.close(io);
+-        try loadInput(base, .{ .archive = archive });
++        return loadInput(base, .{ .archive = archive });
+     }
+ 
+     /// Opens a path as a static library and parses it into the linker. Allows GNU ld scripts.
+diff -ruN zig_src_orig/main.zig zig_src_target/main.zig
+--- zig_src_orig/main.zig	2026-10-01 15:02:31
++++ zig_src_target/main.zig	2026-11-22 01:28:04
+@@ -45,7 +45,7 @@
+     .logFn = log,
+ 
+     .log_level = switch (builtin.mode) {
+-        .debug => .debug,
++        .debug => .info,
+         .safe, .fast => .info,
+         .small => .err,
+     },
+@@ -150,8 +150,11 @@
+         } else return;
+     }
+ 
+-    // Otherwise, use the default implementation.
+-    std.log.defaultLog(level, scope, format, args);
++    // Otherwise, write directly to stderr to avoid cancellation/swapCancelProtection panics on background threads.
++    var buf: [512]u8 = undefined;
++    const prefix = if (scope == .default) "" else @tagName(scope) ++ ": ";
++    const msg = std.fmt.bufPrint(&buf, prefix ++ format ++ "\n", args) catch return;
++    _ = std.c.write(2, msg.ptr, msg.len);
+ }
+ 
+ const use_safe_allocator = build_options.debug_gpa or
+@@ -3333,7 +3336,11 @@
+         .environ_map = environ_map,
+         .cwd = cwd_path,
+     });
+-    defer dirs.deinit(io);
++    active_dirs = &dirs;
++    defer {
++        active_dirs = null;
++        dirs.deinit(io);
++    }
+ 
+     if (linker_optimization) |o| warn("ignoring deprecated linker optimization setting {q}", .{o});
+ 
+@@ -3798,7 +3805,11 @@
+         else => fatal("failed to create compilation: {t}", .{err}),
+     };
+     var comp_destroyed = false;
+-    defer if (!comp_destroyed) comp.destroy();
++    active_comp = comp;
++    defer {
++        active_comp = null;
++        if (!comp_destroyed) comp.destroy();
++    }
+ 
+     if (show_builtin) {
+         const builtin_opts = comp.root_mod.getBuiltinOptions(comp.config);
+@@ -4684,7 +4695,7 @@
+ 
+     // We do not execve for tests because if the test fails we want to print
+     // the error message and invocation below.
+-    if (process.can_replace and (arg_mode == .run or (arg_mode == .zig_test and test_execve))) {
++    if (process.can_replace and process.in_process_exit_hook == null and (arg_mode == .run or (arg_mode == .zig_test and test_execve))) {
+         // process replacement releases the locks; no need to destroy the Compilation here.
+         _ = try io.lockStderr(&.{}, .no_color);
+         const err = process.replace(io, .{ .argv = argv.items, .environ_map = environ_map });
+@@ -4706,6 +4717,7 @@
+         // Here we release all the locks associated with the Compilation so
+         // that whatever this child process wants to do won't deadlock.
+         comp.destroy();
++        active_comp = null;
+         comp_destroyed.* = true;
+ 
+         _ = try io.lockStderr(&.{}, .no_color);
+@@ -6231,6 +6243,220 @@
+     .evented => Io.Evented,
+ };
+ var io_impl_ptr: *IoImpl = undefined;
++var io_impl_active: bool = false;
++var active_comp: ?*Compilation = null;
++var active_dirs: ?*std.zig.Directories = null;
++var active_exit_code: u8 = 0;
++var in_process_mutex: std.c.pthread_mutex_t = .{};
++var in_process_saved_out: std.posix.fd_t = -1;
++var in_process_saved_err: std.posix.fd_t = -1;
++
++fn restoreStdFds() void {
++    if (in_process_saved_out >= 0) {
++        _ = std.c.dup2(in_process_saved_out, 1);
++        Io.Threaded.closeFd(in_process_saved_out);
++        in_process_saved_out = -1;
++    }
++    if (in_process_saved_err >= 0) {
++        _ = std.c.dup2(in_process_saved_err, 2);
++        Io.Threaded.closeFd(in_process_saved_err);
++        in_process_saved_err = -1;
++    }
++}
++
++fn inProcessExitHook(status: u8) noreturn {
++    active_exit_code = status;
++    if (active_comp) |c| {
++        active_comp = null;
++        c.destroy();
++    }
++    if (active_dirs) |d| {
++        active_dirs = null;
++        if (io_impl_active) d.deinit(io_impl_ptr.io());
++    }
++    if (io_impl_active) {
++        io_impl_active = false;
++        io_impl_ptr.deinit();
++    }
++    restoreStdFds();
++    std.c.pthread_exit(null);
++}
++
++const LockedArenaAllocator = struct {
++    arena: *std.heap.ArenaAllocator,
++    mutex: std.c.pthread_mutex_t = .{},
++
++    fn allocator(self: *LockedArenaAllocator) Allocator {
++        return .{
++            .ptr = self,
++            .vtable = &.{
++                .alloc = alloc,
++                .resize = resize,
++                .remap = remap,
++                .free = free,
++            },
++        };
++    }
++
++    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
++        const self: *LockedArenaAllocator = @ptrCast(@alignCast(ctx));
++        _ = std.c.pthread_mutex_lock(&self.mutex);
++        defer _ = std.c.pthread_mutex_unlock(&self.mutex);
++        return self.arena.allocator().rawAlloc(len, alignment, ret_addr);
++    }
++
++    fn resize(ctx: *anyopaque, buf: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
++        const self: *LockedArenaAllocator = @ptrCast(@alignCast(ctx));
++        _ = std.c.pthread_mutex_lock(&self.mutex);
++        defer _ = std.c.pthread_mutex_unlock(&self.mutex);
++        return self.arena.allocator().rawResize(buf, alignment, new_len, ret_addr);
++    }
++
++    fn remap(ctx: *anyopaque, buf: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
++        const self: *LockedArenaAllocator = @ptrCast(@alignCast(ctx));
++        _ = std.c.pthread_mutex_lock(&self.mutex);
++        defer _ = std.c.pthread_mutex_unlock(&self.mutex);
++        return self.arena.allocator().rawRemap(buf, alignment, new_len, ret_addr);
++    }
++
++    fn free(ctx: *anyopaque, buf: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
++        const self: *LockedArenaAllocator = @ptrCast(@alignCast(ctx));
++        _ = std.c.pthread_mutex_lock(&self.mutex);
++        defer _ = std.c.pthread_mutex_unlock(&self.mutex);
++        self.arena.allocator().rawFree(buf, alignment, ret_addr);
++    }
++};
++
++const InProcessJob = struct {
++    locked_arena: *LockedArenaAllocator,
++    args: []const [:0]const u8,
++    env_pairs: []const [2][]const u8,
++};
++
++fn inProcessWorker(job: *InProcessJob) void {
++    defer restoreStdFds();
++
++    process.in_process_exit_hook = &inProcessExitHook;
++    defer process.in_process_exit_hook = null;
++
++    const gpa = job.locked_arena.allocator();
++    var arena_instance = std.heap.ArenaAllocator.init(gpa);
++    defer arena_instance.deinit();
++    const arena = arena_instance.allocator();
++
++    var io_impl: IoImpl = undefined;
++    switch (build_options.io_mode) {
++        .threaded => io_impl = .init(gpa, .{
++            .stack_size = thread_stack_size,
++            .argv0 = .empty,
++            .environ = .empty,
++        }),
++        .evented => {
++            active_exit_code = 1;
++            return;
++        },
++    }
++    io_impl_ptr = &io_impl;
++    io_impl_active = true;
++    defer {
++        if (io_impl_active) {
++            io_impl_active = false;
++            io_impl.deinit();
++        }
++    }
++
++    const io = io_impl.io();
++    log_scopes = .empty;
++    active_exit_code = 0;
++
++    if (job.args.len > 0) crash_report.zig_argv0 = job.args[0];
++
++    var environ_map = process.Environ.Map.init(arena);
++    for (job.env_pairs) |kv| {
++        environ_map.put(kv[0], kv[1]) catch {
++            active_exit_code = 1;
++            return;
++        };
++    }
++
++    mainArgs(gpa, arena, io, job.args, &environ_map) catch |err| {
++        std.log.err("zig compiler error: {t}", .{err});
++        active_exit_code = 1;
++        return;
++    };
++}
++
++pub fn runInProcess(
++    args: []const [:0]const u8,
++    env_pairs: []const [2][]const u8,
++    output_list: *std.ArrayListUnmanaged(u8),
++    out_alloc: Allocator,
++) !u8 {
++    return runInProcessStreaming(args, env_pairs, output_list, out_alloc, null, null);
++}
++
++pub fn runInProcessStreaming(
++    args: []const [:0]const u8,
++    env_pairs: []const [2][]const u8,
++    output_list: ?*std.ArrayListUnmanaged(u8),
++    out_alloc: Allocator,
++    stream_ctx: ?*anyopaque,
++    stream_write_fn: ?*const fn (ctx: ?*anyopaque, bytes: []const u8) void,
++) !u8 {
++    _ = std.c.pthread_mutex_lock(&in_process_mutex);
++    defer _ = std.c.pthread_mutex_unlock(&in_process_mutex);
++
++    var pipe_fds: [2]std.posix.fd_t = .{ -1, -1 };
++    if (std.c.pipe(&pipe_fds) != 0) return error.PipeFailed;
++
++    in_process_saved_out = std.c.dup(1);
++    in_process_saved_err = std.c.dup(2);
++    _ = std.c.dup2(pipe_fds[1], 1);
++    _ = std.c.dup2(pipe_fds[1], 2);
++    Io.Threaded.closeFd(pipe_fds[1]);
++    pipe_fds[1] = -1;
++
++    var inv_arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
++    defer inv_arena.deinit();
++    var locked_arena = LockedArenaAllocator{ .arena = &inv_arena };
++
++    var job = InProcessJob{
++        .locked_arena = &locked_arena,
++        .args = args,
++        .env_pairs = env_pairs,
++    };
++
++    const worker = std.Thread.spawn(.{ .stack_size = thread_stack_size }, inProcessWorker, .{&job}) catch |err| {
++        restoreStdFds();
++        Io.Threaded.closeFd(pipe_fds[0]);
++        return err;
++    };
++
++    var read_buf: [4096]u8 = undefined;
++    while (true) {
++        const n = std.c.read(pipe_fds[0], &read_buf, read_buf.len);
++        if (n > 0) {
++            const chunk = read_buf[0..@intCast(n)];
++            if (output_list) |ol| {
++                ol.appendSlice(out_alloc, chunk) catch {};
++            }
++            if (stream_write_fn) |swf| {
++                swf(stream_ctx, chunk);
++            }
++        } else if (n == 0) {
++            break;
++        } else {
++            if (std.posix.errno(n) == .INTR) continue;
++            break;
++        }
++    }
++    Io.Threaded.closeFd(pipe_fds[0]);
++    worker.join();
++    process.in_process_exit_hook = null;
++    restoreStdFds();
++    return active_exit_code;
++}
++
+ fn setThreadLimit(arena: std.mem.Allocator, n: usize) Allocator.Error!void {
+     switch (build_options.io_mode) {
+         .threaded => {

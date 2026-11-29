@@ -253,6 +253,18 @@ pub const CompletionPopupItem = struct {
     replace_prefix_len: u16 = 0,
 };
 
+pub const BracketMatch = struct {
+    anchor_offset: usize,
+    partner_offset: ?usize = null,
+};
+
+pub const DebugVarAnnotation = struct {
+    name: []const u8,
+    value: []const u8,
+    type_name: []const u8 = "",
+    changed: bool = false,
+};
+
 pub const CodeEditorOptions = struct {
     language: CodeLanguage = .zig,
     font: ?Font = null,
@@ -265,6 +277,7 @@ pub const CodeEditorOptions = struct {
     syntax_highlight: bool = true,
     auto_close_pairs: bool = true,
     read_only: bool = false,
+    enable_f12_goto_def: bool = true,
     tab_width: u8 = 4,
     word_wrap: bool = false,
     search_query: []const u8 = "",
@@ -273,10 +286,21 @@ pub const CodeEditorOptions = struct {
     completions: []const CompletionPopupItem = &.{},
     selected_completion: usize = 0,
     breakpoint_lines: ?[]const u32 = null,
+    disabled_breakpoint_lines: []const u32 = &.{},
     active_debug_line: ?u32 = null,
+    virtual_texts: []const VirtualTextAnnotation = &.{},
+    debug_vars: []const DebugVarAnnotation = &.{},
+    debug_hover_expr: []const u8 = "",
+    debug_hover_value: []const u8 = "",
+    debug_hover_type: []const u8 = "",
     is_active_pane: bool = true,
     pane_index: ?u8 = null,
     scroll_state: ?*ScrollState = null,
+};
+
+pub const VirtualTextAnnotation = struct {
+    line_1based: u32,
+    text: []const u8,
 };
 
 pub const CodeEditorResult = struct {
@@ -292,6 +316,9 @@ pub const CodeEditorResult = struct {
     completion_selection_changed: bool = false,
     selected_completion: usize = 0,
     toggled_breakpoint_line: ?u32 = null,
+    goto_definition_requested: bool = false,
+    goto_definition_split_side: bool = false,
+    hovered_debug_expr: []const u8 = "",
     focused: bool = false,
     cursor_line: usize = 1,
     cursor_col: usize = 1,
@@ -414,7 +441,7 @@ pub fn CodeEditorBuffer(comptime MaxBytes: usize) type {
         selection_anchor: usize = 0,
         preferred_col: ?usize = null,
         scroll_state: ScrollState = .{},
-        split_scroll_states: [7]ScrollState = @splat(.{}),
+        split_scroll_states: [9]ScrollState = @splat(.{}),
         scroll_to_cursor_pending: bool = false,
         scroll_align_top: bool = false,
         flash_line: u32 = 0,
@@ -455,6 +482,13 @@ pub fn CodeEditorBuffer(comptime MaxBytes: usize) type {
         bp_lines: [16]u32 = @splat(0),
         bp_count: u8 = 0,
         hovered_bp_line: u32 = 0,
+
+        // Transient Go-to-Definition link hover & Debug hover expression ranges (byte offsets)
+        cmd_hover_start: usize = 0,
+        cmd_hover_end: usize = 0,
+        dbg_hover_start: usize = 0,
+        dbg_hover_end: usize = 0,
+        dbg_hover_line: u32 = 0,
 
         pub fn breakpointsSlice(self: *const Self) []const u32 {
             return self.bp_lines[0..self.bp_count];
@@ -609,6 +643,11 @@ pub fn CodeEditorBuffer(comptime MaxBytes: usize) type {
             self.flash_line = 0;
             self.flash_frames = 0;
             self.dragging_text = false;
+            self.cmd_hover_start = 0;
+            self.cmd_hover_end = 0;
+            self.dbg_hover_start = 0;
+            self.dbg_hover_end = 0;
+            self.dbg_hover_line = 0;
             self.undo_len = 0;
             self.undo_pos = 0;
             self.undo_checkpoint_pending = false;
@@ -1524,6 +1563,33 @@ pub fn CodeEditorBuffer(comptime MaxBytes: usize) type {
             self.flash_frames = 45;
         }
 
+        /// Jumps cursor to 1-based `target_line` and 1-based `target_col`, scrolling it into view with a line flash.
+        pub fn jumpToLineCol(self: *Self, target_line_1_based: usize, target_col_1_based: usize) void {
+            const idx = target_line_1_based -| 1;
+            const lr = self.lineRangeByIndex(idx);
+            const line_len = lr.end - lr.start;
+            const col0 = if (target_col_1_based > 0) @min(target_col_1_based - 1, line_len) else 0;
+            const pos = lr.start + col0;
+            self.cursor = pos;
+            self.selection_anchor = pos;
+            self.preferred_col = null;
+            self.scroll_to_cursor_pending = true;
+            self.scroll_align_top = true;
+            self.flash_line = @intCast(@max(@as(usize, 1), target_line_1_based));
+            self.flash_frames = 45;
+        }
+
+        /// Jumps cursor to the matching `( )`, `[ ]`, or `{ }` partner bracket if one exists.
+        pub fn jumpToMatchingBracket(self: *Self, language: CodeLanguage) bool {
+            const bm = findMatchingBracket(self.slice(), self.cursor, language) orelse return false;
+            const partner = bm.partner_offset orelse return false;
+            self.cursor = partner;
+            self.selection_anchor = partner;
+            self.preferred_col = null;
+            self.scroll_to_cursor_pending = true;
+            return true;
+        }
+
         /// Jumps to 1-based `target_line`, triggers a temporary line highlight flash, and selects the first occurrence of `match_query` on that line if non-empty.
         pub fn jumpToLineAndHighlight(self: *Self, target_line_1_based: usize, match_query: []const u8) void {
             self.jumpToLine(target_line_1_based);
@@ -1771,6 +1837,400 @@ fn closingPairFor(ch: u8) ?u8 {
     };
 }
 
+fn isOpenBracketChar(ch: u8) bool {
+    return ch == '(' or ch == '[' or ch == '{';
+}
+
+fn isCloseBracketChar(ch: u8) bool {
+    return ch == ')' or ch == ']' or ch == '}';
+}
+
+fn isAnyBracketChar(ch: u8) bool {
+    return isOpenBracketChar(ch) or isCloseBracketChar(ch);
+}
+
+fn matchingOpenBracketFor(ch: u8) u8 {
+    return switch (ch) {
+        ')' => '(',
+        ']' => '[',
+        '}' => '{',
+        else => 0,
+    };
+}
+
+fn stackContainsOffset(stack: anytype, offset: usize) bool {
+    for (stack) |entry| {
+        if (entry.offset == offset) return true;
+    }
+    return false;
+}
+
+/// Finds the matching partner for the `( )`, `[ ]`, or `{ }` bracket at `cursor_offset`
+/// (preferring the character at `cursor_offset`, falling back to `cursor_offset - 1`).
+/// Lexical-aware: skips string/char literals, Zig multiline `\\` strings, and comments.
+pub fn findMatchingBracket(text: []const u8, cursor_offset: usize, language: CodeLanguage) ?BracketMatch {
+    const has_cand1 = cursor_offset < text.len and isAnyBracketChar(text[cursor_offset]);
+    const has_cand2 = cursor_offset > 0 and cursor_offset - 1 < text.len and isAnyBracketChar(text[cursor_offset - 1]);
+    if (!has_cand1 and !has_cand2) return null;
+
+    const cand1: usize = if (has_cand1) cursor_offset else std.math.maxInt(usize);
+    const cand2: usize = if (has_cand2) cursor_offset - 1 else std.math.maxInt(usize);
+
+    const StackEntry = struct { ch: u8, offset: usize };
+    var stack: [256]StackEntry = undefined;
+    var stack_len: usize = 0;
+
+    var cand1_is_code = false;
+    var cand1_open = false;
+    var cand1_partner: ?usize = null;
+
+    var cand2_is_code = false;
+    var cand2_open = false;
+    var cand2_partner: ?usize = null;
+
+    const has_slash_slash = (language != .python and language != .bash and language != .vhdl and language != .plain and language != .markdown);
+    const has_hash_comment = (language == .python or language == .bash);
+    const has_dash_comment = (language == .vhdl);
+    const has_block_comment = supportsBlockComments(language) and (language != .zig);
+    const has_strings = (language != .plain and language != .markdown);
+
+    var i: usize = 0;
+    while (i < text.len) {
+        const ch = text[i];
+
+        // 1. Comments & Zig multiline string literals (`\\`)
+        if (has_slash_slash and ch == '/' and i + 1 < text.len and text[i + 1] == '/') {
+            i += 2;
+            while (i < text.len and text[i] != '\n') : (i += 1) {}
+            continue;
+        }
+        if (has_block_comment and ch == '/' and i + 1 < text.len and text[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < text.len and !(text[i] == '*' and text[i + 1] == '/')) : (i += 1) {}
+            i = if (i + 1 < text.len) i + 2 else text.len;
+            continue;
+        }
+        if (has_hash_comment and ch == '#') {
+            i += 1;
+            while (i < text.len and text[i] != '\n') : (i += 1) {}
+            continue;
+        }
+        if (has_dash_comment and ch == '-' and i + 1 < text.len and text[i + 1] == '-') {
+            i += 2;
+            while (i < text.len and text[i] != '\n') : (i += 1) {}
+            continue;
+        }
+        if (language == .zig and ch == '\\' and i + 1 < text.len and text[i + 1] == '\\') {
+            i += 2;
+            while (i < text.len and text[i] != '\n') : (i += 1) {}
+            continue;
+        }
+
+        // 2. String & Character Literals
+        if (has_strings and ch == '"') {
+            if (language == .python and i + 2 < text.len and text[i + 1] == '"' and text[i + 2] == '"') {
+                i += 3;
+                while (i < text.len) {
+                    if (text[i] == '\\' and i + 1 < text.len) {
+                        i += 2;
+                        continue;
+                    }
+                    if (i + 2 < text.len and text[i] == '"' and text[i + 1] == '"' and text[i + 2] == '"') {
+                        i += 3;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            i += 1;
+            const allow_multiline_dq = (language == .rust or language == .typescript or language == .go);
+            while (i < text.len) {
+                if (text[i] == '\\' and i + 1 < text.len) {
+                    i += 2;
+                    continue;
+                }
+                if (text[i] == '"') {
+                    i += 1;
+                    break;
+                }
+                if (!allow_multiline_dq and text[i] == '\n') {
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+
+        if (has_strings and ch == '\'' and language != .systemverilog) {
+            if (language == .rust) {
+                if (i + 1 < text.len and text[i + 1] == '\\') {
+                    i += 2;
+                    while (i < text.len and text[i] != '\n') {
+                        if (text[i] == '\\' and i + 1 < text.len) {
+                            i += 2;
+                            continue;
+                        }
+                        if (text[i] == '\'') {
+                            i += 1;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+                if (i + 1 < text.len and text[i + 1] != '\n') {
+                    const cp = decodeCodepointAt(text, i + 1);
+                    const close_pos = i + 1 + @max(@as(usize, 1), cp.len);
+                    if (close_pos < text.len and text[close_pos] == '\'') {
+                        i = close_pos + 1;
+                        continue;
+                    }
+                }
+                // Rust lifetime `'a` / `'static` — not a string/char literal
+                i += 1;
+                continue;
+            }
+            if (language == .python and i + 2 < text.len and text[i + 1] == '\'' and text[i + 2] == '\'') {
+                i += 3;
+                while (i < text.len) {
+                    if (text[i] == '\\' and i + 1 < text.len) {
+                        i += 2;
+                        continue;
+                    }
+                    if (i + 2 < text.len and text[i] == '\'' and text[i + 1] == '\'' and text[i + 2] == '\'') {
+                        i += 3;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            i += 1;
+            while (i < text.len and text[i] != '\n') {
+                if (text[i] == '\\' and i + 1 < text.len) {
+                    i += 2;
+                    continue;
+                }
+                if (text[i] == '\'') {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+
+        if ((language == .go or language == .typescript) and ch == '`') {
+            i += 1;
+            while (i < text.len) {
+                if (language == .typescript and text[i] == '\\' and i + 1 < text.len) {
+                    i += 2;
+                    continue;
+                }
+                if (text[i] == '`') {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+
+        // 3. Code Brackets
+        if (isOpenBracketChar(ch)) {
+            if (i == cand1) {
+                cand1_is_code = true;
+                cand1_open = true;
+            }
+            if (i == cand2) {
+                cand2_is_code = true;
+                cand2_open = true;
+            }
+            if (stack_len < stack.len) {
+                stack[stack_len] = .{ .ch = ch, .offset = i };
+                stack_len += 1;
+            }
+        } else if (isCloseBracketChar(ch)) {
+            if (i == cand1) cand1_is_code = true;
+            if (i == cand2) cand2_is_code = true;
+
+            const want = matchingOpenBracketFor(ch);
+            var k = stack_len;
+            while (k > 0) {
+                k -= 1;
+                if (stack[k].ch == want) {
+                    const open_off = stack[k].offset;
+                    if (open_off == cand1) cand1_partner = i;
+                    if (open_off == cand2) cand2_partner = i;
+                    if (i == cand1) cand1_partner = open_off;
+                    if (i == cand2) cand2_partner = open_off;
+                    stack_len = k;
+                    break;
+                }
+            }
+        }
+
+        i += 1;
+
+        // Early exit once every relevant candidate has been passed and is no longer waiting on the stack
+        const c1_done = !has_cand1 or (i > cand1 and (!cand1_is_code or !cand1_open or cand1_partner != null or !stackContainsOffset(stack[0..stack_len], cand1)));
+        const c2_done = !has_cand2 or (i > cand2 and (!cand2_is_code or !cand2_open or cand2_partner != null or !stackContainsOffset(stack[0..stack_len], cand2)));
+        if (c1_done and c2_done) break;
+    }
+
+    if (has_cand1 and cand1_is_code) {
+        return .{ .anchor_offset = cand1, .partner_offset = cand1_partner };
+    }
+    if (has_cand2 and cand2_is_code) {
+        return .{ .anchor_offset = cand2, .partner_offset = cand2_partner };
+    }
+    return null;
+}
+
+fn isIdentByte(b: u8) bool {
+    return std.ascii.isAlphanumeric(b) or b == '_';
+}
+
+fn isOffsetInCommentOrStringOnLine(line: []const u8, col: usize, language: CodeLanguage) bool {
+    var i: usize = 0;
+    const target = @min(col, line.len);
+    const has_block_comment = supportsBlockComments(language) and (language != .zig);
+    while (i < line.len) {
+        const ch = line[i];
+        if (ch == '/' and i + 1 < line.len and line[i + 1] == '/') {
+            return target >= i;
+        }
+        if (has_block_comment and ch == '/' and i + 1 < line.len and line[i + 1] == '*') {
+            const start = i;
+            i += 2;
+            while (i + 1 < line.len and !(line[i] == '*' and line[i + 1] == '/')) : (i += 1) {}
+            i = if (i + 1 < line.len) i + 2 else line.len;
+            if (target >= start and target < i) return true;
+            continue;
+        }
+        if ((language == .python or language == .bash) and ch == '#') {
+            return target >= i;
+        }
+        if (language == .zig and ch == '\\' and i + 1 < line.len and line[i + 1] == '\\') {
+            return target >= i;
+        }
+        if (ch == '"' or (ch == '\'' and language != .systemverilog and language != .rust)) {
+            const start = i;
+            const quote = ch;
+            i += 1;
+            while (i < line.len) {
+                if (line[i] == '\\' and i + 1 < line.len) {
+                    i += 2;
+                    continue;
+                }
+                if (line[i] == quote) {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            if (target >= start and target < i) return true;
+            continue;
+        }
+        if (i >= target) return false;
+        i += 1;
+    }
+    return false;
+}
+
+fn linkHoverRangeAtCol(line_slice: []const u8, col_byte: usize, language: CodeLanguage) ?struct { start: usize, end: usize } {
+    if (line_slice.len == 0 or col_byte >= line_slice.len) return null;
+
+    const trimmed = std.mem.trimStart(u8, line_slice, " \t");
+    if (language == .cpp and std.mem.startsWith(u8, trimmed, "#include")) {
+        const inc_pos = std.mem.indexOfPos(u8, line_slice, 0, "#include").? + "#include".len;
+        if (std.mem.indexOfAnyPos(u8, line_slice, inc_pos, "\"<")) |q1| {
+            const close_ch: u8 = if (line_slice[q1] == '"') '"' else '>';
+            if (std.mem.indexOfScalarPos(u8, line_slice, q1 + 1, close_ch)) |q2| {
+                if (col_byte > q1 and col_byte < q2) {
+                    return .{ .start = q1 + 1, .end = q2 };
+                }
+            }
+        }
+    }
+
+    if (language == .zig) {
+        if (std.mem.indexOfPos(u8, line_slice, 0, "@import(") orelse
+            std.mem.indexOfPos(u8, line_slice, 0, "@cInclude(")) |imp_pos|
+        {
+            if (std.mem.indexOfScalarPos(u8, line_slice, imp_pos, '"')) |q1| {
+                if (std.mem.indexOfScalarPos(u8, line_slice, q1 + 1, '"')) |q2| {
+                    if (col_byte > q1 and col_byte < q2) {
+                        return .{ .start = q1 + 1, .end = q2 };
+                    }
+                }
+            }
+        }
+    }
+
+    if (isOffsetInCommentOrStringOnLine(line_slice, col_byte, language)) return null;
+    if (!isIdentByte(line_slice[col_byte])) return null;
+
+    var start = col_byte;
+    while (start > 0 and isIdentByte(line_slice[start - 1])) : (start -= 1) {}
+    var end = col_byte + 1;
+    while (end < line_slice.len and isIdentByte(line_slice[end])) : (end += 1) {}
+    if (std.ascii.isDigit(line_slice[start])) return null;
+
+    const word = line_slice[start..end];
+    if (isKeyword(word)) return null;
+    return .{ .start = start, .end = end };
+}
+
+fn extractDebugExprAtCol(line_slice: []const u8, col_byte: usize, language: CodeLanguage) ?struct { start: usize, end: usize } {
+    if (line_slice.len == 0 or col_byte >= line_slice.len) return null;
+    const trimmed = std.mem.trimStart(u8, line_slice, " \t");
+    if (trimmed.len == 0) return null;
+    if (std.mem.startsWith(u8, trimmed, "//") or std.mem.startsWith(u8, trimmed, "/*") or std.mem.startsWith(u8, trimmed, "*")) return null;
+    if ((language == .cpp or language == .devicetree) and trimmed[0] == '#') return null;
+    if (isOffsetInCommentOrStringOnLine(line_slice, col_byte, language)) return null;
+    if (!isIdentByte(line_slice[col_byte])) return null;
+
+    var ident_start = col_byte;
+    while (ident_start > 0 and isIdentByte(line_slice[ident_start - 1])) : (ident_start -= 1) {}
+    var ident_end = col_byte + 1;
+    while (ident_end < line_slice.len and isIdentByte(line_slice[ident_end])) : (ident_end += 1) {}
+    if (std.ascii.isDigit(line_slice[ident_start])) return null;
+    if (ident_start > 0 and line_slice[ident_start - 1] == '@') return null;
+
+    const ident = line_slice[ident_start..ident_end];
+    if (isKeyword(ident) and !std.mem.eql(u8, ident, "self") and !std.mem.eql(u8, ident, "this")) return null;
+    if (isPrimitiveType(ident)) return null;
+
+    // Skip function calls (`foo(`)
+    var after = ident_end;
+    while (after < line_slice.len and (line_slice[after] == ' ' or line_slice[after] == '\t')) : (after += 1) {}
+    if (after < line_slice.len and line_slice[after] == '(') return null;
+
+    var chain_start = ident_start;
+    while (chain_start > 0) {
+        if (line_slice[chain_start - 1] == '.') {
+            var p = chain_start - 1;
+            if (p == 0 or !isIdentByte(line_slice[p - 1])) break;
+            while (p > 0 and isIdentByte(line_slice[p - 1])) : (p -= 1) {}
+            if (std.ascii.isDigit(line_slice[p])) break;
+            chain_start = p;
+        } else if (chain_start >= 2 and line_slice[chain_start - 2] == '-' and line_slice[chain_start - 1] == '>') {
+            var p = chain_start - 2;
+            if (p == 0 or !isIdentByte(line_slice[p - 1])) break;
+            while (p > 0 and isIdentByte(line_slice[p - 1])) : (p -= 1) {}
+            if (std.ascii.isDigit(line_slice[p])) break;
+            chain_start = p;
+        } else {
+            break;
+        }
+    }
+
+    if (ident_end - chain_start == 0 or ident_end - chain_start > 60) return null;
+    return .{ .start = chain_start, .end = ident_end };
+}
+
 // ============================================================================
 // Interactive Code Editor Widget (`render`)
 // ============================================================================
@@ -1818,12 +2278,18 @@ pub fn render(
     else
         0;
     const scroll_state: *ScrollState = options.scroll_state orelse editor.scrollStateForPane(inferred_pane_idx);
+    const prev_scroll_y = scroll_state.scroll_y;
+    const minimap_wid = wid ^ 0x4D49_4E49;
+    const exact_content_h = computeLineY(editor, @max(1, editor.lineCount()), options.line_height, options.word_wrap, max_chars_per_line);
 
     // ------------------------------------------------------------------------
     // Pass 1 (`.input`): Focus, Keyboard Shortcuts, Text Insertion & Mouse Selection
     // ------------------------------------------------------------------------
     if (uic.pass == .input) {
-        const v_bar_reserve: f32 = if (scroll_state.content_height > body_h + 0.5) 15.0 else 0.0;
+        if (scroll_state.content_height < exact_content_h) {
+            scroll_state.content_height = exact_content_h;
+        }
+        const v_bar_reserve: f32 = if (minimap_w == 0 and scroll_state.content_height > body_h + 0.5) 15.0 else 0.0;
         const h_bar_reserve: f32 = if (scroll_state.content_width > (scroll_w - v_bar_reserve) + 0.5) 15.0 else 0.0;
         const viewport_rect = Rect.xywh(
             outer_rect.left,
@@ -1832,13 +2298,39 @@ pub fn render(
             @max(1.0, body_h - h_bar_reserve),
         );
         const minimap_rect = Rect.xywh(outer_rect.left + scroll_w, outer_rect.top, minimap_w, body_h);
+        const eff_vh = if (scroll_state.viewport_height > 1.0)
+            scroll_state.viewport_height
+        else
+            @max(1.0, body_h - pad_top - 16.0);
+        const eff_vw_init = if (scroll_state.viewport_width > 1.0)
+            scroll_state.viewport_width
+        else
+            @max(1.0, scroll_w - v_bar_reserve);
+        const eff_ch = @max(exact_content_h, scroll_state.content_height);
+        const has_horiz_overflow = !options.word_wrap and (scroll_state.content_width > eff_vw_init + 0.5);
+        const min_geom = computeMinimapGeometry(
+            minimap_rect,
+            @max(1, editor.lineCount()),
+            scroll_state.scroll_y,
+            eff_vh,
+            eff_ch,
+            has_horiz_overflow,
+        );
 
         if (uic.mouse_pressed) {
             if (uic.isHovered(outer_rect)) {
                 if (uic.focused_id != wid) {
                     uic.focused_id = wid;
                     res.focused = true;
-                    uic.invalidateWindow();
+                    if (uic.reconciler != null) {
+                        uic.notifyStateChanged();
+                        uic.markDirty(outer_rect);
+                    } else {
+                        uic.invalidateWindow();
+                    }
+                }
+                if (!options.read_only) {
+                    uic.requestSoftKeyboard(true);
                 }
             } else if (uic.focused_id == wid) {
                 editor.dragging_text = false;
@@ -1886,10 +2378,91 @@ pub fn render(
             uic.markDirty(Rect.xywh(outer_rect.left, outer_rect.top, gutter_w + 2.0, body_h));
         }
 
-        if (in_bp_gutter) {
+        var new_cmd_start: usize = 0;
+        var new_cmd_end: usize = 0;
+        var new_dbg_start: usize = 0;
+        var new_dbg_end: usize = 0;
+        var new_dbg_line: u32 = 0;
+        const hover_in_code = !clicked_completion_popup and
+            !(minimap_w > 0 and ((uic.active_id == minimap_wid and uic.mouse_down) or uic.isHovered(minimap_rect))) and
+            !in_bp_gutter and
+            uic.isHovered(viewport_rect) and
+            uic.mouse_x >= outer_rect.left + gutter_w;
+        if (hover_in_code) {
+            const rel_y = (uic.mouse_y - outer_rect.top - pad_top) + scroll_state.scroll_y;
+            const hover_line = findLineAtY(editor, rel_y, options.line_height, options.word_wrap, max_chars_per_line);
+            const lr = editor.lineRangeByIndex(hover_line);
+            const line_slice = editor.slice()[lr.start..lr.end];
+            const rel_x = (uic.mouse_x - (outer_rect.left + code_pad_left)) + scroll_state.scroll_x;
+            const line_top = computeLineY(editor, hover_line, options.line_height, options.word_wrap, max_chars_per_line);
+            const rel_y_in_line = @max(0.0, rel_y - line_top);
+            if (rel_x >= 0.0) {
+                const col_byte = resolveLineColByte(uic, font, line_slice, rel_x, rel_y_in_line, options.line_height, options.word_wrap, max_chars_per_line);
+                const cmd_link_active = (uic.mouse_cmd or uic.mouse_ctrl);
+                if (cmd_link_active) {
+                    if (linkHoverRangeAtCol(line_slice, col_byte, options.language)) |r| {
+                        new_cmd_start = lr.start + r.start;
+                        new_cmd_end = lr.start + r.end;
+                    }
+                } else if (options.active_debug_line != null or options.debug_vars.len > 0) {
+                    if (extractDebugExprAtCol(line_slice, col_byte, options.language)) |r| {
+                        new_dbg_start = lr.start + r.start;
+                        new_dbg_end = lr.start + r.end;
+                        new_dbg_line = @intCast(hover_line + 1);
+                        res.hovered_debug_expr = uic.fmt("{s}", .{editor.slice()[new_dbg_start..new_dbg_end]});
+                    }
+                }
+            }
+        }
+        if (new_cmd_start != editor.cmd_hover_start or new_cmd_end != editor.cmd_hover_end or
+            new_dbg_start != editor.dbg_hover_start or new_dbg_end != editor.dbg_hover_end or
+            new_dbg_line != editor.dbg_hover_line)
+        {
+            editor.cmd_hover_start = new_cmd_start;
+            editor.cmd_hover_end = new_cmd_end;
+            editor.dbg_hover_start = new_dbg_start;
+            editor.dbg_hover_end = new_dbg_end;
+            editor.dbg_hover_line = new_dbg_line;
+            uic.markDirty(outer_rect);
+        }
+
+        if (minimap_w > 0 and uic.active_id == minimap_wid and uic.mouse_down) {
+            uic.setCursor(.grabbing);
+        } else if (minimap_w > 0 and uic.isHovered(minimap_rect)) {
+            const over_lens = uic.mouse_y >= min_geom.lens_y and uic.mouse_y <= min_geom.lens_y + min_geom.lens_h;
+            uic.setCursor(if (over_lens) .grab else .pointing_hand);
+            if (uic.scroll_dy != 0 or uic.scroll_dx != 0) {
+                const snapped = scroll_state.snapDelta(uic.scroll_dx, uic.scroll_dy);
+                const eff_vw = if (scroll_state.viewport_width > 1.0)
+                    scroll_state.viewport_width
+                else
+                    @max(1.0, scroll_w - v_bar_reserve);
+                const max_scroll_x = if (!options.word_wrap) @max(0.0, scroll_state.content_width - eff_vw) else 0.0;
+                if (snapped.dx != 0 and max_scroll_x > 0) {
+                    const next_x = std.math.clamp(scroll_state.scroll_x - snapped.dx, 0.0, max_scroll_x);
+                    if (next_x != scroll_state.scroll_x) {
+                        scroll_state.scroll_x = next_x;
+                        uic.markDirty(outer_rect);
+                    }
+                } else if (snapped.dy != 0 and (min_geom.max_scroll_y == 0 or uic.mouse_shift) and max_scroll_x > 0) {
+                    const next_x = std.math.clamp(scroll_state.scroll_x - snapped.dy, 0.0, max_scroll_x);
+                    if (next_x != scroll_state.scroll_x) {
+                        scroll_state.scroll_x = next_x;
+                        uic.markDirty(outer_rect);
+                    }
+                }
+                if (!uic.mouse_shift and snapped.dy != 0 and min_geom.max_scroll_y > 0) {
+                    const next_y = std.math.clamp(scroll_state.scroll_y - snapped.dy, 0.0, min_geom.max_scroll_y);
+                    if (next_y != scroll_state.scroll_y) {
+                        scroll_state.scroll_y = next_y;
+                        uic.markDirty(outer_rect);
+                    }
+                }
+            }
+        } else if (in_bp_gutter) {
             uic.setCursor(.pointing_hand);
         } else if (uic.isHovered(viewport_rect) and uic.mouse_x >= outer_rect.left + gutter_w) {
-            uic.setCursor(.ibeam);
+            uic.setCursor(if (new_cmd_end > new_cmd_start) .pointing_hand else .ibeam);
         }
         if (!clicked_completion_popup and uic.right_mouse_pressed and uic.isHovered(viewport_rect)) {
             uic.focused_id = wid;
@@ -1939,9 +2512,14 @@ pub fn render(
                 editor.preferred_col = null;
                 res.cursor_changed = true;
                 uic.markDirty(outer_rect);
+            } else if (uic.isTouchMode() and uic.mouse_click_count <= 1) {
+                // On touch screens, defer single-finger caret placement until finger lift without panning
+                // so dragging scrolls smoothly in 2D instead of selecting text.
+                uic.active_id = wid;
+                editor.dragging_text = false;
+                editor.drag_click_mode = 0;
             } else {
                 uic.active_id = wid;
-                editor.dragging_text = true;
                 const rel_x = @max(0.0, (uic.mouse_x - (outer_rect.left + code_pad_left)) + scroll_state.scroll_x);
                 const line_slice = editor.slice()[lr.start..lr.end];
                 const line_top = computeLineY(editor, clicked_line, options.line_height, options.word_wrap, max_chars_per_line);
@@ -1949,31 +2527,44 @@ pub fn render(
                 const col_byte = resolveLineColByte(uic, font, line_slice, rel_x, rel_y_in_line, options.line_height, options.word_wrap, max_chars_per_line);
                 const new_pos = lr.start + col_byte;
 
-                if (uic.mouse_click_count >= 3) {
-                    // Triple-click selects the entire line
-                    editor.selection_anchor = lr.start;
-                    editor.cursor = line_end_with_nl;
-                    editor.drag_click_mode = 2;
-                    editor.drag_origin_start = lr.start;
-                    editor.drag_origin_end = line_end_with_nl;
-                } else if (uic.mouse_click_count == 2) {
-                    // Double-click selects the word (or whitespace/punctuation token) under the cursor
-                    const wr = wordRangeAtOffset(line_slice, col_byte);
-                    editor.selection_anchor = lr.start + wr.start;
-                    editor.cursor = lr.start + wr.end;
-                    editor.drag_click_mode = 1;
-                    editor.drag_origin_start = editor.selection_anchor;
-                    editor.drag_origin_end = editor.cursor;
-                } else {
+                if ((uic.mouse_cmd or uic.mouse_ctrl) and uic.mouse_click_count <= 1) {
+                    editor.dragging_text = false;
                     editor.drag_click_mode = 0;
                     editor.cursor = new_pos;
-                    if (!uic.mouse_shift) {
-                        editor.selection_anchor = new_pos;
+                    editor.selection_anchor = new_pos;
+                    editor.preferred_col = null;
+                    res.cursor_changed = true;
+                    res.goto_definition_requested = true;
+                    res.goto_definition_split_side = uic.mouse_alt;
+                    uic.markDirty(outer_rect);
+                } else {
+                    editor.dragging_text = true;
+                    if (uic.mouse_click_count >= 3) {
+                        // Triple-click selects the entire line
+                        editor.selection_anchor = lr.start;
+                        editor.cursor = line_end_with_nl;
+                        editor.drag_click_mode = 2;
+                        editor.drag_origin_start = lr.start;
+                        editor.drag_origin_end = line_end_with_nl;
+                    } else if (uic.mouse_click_count == 2) {
+                        // Double-click selects the word (or whitespace/punctuation token) under the cursor
+                        const wr = wordRangeAtOffset(line_slice, col_byte);
+                        editor.selection_anchor = lr.start + wr.start;
+                        editor.cursor = lr.start + wr.end;
+                        editor.drag_click_mode = 1;
+                        editor.drag_origin_start = editor.selection_anchor;
+                        editor.drag_origin_end = editor.cursor;
+                    } else {
+                        editor.drag_click_mode = 0;
+                        editor.cursor = new_pos;
+                        if (!uic.mouse_shift) {
+                            editor.selection_anchor = new_pos;
+                        }
                     }
+                    editor.preferred_col = null;
+                    res.cursor_changed = true;
+                    uic.markDirty(outer_rect);
                 }
-                editor.preferred_col = null;
-                res.cursor_changed = true;
-                uic.markDirty(outer_rect);
             }
         } else if (uic.active_id == wid and editor.dragging_text and uic.mouse_down) {
             const rel_y = (uic.mouse_y - outer_rect.top - pad_top) + scroll_state.scroll_y;
@@ -2017,24 +2608,59 @@ pub fn render(
                 res.cursor_changed = true;
                 uic.markDirty(outer_rect);
             }
-        } else if (!uic.mouse_down) {
-            if (uic.active_id == wid) {
+        }
+
+        if (!clicked_completion_popup and uic.isTouchMode() and uic.mouse_released and !uic.touch_panning and uic.active_id == wid and !editor.dragging_text and uic.isHovered(viewport_rect) and uic.mouse_x >= outer_rect.left + gutter_w) {
+            const rel_y = (uic.mouse_y - outer_rect.top - pad_top) + scroll_state.scroll_y;
+            const tapped_line = findLineAtY(editor, rel_y, options.line_height, options.word_wrap, max_chars_per_line);
+            const lr = editor.lineRangeByIndex(tapped_line);
+            const rel_x = @max(0.0, (uic.mouse_x - (outer_rect.left + code_pad_left)) + scroll_state.scroll_x);
+            const line_slice = editor.slice()[lr.start..lr.end];
+            const line_top = computeLineY(editor, tapped_line, options.line_height, options.word_wrap, max_chars_per_line);
+            const rel_y_in_line = @max(0.0, rel_y - line_top);
+            const col_byte = resolveLineColByte(uic, font, line_slice, rel_x, rel_y_in_line, options.line_height, options.word_wrap, max_chars_per_line);
+            const new_pos = lr.start + col_byte;
+            editor.cursor = new_pos;
+            if (!uic.mouse_shift) {
+                editor.selection_anchor = new_pos;
+            }
+            editor.preferred_col = null;
+            res.cursor_changed = true;
+            uic.markDirty(outer_rect);
+        }
+
+        // Interactive minimap lens press & drag scrubbing
+        if (!clicked_completion_popup and minimap_w > 0) {
+            if (uic.mouse_pressed and uic.isHovered(minimap_rect)) {
+                uic.active_id = minimap_wid;
+                editor.dragging_text = false;
+                if (uic.mouse_y >= min_geom.lens_y and uic.mouse_y <= min_geom.lens_y + min_geom.lens_h) {
+                    scroll_state.drag_grab_offset = uic.mouse_y - min_geom.lens_y;
+                } else {
+                    scroll_state.drag_grab_offset = min_geom.lens_h * 0.5;
+                }
+                uic.markDirty(minimap_rect);
+            }
+            if (uic.active_id == minimap_wid and uic.mouse_down and min_geom.max_scroll_y > 0) {
+                const target_lens_top = uic.mouse_y - scroll_state.drag_grab_offset;
+                const ratio = if (min_geom.lens_travel > 0.5)
+                    std.math.clamp((target_lens_top - min_geom.track_top) / min_geom.lens_travel, 0.0, 1.0)
+                else
+                    0.0;
+                const target_scroll = ratio * min_geom.max_scroll_y;
+                if (target_scroll != scroll_state.scroll_y) {
+                    scroll_state.scroll_y = target_scroll;
+                    uic.markDirty(outer_rect);
+                }
+            }
+        }
+
+        if (!uic.mouse_down) {
+            if (uic.active_id == wid or uic.active_id == minimap_wid) {
                 uic.active_id = 0;
                 editor.dragging_text = false;
             } else if (uic.focused_id == wid) {
                 editor.dragging_text = false;
-            }
-        }
-
-        // Interactive minimap click/drag scrolling
-        if (minimap_w > 0 and uic.mouse_down and uic.isHovered(minimap_rect)) {
-            const total_lines_f: f32 = @floatFromInt(@max(1, editor.lineCount()));
-            const click_ratio = std.math.clamp((uic.mouse_y - minimap_rect.top - 8.0) / @max(1.0, body_h - 16.0), 0.0, 1.0);
-            const max_scroll = @max(0.0, total_lines_f * options.line_height + 24.0 - body_h);
-            const target_scroll = click_ratio * max_scroll;
-            if (target_scroll != scroll_state.scroll_y) {
-                scroll_state.scroll_y = target_scroll;
-                uic.markDirty(outer_rect);
             }
         }
 
@@ -2092,7 +2718,7 @@ pub fn render(
                             }
                         }
                     },
-                    .key_v => if (primary_mod and !options.read_only) {
+                    .key_v => if (primary_mod and !kev.shift and !options.read_only) {
                         if (uic.platform_ctx) |pctx| {
                             if (pctx.getClipboardTextAlloc(uic.arena)) |sys_clip| {
                                 editor.setClipboardSlice(sys_clip);
@@ -2103,7 +2729,7 @@ pub fn render(
                     .key_z => if (primary_mod and !options.read_only) {
                         edited = if (kev.shift) editor.redo() else editor.undo();
                     },
-                    .key_d => if (primary_mod and !options.read_only) {
+                    .key_d => if (primary_mod and !kev.shift and !kev.alt and !options.read_only) {
                         edited = editor.duplicateCurrentLine();
                     },
                     .key_s => if (primary_mod) {
@@ -2183,6 +2809,11 @@ pub fn render(
                         res.toggled_breakpoint_line = bp_line_1based;
                         uic.markDirty(outer_rect);
                     },
+                    .f12 => if (options.enable_f12_goto_def) {
+                        res.goto_definition_requested = true;
+                        res.goto_definition_split_side = kev.alt or kev.cmd;
+                        uic.markDirty(outer_rect);
+                    },
                     else => {},
                 }
 
@@ -2207,13 +2838,14 @@ pub fn render(
                     uic.markDirty(outer_rect);
                 }
             }
-        }
-
-        // Pre-populate exact scroll content height so `scroll_to_cursor_pending` (e.g. `jumpToLine`)
-        // is never clamped to 0 on the first frame before `endScrollBox` runs.
-        const exact_content_h = computeLineY(editor, @max(1, editor.lineCount()), options.line_height, options.word_wrap, max_chars_per_line);
-        if (scroll_state.content_height < exact_content_h) {
-            scroll_state.content_height = exact_content_h;
+            if (res.text_changed) {
+                editor.cmd_hover_start = 0;
+                editor.cmd_hover_end = 0;
+                editor.dbg_hover_start = 0;
+                editor.dbg_hover_end = 0;
+                editor.dbg_hover_line = 0;
+                res.hovered_debug_expr = "";
+            }
         }
 
         if (editor.flash_frames > 0) {
@@ -2261,6 +2893,65 @@ pub fn render(
                 uic.markDirty(outer_rect);
             }
         }
+
+        if (uic.reconciler != null) {
+            if (res.text_changed or res.cursor_changed or res.completion_accepted or res.ghost_accepted or
+                res.completion_dismissed or res.ghost_dismissed or res.completion_selection_changed or
+                res.toggled_breakpoint_line != null or res.save_requested or res.find_requested or
+                res.goto_definition_requested or
+                scroll_state.scroll_y != prev_scroll_y)
+            {
+                uic.notifyStateChanged();
+            }
+            var dbg_hash = std.hash.Fnv1a_64.init();
+            for (options.virtual_texts) |vt| {
+                dbg_hash.update(std.mem.asBytes(&vt.line_1based));
+                dbg_hash.update(vt.text);
+            }
+            for (options.debug_vars) |dv| {
+                dbg_hash.update(dv.name);
+                dbg_hash.update(dv.value);
+                dbg_hash.update(dv.type_name);
+                dbg_hash.update(std.mem.asBytes(&dv.changed));
+            }
+            uic.recordReconcilerWidget(wid, outer_rect, root.hashValueFields(.{
+                @intFromPtr(editor),
+                editor.len,
+                editor.edit_version,
+                editor.cursor,
+                editor.selection_anchor,
+                editor.flash_frames,
+                editor.hovered_bp_line,
+                editor.cmd_hover_start,
+                editor.cmd_hover_end,
+                editor.dbg_hover_start,
+                editor.dbg_hover_end,
+                editor.dbg_hover_line,
+                scroll_state.scroll_x,
+                scroll_state.scroll_y,
+                options.language,
+                options.show_minimap,
+                options.word_wrap,
+                options.read_only,
+                options.search_query,
+                options.ghost_text,
+                options.completions.len,
+                options.virtual_texts.len,
+                options.debug_vars.len,
+                options.debug_hover_expr,
+                options.debug_hover_value,
+                options.debug_hover_type,
+                dbg_hash.final(),
+                options.active_debug_line,
+                if (options.breakpoint_lines) |bps| bps.len else @as(usize, 0),
+                options.disabled_breakpoint_lines.len,
+                options.selected_completion,
+                options.is_active_pane,
+                uic.mouse_cmd,
+                uic.mouse_ctrl,
+                uic.focused_id == wid,
+            }));
+        }
     }
 
     // Populate result metrics
@@ -2279,7 +2970,7 @@ pub fn render(
         .direction = .column,
         .padding = Padding.all(0),
         .gap = 0,
-        .bg_color = Color.rgb(13, 17, 24),
+        .bg_color = Color.rgb(18, 19, 20),
     });
     defer uic.endBox();
 
@@ -2294,6 +2985,7 @@ pub fn render(
             .direction = .column,
             .padding = Padding{ .left = 0, .top = pad_top, .right = 0, .bottom = 16.0 },
             .gap = 0,
+            .show_v_scrollbar = (minimap_w == 0),
         });
         {
             const text = editor.slice();
@@ -2318,6 +3010,20 @@ pub fn render(
             if (top_skip_h > 0) {
                 _ = uic.nextRect(max_est_w, top_skip_h);
             }
+
+            var in_block_comment: bool = false;
+            if (uic.pass == .paint and options.syntax_highlight and supportsBlockComments(options.language)) {
+                var pre_idx: usize = 0;
+                while (pre_idx < start_line) : (pre_idx += 1) {
+                    const pre_lr = editor.lineRangeByIndex(pre_idx);
+                    in_block_comment = advanceBlockCommentState(text[pre_lr.start..pre_lr.end], in_block_comment, options.language);
+                }
+            }
+
+            const bracket_match: ?BracketMatch = if (res.focused and !editor.hasSelection())
+                findMatchingBracket(text, editor.cursor, options.language)
+            else
+                null;
 
             var line_idx: usize = start_line;
             while (line_idx < end_line) : (line_idx += 1) {
@@ -2361,7 +3067,12 @@ pub fn render(
                         gutter_w,
                         code_pad_left,
                         options,
+                        in_block_comment,
+                        bracket_match,
                     );
+                }
+                if (uic.pass == .paint and options.syntax_highlight and supportsBlockComments(options.language)) {
+                    in_block_comment = advanceBlockCommentState(line_slice, in_block_comment, options.language);
                 }
             }
 
@@ -2391,8 +3102,21 @@ pub fn render(
                 .padding = Padding.all(6),
                 .bg_color = Color.rgb(11, 15, 22),
             });
+            if (uic.pass == .input and scroll_state.scroll_y != prev_scroll_y) {
+                uic.markDirty(map_r);
+            }
             if (uic.shouldPaint(map_r)) {
-                drawEditorMinimap(uic, map_r, editor, scroll_state.scroll_y, body_h, options);
+                const has_horiz_overflow = !options.word_wrap and (scroll_state.content_width > scroll_state.viewport_width + 0.5);
+                drawEditorMinimap(
+                    uic,
+                    map_r,
+                    editor,
+                    scroll_state.scroll_y,
+                    scroll_state.viewport_height,
+                    scroll_state.content_height,
+                    has_horiz_overflow,
+                    options,
+                );
             }
             uic.endBox();
         }
@@ -2414,7 +3138,8 @@ pub fn render(
     }
 
     // Floating LSP / Intellisense Autocomplete Popup (drawn on top of editor lines)
-    if (res.focused and options.completions.len > 0 and !options.read_only and !editor.hasSelection()) {
+    const completion_popup_visible = res.focused and options.completions.len > 0 and !options.read_only and !editor.hasSelection();
+    if (completion_popup_visible) {
         const cur_lc_pop = editor.offsetToLineCol(editor.cursor);
         const lr_pop = editor.lineRangeByIndex(cur_lc_pop.line);
         const col_clamped_pop = @min(cur_lc_pop.col, lr_pop.end - lr_pop.start);
@@ -2432,6 +3157,72 @@ pub fn render(
         );
         if (uic.shouldPaint(pop_geom.rect)) {
             drawCompletionPopup(uic, font, pop_geom, options.completions[0..pop_geom.visible_count], res.selected_completion);
+        }
+    } else if (editor.dbg_hover_end > editor.dbg_hover_start and editor.dbg_hover_end <= editor.len) {
+        const hover_expr = editor.slice()[editor.dbg_hover_start..editor.dbg_hover_end];
+        var found_val: []const u8 = "";
+        var found_type: []const u8 = "";
+        var found_changed = false;
+        for (options.debug_vars) |dv| {
+            if (std.mem.eql(u8, dv.name, hover_expr)) {
+                found_val = dv.value;
+                found_type = dv.type_name;
+                found_changed = dv.changed;
+                break;
+            }
+        }
+        if (found_val.len == 0 and options.debug_hover_expr.len > 0 and
+            std.mem.eql(u8, options.debug_hover_expr, hover_expr) and options.debug_hover_value.len > 0)
+        {
+            found_val = options.debug_hover_value;
+            found_type = options.debug_hover_type;
+        } else if (found_val.len > 0 and found_type.len == 0 and options.debug_hover_expr.len > 0 and
+            std.mem.eql(u8, options.debug_hover_expr, hover_expr))
+        {
+            found_type = options.debug_hover_type;
+        }
+
+        if (found_val.len > 0) {
+            const hv_lc = editor.offsetToLineCol(editor.dbg_hover_start);
+            const lr_hv = editor.lineRangeByIndex(hv_lc.line);
+            const line_hv = editor.slice()[lr_hv.start..lr_hv.end];
+            const col_hv = @min(hv_lc.col, line_hv.len);
+            var hv_seg_x: f32 = 0.0;
+            var hv_sub_row: usize = 0;
+            if (options.word_wrap) {
+                var seg_buf_hv: [MaxWrapSegments]WrapSegment = undefined;
+                const segs_hv = computeWrapSegments(line_hv, max_chars_per_line, &seg_buf_hv);
+                for (segs_hv, 0..) |seg, k| {
+                    const in_seg = if (k == segs_hv.len - 1) (col_hv >= seg.start and col_hv <= seg.end) else (col_hv >= seg.start and col_hv < seg.end);
+                    if (in_seg) {
+                        hv_sub_row = k;
+                        hv_seg_x = uic.measureTextCached(font, line_hv[seg.start..col_hv]);
+                        break;
+                    }
+                }
+            } else {
+                hv_seg_x = uic.measureTextCached(font, line_hv[0..col_hv]);
+            }
+            const hv_rel_x = hv_seg_x - scroll_state.scroll_x;
+            const hv_rel_y = (computeLineY(editor, hv_lc.line, options.line_height, options.word_wrap, max_chars_per_line) +
+                @as(f32, @floatFromInt(hv_sub_row)) * options.line_height) - scroll_state.scroll_y;
+            const pop_r = computeDebugHoverPopupRect(
+                uic,
+                font,
+                outer_rect,
+                body_h,
+                code_pad_left,
+                pad_top,
+                hv_rel_x,
+                hv_rel_y,
+                options.line_height,
+                hover_expr,
+                found_type,
+                found_val,
+            );
+            if (uic.shouldPaint(pop_r)) {
+                drawDebugHoverPopup(uic, font, pop_r, hover_expr, found_type, found_val, found_changed);
+            }
         }
     }
 
@@ -2567,6 +3358,86 @@ fn drawCompletionPopup(
     canvas.drawRoundRect(r, 6.0, 6.0, paint);
 }
 
+fn computeDebugHoverPopupRect(
+    uic: *Context,
+    font: Font,
+    outer_rect: c.sk_rect_t,
+    body_h: f32,
+    code_pad_left: f32,
+    pad_top: f32,
+    hv_rel_x: f32,
+    hv_rel_y: f32,
+    line_height: f32,
+    expr: []const u8,
+    type_name: []const u8,
+    value: []const u8,
+) c.sk_rect_t {
+    const header_text = if (type_name.len > 0)
+        uic.fmt("{s}: {s}", .{ expr, type_name })
+    else
+        expr;
+    const val_text = uic.fmt("= {s}", .{value});
+    const max_w = @max(180.0, (outer_rect.right - outer_rect.left) - 24.0);
+    const content_w = @max(
+        uic.measureTextCached(font, header_text),
+        uic.measureTextCached(uic.font_mono, val_text),
+    ) + 22.0;
+    const pop_w = std.math.clamp(content_w, 130.0, @min(440.0, max_w));
+    const pop_h: f32 = 46.0;
+
+    const raw_x = outer_rect.left + code_pad_left + @max(0.0, hv_rel_x);
+    const clamped_x = std.math.clamp(raw_x, outer_rect.left + 8.0, @max(outer_rect.left + 8.0, outer_rect.right - pop_w - 8.0));
+
+    const below_y = outer_rect.top + pad_top + hv_rel_y + line_height + 4.0;
+    const max_bottom = outer_rect.top + body_h - 4.0;
+    const pop_y = if (below_y + pop_h <= max_bottom)
+        below_y
+    else
+        @max(outer_rect.top + 4.0, (outer_rect.top + pad_top + hv_rel_y) - pop_h - 4.0);
+
+    return Rect.xywh(clamped_x, pop_y, pop_w, pop_h);
+}
+
+fn drawDebugHoverPopup(
+    uic: *Context,
+    font: Font,
+    r: c.sk_rect_t,
+    expr: []const u8,
+    type_name: []const u8,
+    value: []const u8,
+    changed: bool,
+) void {
+    const paint = uic.paint;
+    const canvas = uic.canvas;
+
+    const save_cnt = canvas.save();
+    defer canvas.restoreToCount(save_cnt);
+    canvas.clipRect(r, .intersect, true);
+
+    paint.setStyle(.fill);
+    paint.setColor(Color.rgb(16, 22, 34));
+    canvas.drawRoundRect(r, 6.0, 6.0, paint);
+
+    const x0 = r.left + 10.0;
+    paint.setColor(Color.rgb(121, 192, 255));
+    uic.drawTextCached(font, expr, x0, r.top + 17.0);
+    if (type_name.len > 0) {
+        const expr_w = uic.measureTextCached(font, expr);
+        const type_label = uic.fmt(": {s}", .{type_name});
+        paint.setColor(Color.rgb(148, 163, 184));
+        uic.drawTextCached(uic.font_mono, type_label, x0 + expr_w + 2.0, r.top + 17.0);
+    }
+
+    const val_line = uic.fmt("= {s}", .{value});
+    paint.setColor(if (changed) Color.rgb(251, 191, 36) else Color.rgb(252, 211, 77));
+    uic.drawTextCached(uic.font_mono, val_line, x0, r.top + 36.0);
+
+    paint.setStyle(.stroke);
+    paint.setStrokeWidth(1.1);
+    paint.setColor(if (changed) Color.rgb(251, 191, 36) else Color.rgb(56, 189, 248));
+    canvas.drawRoundRect(r, 6.0, 6.0, paint);
+}
+
 // ============================================================================
 // Line & Token Rendering Helpers
 // ============================================================================
@@ -2677,11 +3548,115 @@ fn resolveLineColByte(
     return seg.start + findColumnAtX(uic, font, sub_slice, rel_x);
 }
 
+fn findVirtualTextForLine(items: []const VirtualTextAnnotation, line_1based: u32) ?[]const u8 {
+    for (items) |item| {
+        if (item.line_1based == line_1based) return item.text;
+    }
+    return null;
+}
+
 fn hasBreakpointOnLine(bp_lines: []const u32, line_1based: u32) bool {
     for (bp_lines) |ln| {
         if (ln == line_1based) return true;
     }
     return false;
+}
+
+fn drawBracketBoxAtOffset(
+    uic: *Context,
+    font: Font,
+    code_x: f32,
+    seg_top: f32,
+    line_height: f32,
+    seg_text: []const u8,
+    seg_abs_start: usize,
+    seg_abs_end: usize,
+    bracket_offset: usize,
+    is_matched: bool,
+) void {
+    if (bracket_offset < seg_abs_start or bracket_offset >= seg_abs_end) return;
+    const col = bracket_offset - seg_abs_start;
+    if (col >= seg_text.len) return;
+    const paint = uic.paint;
+    const canvas = uic.canvas;
+    const bx = code_x + uic.measureTextCached(font, seg_text[0..col]);
+    const bw = @max(5.0, uic.measureTextCached(font, seg_text[col .. col + 1]));
+    const box_r = Rect.xywh(bx - 1.0, seg_top + 2.0, bw + 2.0, line_height - 4.0);
+    paint.setStyle(.fill);
+    paint.setColor(if (is_matched) Color.argb(38, 56, 189, 248) else Color.argb(46, 248, 81, 73));
+    canvas.drawRoundRect(box_r, 2.5, 2.5, paint);
+    paint.setStyle(.stroke);
+    paint.setStrokeWidth(if (is_matched) 1.2 else 1.3);
+    paint.setColor(if (is_matched) uic.theme.accent_hover else Color.rgb(248, 81, 73));
+    canvas.drawRoundRect(box_r, 2.5, 2.5, paint);
+}
+
+fn drawHoverUnderlineAtRange(
+    uic: *Context,
+    font: Font,
+    code_x: f32,
+    seg_baseline_y: f32,
+    seg_text: []const u8,
+    seg_abs_start: usize,
+    seg_abs_end: usize,
+    range_start: usize,
+    range_end: usize,
+    color: u32,
+) void {
+    if (range_end <= range_start) return;
+    if (range_end <= seg_abs_start or range_start >= seg_abs_end) return;
+    const col_s = if (range_start > seg_abs_start) range_start - seg_abs_start else 0;
+    const col_e = @min(seg_text.len, range_end - seg_abs_start);
+    if (col_e <= col_s) return;
+    const x0 = code_x + uic.measureTextCached(font, seg_text[0..col_s]);
+    const x1 = code_x + uic.measureTextCached(font, seg_text[0..col_e]);
+    if (x1 > x0) {
+        uic.paint.setStyle(.fill);
+        uic.paint.setColor(color);
+        uic.canvas.drawRect(Rect.ltrb(x0, seg_baseline_y + 2.5, x1, seg_baseline_y + 4.0), uic.paint);
+    }
+}
+
+fn drawVirtualTextInline(
+    uic: *Context,
+    font: Font,
+    row_right: f32,
+    code_x: f32,
+    seg_top: f32,
+    seg_baseline_y: f32,
+    line_height: f32,
+    seg_text: []const u8,
+    vt: []const u8,
+) void {
+    const pill_text = std.mem.trimStart(u8, vt, " \t");
+    if (pill_text.len == 0) return;
+    const line_w = uic.measureTextCached(font, seg_text);
+    const vt_x = code_x + line_w + 16.0;
+    if (vt_x >= row_right - 24.0) return;
+
+    const tw = uic.measureTextCached(uic.font_mono, pill_text);
+    const avail_w = @max(0.0, row_right - vt_x - 8.0);
+    const pill_w = @min(avail_w, tw + 12.0);
+    if (pill_w < 16.0) return;
+
+    const paint = uic.paint;
+    const canvas = uic.canvas;
+    const save_cnt = canvas.save();
+    defer canvas.restoreToCount(save_cnt);
+    const pill_r = Rect.xywh(vt_x, seg_top + 2.5, pill_w, @max(12.0, line_height - 5.0));
+    canvas.clipRect(pill_r, .intersect, true);
+
+    paint.setStyle(.fill);
+    paint.setColor(Color.argb(38, 251, 191, 36));
+    canvas.drawRoundRect(pill_r, 4.0, 4.0, paint);
+    paint.setStyle(.stroke);
+    paint.setStrokeWidth(0.9);
+    paint.setColor(Color.argb(105, 251, 191, 36));
+    canvas.drawRoundRect(pill_r, 4.0, 4.0, paint);
+
+    paint.setStyle(.fill);
+    paint.setColor(Color.rgb(252, 211, 77));
+    uic.drawTextCached(uic.font_mono, pill_text, pill_r.left + 6.0, seg_baseline_y);
 }
 
 fn drawEditorLineRow(
@@ -2699,6 +3674,8 @@ fn drawEditorLineRow(
     gutter_w: f32,
     code_pad_left: f32,
     options: CodeEditorOptions,
+    in_block_comment_start: bool,
+    bracket_match: ?BracketMatch,
 ) void {
     const paint = uic.paint;
     const canvas = uic.canvas;
@@ -2708,6 +3685,7 @@ fn drawEditorLineRow(
     const has_bp_gutter = options.show_line_numbers and options.show_breakpoint_gutter;
     const effective_bps = if (has_bp_gutter) (options.breakpoint_lines orelse editor.breakpointsSlice()) else &.{};
     const has_bp = has_bp_gutter and hasBreakpointOnLine(effective_bps, line_1based);
+    const has_disabled_bp = has_bp_gutter and !has_bp and hasBreakpointOnLine(options.disabled_breakpoint_lines, line_1based);
     const is_debug_line = has_bp_gutter and (options.active_debug_line != null and options.active_debug_line.? == line_1based);
     const is_bp_hovered = has_bp_gutter and (editor.hovered_bp_line == line_1based);
     const baseline_y = row_r.top + options.line_height * 0.74;
@@ -2725,7 +3703,7 @@ fn drawEditorLineRow(
         canvas.drawRect(row_r, paint);
     } else if (is_active_line) {
         paint.setStyle(.fill);
-        paint.setColor(if (is_focused) Color.argb(36, 99, 102, 241) else Color.argb(18, 148, 163, 184));
+        paint.setColor(if (is_focused) Color.argb(18, 255, 255, 255) else Color.argb(8, 255, 255, 255));
         canvas.drawRect(row_r, paint);
     }
 
@@ -2743,6 +3721,9 @@ fn drawEditorLineRow(
 
     if (segments.len <= 1) {
         // Fast path: single un-wrapped line
+        const row_sel_top = @round(row_r.top);
+        const row_sel_bot = @max(row_sel_top + 1.0, @round(row_r.bottom));
+
         // 2. Search query match highlights on this line
         if (options.search_query.len > 0 and options.search_query.len <= line_text.len) {
             const qlen = options.search_query.len;
@@ -2754,7 +3735,7 @@ fn drawEditorLineRow(
                 const mx1 = code_x + uic.measureTextCached(font, line_text[0 .. found_idx + qlen]);
                 paint.setStyle(.fill);
                 paint.setColor(Color.argb(110, 245, 158, 11));
-                canvas.drawRoundRect(Rect.xywh(mx0 - 1.0, row_r.top + 1.5, (mx1 - mx0) + 2.0, options.line_height - 3.0), 3.0, 3.0, paint);
+                canvas.drawRect(Rect.ltrb(mx0, row_sel_top, mx1, row_sel_bot), paint);
                 m_idx = found_idx + qlen;
                 line_hits += 1;
             }
@@ -2775,7 +3756,7 @@ fn drawEditorLineRow(
                 if (x1 > x0) {
                     paint.setStyle(.fill);
                     paint.setColor(if (is_focused) Color.argb(95, 56, 139, 253) else Color.argb(55, 100, 116, 139));
-                    canvas.drawRoundRect(Rect.xywh(x0, row_r.top + 1.0, x1 - x0, options.line_height - 2.0), 3.0, 3.0, paint);
+                    canvas.drawRect(Rect.ltrb(x0, row_sel_top, x1, row_sel_bot), paint);
                 }
             }
         }
@@ -2799,29 +3780,28 @@ fn drawEditorLineRow(
 
         // 4. Syntax-highlighted or plain line text
         if (options.syntax_highlight and options.language != .plain) {
-            drawSyntaxHighlightedLine(uic, font, line_text, code_x, baseline_y, options.language);
+            _ = drawSyntaxHighlightedLineWithState(uic, font, line_text, code_x, baseline_y, options.language, in_block_comment_start);
         } else {
             paint.setStyle(.fill);
-            paint.setColor(Color.rgb(230, 237, 243));
+            paint.setColor(Color.rgb(212, 212, 212));
             uic.drawTextCached(font, line_text, code_x, baseline_y);
         }
 
-        // 5. Cursor Caret & Bracket Highlight on active line
+        // 4b. Matching / unmatched bracket highlights & Cmd+Hover / Debug hover underlines
+        if (bracket_match) |bm| {
+            const matched = (bm.partner_offset != null);
+            drawBracketBoxAtOffset(uic, font, code_x, row_r.top, options.line_height, line_text, line_start, line_end, bm.anchor_offset, matched);
+            if (bm.partner_offset) |po| {
+                drawBracketBoxAtOffset(uic, font, code_x, row_r.top, options.line_height, line_text, line_start, line_end, po, true);
+            }
+        }
+        drawHoverUnderlineAtRange(uic, font, code_x, baseline_y, line_text, line_start, line_end, editor.cmd_hover_start, editor.cmd_hover_end, uic.theme.accent_hover);
+        drawHoverUnderlineAtRange(uic, font, code_x, baseline_y, line_text, line_start, line_end, editor.dbg_hover_start, editor.dbg_hover_end, Color.argb(175, 251, 191, 36));
+
+        // 5. Cursor Caret on active line
         if (is_active_line and is_focused) {
             const col_clamped = @min(cur_lc.col, line_text.len);
             const caret_x = code_x + uic.measureTextCached(font, line_text[0..col_clamped]);
-
-            // Highlight bracket under cursor if any
-            if (col_clamped < line_text.len) {
-                const ch = line_text[col_clamped];
-                if (ch == '(' or ch == ')' or ch == '[' or ch == ']' or ch == '{' or ch == '}') {
-                    const ch_w = uic.measureTextCached(font, line_text[col_clamped .. col_clamped + 1]);
-                    paint.setStyle(.stroke);
-                    paint.setStrokeWidth(1.2);
-                    paint.setColor(uic.theme.accent_hover);
-                    canvas.drawRoundRect(Rect.xywh(caret_x - 1.0, row_r.top + 2.0, ch_w + 2.0, options.line_height - 4.0), 2.5, 2.5, paint);
-                }
-            }
 
             // Crisp 2pt vertical cursor caret
             if (uic.platform_ctx) |pctx| {
@@ -2830,7 +3810,7 @@ fn drawEditorLineRow(
                 pctx.ime_cursor_h = options.line_height;
             }
             paint.setStyle(.fill);
-            paint.setColor(Color.rgb(129, 140, 248));
+            paint.setColor(Color.rgb(228, 230, 235));
             canvas.drawRoundRect(Rect.xywh(caret_x, row_r.top + 2.5, 2.2, options.line_height - 5.0), 1.0, 1.0, paint);
 
             // 5b. Antigravity Supercomplete Inline Ghost Text (when active on cursor line)
@@ -2860,11 +3840,22 @@ fn drawEditorLineRow(
                 uic.drawTextCached(uic.font_mono, badge_text, badge_r.left + 4.0, baseline_y - 1.0);
             }
         }
+
+        // 5c. Debug inline virtual text annotation (`= <value>` pill) when paused
+        if (findVirtualTextForLine(options.virtual_texts, line_1based)) |vt| {
+            const has_ghost_on_line = is_active_line and is_focused and options.ghost_text.len > 0 and !editor.hasSelection();
+            if (!has_ghost_on_line) {
+                drawVirtualTextInline(uic, font, row_r.right, code_x, row_r.top, baseline_y, options.line_height, line_text, vt);
+            }
+        }
     } else {
-        // Multi-row word wrapped line: render each wrapped sub-row
+        // Multi-row word wrapped line:
+        // 1. Background highlights (search matches & selection) per sub-row
         for (segments, 0..) |seg, k| {
             const sub_top = row_r.top + @as(f32, @floatFromInt(k)) * options.line_height;
-            const sub_baseline_y = sub_top + options.line_height * 0.74;
+            const sub_bot = if (k + 1 == segments.len) row_r.bottom else sub_top + options.line_height;
+            const seg_sel_top = @round(sub_top);
+            const seg_sel_bot = @max(seg_sel_top + 1.0, @round(sub_bot));
             const sub_text = line_text[seg.start..seg.end];
 
             // Search query match highlights within this sub-segment
@@ -2878,7 +3869,7 @@ fn drawEditorLineRow(
                     const mx1 = code_x + uic.measureTextCached(font, sub_text[0 .. found_idx + qlen]);
                     paint.setStyle(.fill);
                     paint.setColor(Color.argb(110, 245, 158, 11));
-                    canvas.drawRoundRect(Rect.xywh(mx0 - 1.0, sub_top + 1.5, (mx1 - mx0) + 2.0, options.line_height - 3.0), 3.0, 3.0, paint);
+                    canvas.drawRect(Rect.ltrb(mx0, seg_sel_top, mx1, seg_sel_bot), paint);
                     m_idx = found_idx + qlen;
                     seg_hits += 1;
                 }
@@ -2901,41 +3892,66 @@ fn drawEditorLineRow(
                     if (x1 > x0) {
                         paint.setStyle(.fill);
                         paint.setColor(if (is_focused) Color.argb(95, 56, 139, 253) else Color.argb(55, 100, 116, 139));
-                        canvas.drawRoundRect(Rect.xywh(x0, sub_top + 1.0, x1 - x0, options.line_height - 2.0), 3.0, 3.0, paint);
+                        canvas.drawRect(Rect.ltrb(x0, seg_sel_top, x1, seg_sel_bot), paint);
                     }
                 }
             }
+        }
 
-            // Syntax highlighting or plain text
-            if (options.syntax_highlight and options.language != .plain) {
-                drawSyntaxHighlightedLine(uic, font, sub_text, code_x, sub_baseline_y, options.language);
-            } else {
-                paint.setStyle(.fill);
-                paint.setColor(Color.rgb(230, 237, 243));
-                uic.drawTextCached(font, sub_text, code_x, sub_baseline_y);
+        // 2. Syntax highlighting across full line (preserving multi-segment tokens/comments/headings) or plain text
+        if (options.syntax_highlight and options.language != .plain) {
+            _ = drawSyntaxHighlightedWrappedLineWithState(
+                uic,
+                font,
+                line_text,
+                segments,
+                code_x,
+                baseline_y,
+                options.line_height,
+                options.language,
+                in_block_comment_start,
+            );
+        } else {
+            paint.setStyle(.fill);
+            paint.setColor(Color.rgb(212, 212, 212));
+            for (segments, 0..) |seg, k| {
+                const sub_baseline_y = baseline_y + @as(f32, @floatFromInt(k)) * options.line_height;
+                uic.drawTextCached(font, line_text[seg.start..seg.end], code_x, sub_baseline_y);
             }
+        }
 
-            // Cursor caret on this sub-segment
-            if (is_active_line and is_focused) {
+        // 2b. Bracket highlights & hover underlines across each wrapped sub-segment
+        for (segments, 0..) |seg, k| {
+            const sub_top = row_r.top + @as(f32, @floatFromInt(k)) * options.line_height;
+            const sub_baseline_y = sub_top + options.line_height * 0.74;
+            const sub_text = line_text[seg.start..seg.end];
+            const seg_abs_start = line_start + seg.start;
+            const seg_abs_end = line_start + seg.end;
+            if (bracket_match) |bm| {
+                const matched = (bm.partner_offset != null);
+                drawBracketBoxAtOffset(uic, font, code_x, sub_top, options.line_height, sub_text, seg_abs_start, seg_abs_end, bm.anchor_offset, matched);
+                if (bm.partner_offset) |po| {
+                    drawBracketBoxAtOffset(uic, font, code_x, sub_top, options.line_height, sub_text, seg_abs_start, seg_abs_end, po, true);
+                }
+            }
+            drawHoverUnderlineAtRange(uic, font, code_x, sub_baseline_y, sub_text, seg_abs_start, seg_abs_end, editor.cmd_hover_start, editor.cmd_hover_end, uic.theme.accent_hover);
+            drawHoverUnderlineAtRange(uic, font, code_x, sub_baseline_y, sub_text, seg_abs_start, seg_abs_end, editor.dbg_hover_start, editor.dbg_hover_end, Color.argb(175, 251, 191, 36));
+        }
+
+        // 3. Cursor caret and ghost text on active sub-segment
+        if (is_active_line and is_focused) {
+            for (segments, 0..) |seg, k| {
                 const is_in_seg = if (k == segments.len - 1)
                     (cur_lc.col >= seg.start and cur_lc.col <= seg.end)
                 else
                     (cur_lc.col >= seg.start and cur_lc.col < seg.end);
 
                 if (is_in_seg) {
+                    const sub_top = row_r.top + @as(f32, @floatFromInt(k)) * options.line_height;
+                    const sub_baseline_y = sub_top + options.line_height * 0.74;
+                    const sub_text = line_text[seg.start..seg.end];
                     const col_in_seg = @min(cur_lc.col - seg.start, sub_text.len);
                     const caret_x = code_x + uic.measureTextCached(font, sub_text[0..col_in_seg]);
-
-                    if (col_in_seg < sub_text.len) {
-                        const ch = sub_text[col_in_seg];
-                        if (ch == '(' or ch == ')' or ch == '[' or ch == ']' or ch == '{' or ch == '}') {
-                            const ch_w = uic.measureTextCached(font, sub_text[col_in_seg .. col_in_seg + 1]);
-                            paint.setStyle(.stroke);
-                            paint.setStrokeWidth(1.2);
-                            paint.setColor(uic.theme.accent_hover);
-                            canvas.drawRoundRect(Rect.xywh(caret_x - 1.0, sub_top + 2.0, ch_w + 2.0, options.line_height - 4.0), 2.5, 2.5, paint);
-                        }
-                    }
 
                     if (uic.platform_ctx) |pctx| {
                         pctx.ime_cursor_x = caret_x;
@@ -2943,7 +3959,7 @@ fn drawEditorLineRow(
                         pctx.ime_cursor_h = options.line_height;
                     }
                     paint.setStyle(.fill);
-                    paint.setColor(Color.rgb(129, 140, 248));
+                    paint.setColor(Color.rgb(228, 230, 235));
                     canvas.drawRoundRect(Rect.xywh(caret_x, sub_top + 2.5, 2.2, options.line_height - 5.0), 1.0, 1.0, paint);
 
                     // Ghost text on the last sub-segment
@@ -2972,7 +3988,30 @@ fn drawEditorLineRow(
                         paint.setColor(Color.argb(200, 148, 163, 184));
                         uic.drawTextCached(uic.font_mono, badge_text, badge_r.left + 4.0, sub_baseline_y - 1.0);
                     }
+                    break;
                 }
+            }
+        }
+
+        // 4. Debug inline virtual text annotation trailing the last wrapped sub-segment
+        if (findVirtualTextForLine(options.virtual_texts, line_1based)) |vt| {
+            const has_ghost_on_line = is_active_line and is_focused and options.ghost_text.len > 0 and !editor.hasSelection();
+            if (!has_ghost_on_line and segments.len > 0) {
+                const last_k = segments.len - 1;
+                const last_seg = segments[last_k];
+                const last_top = row_r.top + @as(f32, @floatFromInt(last_k)) * options.line_height;
+                const last_baseline_y = last_top + options.line_height * 0.74;
+                drawVirtualTextInline(
+                    uic,
+                    font,
+                    row_r.right,
+                    code_x,
+                    last_top,
+                    last_baseline_y,
+                    options.line_height,
+                    line_text[last_seg.start..last_seg.end],
+                    vt,
+                );
             }
         }
     }
@@ -2981,7 +4020,7 @@ fn drawEditorLineRow(
     if (options.show_line_numbers) {
         paint.setStyle(.fill);
         if (scroll_x > 0.5) {
-            paint.setColor(Color.rgb(13, 17, 24));
+            paint.setColor(Color.rgb(18, 19, 20));
             canvas.drawRect(Rect.xywh(viewport_left, row_r.top, gutter_w, row_r.bottom - row_r.top), paint);
             if (is_debug_line) {
                 paint.setColor(Color.argb(46, 251, 191, 36));
@@ -2990,7 +4029,7 @@ fn drawEditorLineRow(
                 paint.setColor(if (is_active_line) Color.argb(34, 248, 81, 73) else Color.argb(18, 248, 81, 73));
                 canvas.drawRect(Rect.xywh(viewport_left, row_r.top, gutter_w, row_r.bottom - row_r.top), paint);
             } else if (is_active_line) {
-                paint.setColor(if (is_focused) Color.argb(36, 99, 102, 241) else Color.argb(18, 148, 163, 184));
+                paint.setColor(if (is_focused) Color.argb(18, 255, 255, 255) else Color.argb(8, 255, 255, 255));
                 canvas.drawRect(Rect.xywh(viewport_left, row_r.top, gutter_w, row_r.bottom - row_r.top), paint);
             }
         }
@@ -2998,10 +4037,6 @@ fn drawEditorLineRow(
         if (is_debug_line) {
             paint.setStyle(.fill);
             paint.setColor(Color.rgb(251, 191, 36));
-            canvas.drawRect(Rect.xywh(viewport_left + 1.0, row_r.top, 2.5, row_r.bottom - row_r.top), paint);
-        } else if (is_active_line and is_focused) {
-            paint.setStyle(.fill);
-            paint.setColor(uic.theme.accent);
             canvas.drawRect(Rect.xywh(viewport_left + 1.0, row_r.top, 2.5, row_r.bottom - row_r.top), paint);
         }
 
@@ -3020,6 +4055,11 @@ fn drawEditorLineRow(
                 paint.setStrokeWidth(1.0);
                 paint.setColor(Color.argb(200, 254, 202, 202));
                 canvas.drawCircle(bp_cx, bp_cy, 4.8, paint);
+            } else if (has_disabled_bp) {
+                paint.setStyle(.stroke);
+                paint.setStrokeWidth(1.5);
+                paint.setColor(Color.argb(210, 248, 81, 73));
+                canvas.drawCircle(bp_cx, bp_cy, 4.5, paint);
             } else if (is_bp_hovered) {
                 paint.setStyle(.fill);
                 paint.setColor(Color.argb(120, 248, 81, 73));
@@ -3044,20 +4084,70 @@ fn drawEditorLineRow(
             Color.rgb(251, 191, 36)
         else if (has_bp)
             Color.rgb(248, 113, 113)
+        else if (has_disabled_bp)
+            Color.rgb(180, 120, 120)
         else if (is_active_line)
-            uic.theme.text_primary
+            Color.rgb(212, 214, 218)
         else
-            Color.rgb(75, 88, 110));
+            Color.rgb(105, 110, 117));
         const num_x = viewport_left + (if (has_bp_gutter) BreakpointGutterWidth else 10.0);
         uic.drawTextCached(font, num_str, num_x, baseline_y);
 
-        paint.setColor(if (scroll_x > 0.5) Color.argb(85, 100, 116, 139) else Color.argb(40, 100, 116, 139));
-        canvas.drawRect(Rect.xywh(viewport_left + gutter_w, row_r.top, 1.0, row_r.bottom - row_r.top), paint);
+        if (scroll_x > 0.5) {
+            paint.setColor(Color.argb(65, 85, 88, 92));
+            canvas.drawRect(Rect.xywh(viewport_left + gutter_w, row_r.top, 1.0, row_r.bottom - row_r.top), paint);
+        }
     } else if (is_active_line and is_focused) {
         paint.setStyle(.fill);
         paint.setColor(uic.theme.accent);
         canvas.drawRect(Rect.xywh(viewport_left + 1.0, row_r.top, 2.5, row_r.bottom - row_r.top), paint);
     }
+}
+
+pub fn supportsBlockComments(language: CodeLanguage) bool {
+    return language != .bash and language != .python and language != .vhdl and language != .plain and language != .markdown;
+}
+
+/// Scans `line` starting from `in_block_comment_start` and returns whether the line ends inside a `/* ... */` block comment.
+pub fn advanceBlockCommentState(line: []const u8, in_block_comment_start: bool, language: CodeLanguage) bool {
+    if (!supportsBlockComments(language)) return false;
+    var in_block = in_block_comment_start;
+    var i: usize = 0;
+    while (i < line.len) {
+        if (in_block) {
+            if (std.mem.indexOfPos(u8, line, i, "*/")) |cp| {
+                in_block = false;
+                i = cp + 2;
+                continue;
+            }
+            return true;
+        }
+        if (i + 1 < line.len and line[i] == '/' and line[i + 1] == '/') {
+            return false;
+        }
+        if (i + 1 < line.len and line[i] == '/' and line[i + 1] == '*') {
+            in_block = true;
+            i += 2;
+            continue;
+        }
+        if (line[i] == '"' or (line[i] == '\'' and language != .systemverilog) or (language == .go and line[i] == '`')) {
+            const quote = line[i];
+            i += 1;
+            while (i < line.len) : (i += 1) {
+                if (line[i] == '\\' and i + 1 < line.len) {
+                    i += 1;
+                    continue;
+                }
+                if (line[i] == quote) {
+                    i += 1;
+                    break;
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    return in_block;
 }
 
 pub fn drawSyntaxHighlightedLine(
@@ -3068,13 +4158,104 @@ pub fn drawSyntaxHighlightedLine(
     baseline_y: f32,
     language: CodeLanguage,
 ) void {
+    _ = drawSyntaxHighlightedLineWithState(uic, font, line, start_x, baseline_y, language, false);
+}
+
+const SegmentEmitter = struct {
+    uic: *Context,
+    font: Font,
+    line: []const u8,
+    segments: []const WrapSegment,
+    start_x: f32,
+    first_baseline_y: f32,
+    line_height: f32,
+    seg_idx: usize = 0,
+    cursor_x: f32,
+
+    fn emit(self: *SegmentEmitter, tok_start: usize, tok_end: usize, color: ?u32) void {
+        var pos = tok_start;
+        while (pos < tok_end and self.seg_idx < self.segments.len) {
+            const seg = self.segments[self.seg_idx];
+            if (pos >= seg.end) {
+                self.seg_idx += 1;
+                self.cursor_x = self.start_x;
+                continue;
+            }
+            const s = @max(pos, seg.start);
+            const e = @min(tok_end, seg.end);
+            if (s < e) {
+                const slice = self.line[s..e];
+                if (color) |col| {
+                    const baseline_y = self.first_baseline_y + @as(f32, @floatFromInt(self.seg_idx)) * self.line_height;
+                    self.uic.paint.setColor(col);
+                    self.uic.drawTextCached(self.font, slice, self.cursor_x, baseline_y);
+                }
+                self.cursor_x += self.uic.measureTextCached(self.font, slice);
+                pos = e;
+            } else {
+                pos = seg.start;
+            }
+            if (pos >= seg.end and self.seg_idx + 1 < self.segments.len) {
+                self.seg_idx += 1;
+                self.cursor_x = self.start_x;
+            }
+        }
+    }
+};
+
+pub fn drawSyntaxHighlightedLineWithState(
+    uic: *Context,
+    font: Font,
+    line: []const u8,
+    start_x: f32,
+    baseline_y: f32,
+    language: CodeLanguage,
+    in_block_comment_start: bool,
+) bool {
+    const single_seg = [_]WrapSegment{.{ .start = 0, .end = line.len }};
+    return drawSyntaxHighlightedWrappedLineWithState(
+        uic,
+        font,
+        line,
+        &single_seg,
+        start_x,
+        baseline_y,
+        0.0,
+        language,
+        in_block_comment_start,
+    );
+}
+
+/// Tokenizes `line` as a whole and renders tokens across wrapped `segments`,
+/// preserving multi-segment strings, line comments, block comments, and Markdown line prefixes.
+pub fn drawSyntaxHighlightedWrappedLineWithState(
+    uic: *Context,
+    font: Font,
+    line: []const u8,
+    segments: []const WrapSegment,
+    start_x: f32,
+    first_baseline_y: f32,
+    line_height: f32,
+    language: CodeLanguage,
+    in_block_comment_start: bool,
+) bool {
     const paint = uic.paint;
     paint.setStyle(.fill);
 
+    var emitter = SegmentEmitter{
+        .uic = uic,
+        .font = font,
+        .line = line,
+        .segments = segments,
+        .start_x = start_x,
+        .first_baseline_y = first_baseline_y,
+        .line_height = line_height,
+        .cursor_x = start_x,
+    };
+
     if (language == .plain) {
-        paint.setColor(Color.rgb(226, 232, 240));
-        uic.drawTextCached(font, line, start_x, baseline_y);
-        return;
+        emitter.emit(0, line.len, Color.rgb(212, 212, 212));
+        return false;
     }
 
     if (language == .markdown) {
@@ -3091,19 +4272,27 @@ pub fn drawSyntaxHighlightedLine(
             Color.rgb(52, 211, 153)
         else
             Color.rgb(226, 232, 240);
-        paint.setColor(md_col);
-        uic.drawTextCached(font, line, start_x, baseline_y);
-        return;
+        emitter.emit(0, line.len, md_col);
+        return false;
     }
 
-    var cursor_x = start_x;
     var i: usize = 0;
+    var in_block_comment = in_block_comment_start and supportsBlockComments(language);
 
     while (i < line.len) {
+        if (in_block_comment) {
+            const close_pos = std.mem.indexOfPos(u8, line, i, "*/");
+            const end = if (close_pos) |cp| cp + 2 else line.len;
+            emitter.emit(i, end, Color.rgb(106, 153, 85));
+            i = end;
+            in_block_comment = (close_pos == null);
+            continue;
+        }
+
         if (line[i] == ' ' or line[i] == '\t') {
             var end = i + 1;
             while (end < line.len and (line[end] == ' ' or line[end] == '\t')) : (end += 1) {}
-            cursor_x += uic.measureTextCached(font, line[i..end]);
+            emitter.emit(i, end, null);
             i = end;
             continue;
         }
@@ -3113,37 +4302,46 @@ pub fn drawSyntaxHighlightedLine(
             ((language == .bash or language == .python) and line[i] == '#') or
             (language == .vhdl and i + 1 < line.len and line[i] == '-' and line[i + 1] == '-'))
         {
-            paint.setColor(Color.rgb(110, 118, 129));
-            uic.drawTextCached(font, line[i..], cursor_x, baseline_y);
+            emitter.emit(i, line.len, Color.rgb(106, 153, 85));
             break;
         }
-        // Inline block comments (`/* ... */`)
-        if (i + 1 < line.len and line[i] == '/' and line[i + 1] == '*' and
-            language != .bash and language != .python and language != .vhdl)
-        {
+        // Block comments (`/* ... */`, single-line or opening a multiline block)
+        if (i + 1 < line.len and line[i] == '/' and line[i + 1] == '*' and supportsBlockComments(language)) {
             const close_pos = std.mem.indexOfPos(u8, line, i + 2, "*/");
             const end = if (close_pos) |cp| cp + 2 else line.len;
-            const cmt = line[i..end];
-            paint.setColor(Color.rgb(110, 118, 129));
-            uic.drawTextCached(font, cmt, cursor_x, baseline_y);
-            cursor_x += uic.measureTextCached(font, cmt);
+            emitter.emit(i, end, Color.rgb(106, 153, 85));
             i = end;
+            in_block_comment = (close_pos == null);
             continue;
         }
         if ((language == .cpp or language == .devicetree) and line[i] == '#') {
-            paint.setColor(Color.rgb(210, 168, 255));
-            uic.drawTextCached(font, line[i..], cursor_x, baseline_y);
-            break;
+            var dir_end = i + 1;
+            while (dir_end < line.len and (std.ascii.isAlphanumeric(line[dir_end]) or line[dir_end] == '_')) : (dir_end += 1) {}
+            const directive = line[i..dir_end];
+            emitter.emit(i, dir_end, Color.rgb(197, 134, 192));
+            i = dir_end;
+            if (std.mem.eql(u8, directive, "#include")) {
+                var ws_end = i;
+                while (ws_end < line.len and (line[ws_end] == ' ' or line[ws_end] == '\t')) : (ws_end += 1) {}
+                if (ws_end > i) {
+                    emitter.emit(i, ws_end, null);
+                    i = ws_end;
+                }
+                if (i < line.len and line[i] == '<') {
+                    const close_ang = std.mem.indexOfScalarPos(u8, line, i + 1, '>');
+                    const hdr_end = if (close_ang) |ca| ca + 1 else line.len;
+                    emitter.emit(i, hdr_end, Color.rgb(206, 145, 120));
+                    i = hdr_end;
+                }
+            }
+            continue;
         }
         // SystemVerilog compiler directives (`timescale, `include, `define, `ifdef) and system tasks ($dumpfile, $finish, $test$plusargs)
         if (language == .systemverilog and (line[i] == '`' or line[i] == '$')) {
             const lead = line[i];
             var end = i + 1;
             while (end < line.len and (std.ascii.isAlphanumeric(line[end]) or line[end] == '_' or (lead == '$' and line[end] == '$'))) : (end += 1) {}
-            const dir_tok = line[i..end];
-            paint.setColor(Color.rgb(210, 168, 255));
-            uic.drawTextCached(font, dir_tok, cursor_x, baseline_y);
-            cursor_x += uic.measureTextCached(font, dir_tok);
+            emitter.emit(i, end, Color.rgb(197, 134, 192));
             i = end;
             continue;
         }
@@ -3162,12 +4360,10 @@ pub fn drawSyntaxHighlightedLine(
                     break;
                 }
             }
-            const s = line[i..end];
             // In JSON, keys before ':' get a distinct cyan tint
             const is_json_key = (language == .json and end < line.len and line[end] == ':');
-            paint.setColor(if (is_json_key) Color.rgb(121, 192, 255) else Color.rgb(165, 214, 255));
-            uic.drawTextCached(font, s, cursor_x, baseline_y);
-            cursor_x += uic.measureTextCached(font, s);
+            const str_col = if (is_json_key) Color.rgb(156, 220, 254) else Color.rgb(206, 145, 120);
+            emitter.emit(i, end, str_col);
             i = end;
             continue;
         }
@@ -3181,19 +4377,17 @@ pub fn drawSyntaxHighlightedLine(
             const is_scope_prefix = (end + 1 < line.len and line[end] == ':' and line[end + 1] == ':');
 
             const col = if (word[0] == '@')
-                Color.rgb(210, 168, 255)
+                Color.rgb(197, 134, 192)
             else if (isKeyword(word))
-                Color.rgb(255, 123, 114)
+                Color.rgb(86, 156, 214)
             else if (isPrimitiveType(word) or std.ascii.isUpper(word[0]) or is_sv_cast or is_scope_prefix)
-                Color.rgb(121, 192, 255)
+                Color.rgb(78, 201, 176)
             else if (end < line.len and line[end] == '(')
-                Color.rgb(210, 168, 255)
+                Color.rgb(220, 220, 170)
             else
-                Color.rgb(230, 237, 243);
+                Color.rgb(212, 212, 212);
 
-            paint.setColor(col);
-            uic.drawTextCached(font, word, cursor_x, baseline_y);
-            cursor_x += uic.measureTextCached(font, word);
+            emitter.emit(i, end, col);
             i = end;
             continue;
         }
@@ -3212,10 +4406,7 @@ pub fn drawSyntaxHighlightedLine(
                 }
                 break;
             }
-            const num = line[i..end];
-            paint.setColor(Color.rgb(121, 192, 255));
-            uic.drawTextCached(font, num, cursor_x, baseline_y);
-            cursor_x += uic.measureTextCached(font, num);
+            emitter.emit(i, end, Color.rgb(181, 206, 168));
             i = end;
             continue;
         }
@@ -3226,10 +4417,7 @@ pub fn drawSyntaxHighlightedLine(
             while (end < line.len and line[end] >= 0x80) {
                 end = nextGraphemeBoundary(line, end);
             }
-            const uni_slice = line[i..end];
-            paint.setColor(Color.rgb(230, 237, 243));
-            uic.drawTextCached(font, uni_slice, cursor_x, baseline_y);
-            cursor_x += uic.measureTextCached(font, uni_slice);
+            emitter.emit(i, end, Color.rgb(212, 212, 212));
             i = end;
             continue;
         }
@@ -3251,12 +4439,75 @@ pub fn drawSyntaxHighlightedLine(
             !(language == .vhdl and end + 1 < line.len and line[end] == '-' and line[end + 1] == '-') and
             !(end + 1 < line.len and line[end] == '/' and (line[end + 1] == '/' or line[end + 1] == '*'))) : (end += 1)
         {}
-        const punct = line[i..end];
-        paint.setColor(Color.rgb(148, 163, 184));
-        uic.drawTextCached(font, punct, cursor_x, baseline_y);
-        cursor_x += uic.measureTextCached(font, punct);
+        emitter.emit(i, end, Color.rgb(212, 212, 212));
         i = end;
     }
+    return in_block_comment;
+}
+
+const MinimapRowStep: f32 = 4.0;
+
+const MinimapGeometry = struct {
+    inner_top: f32,
+    avail_h: f32,
+    track_top: f32,
+    track_h: f32,
+    doc_h: f32,
+    max_scroll_y: f32,
+    scroll_ratio: f32,
+    minimap_scroll_y: f32,
+    lens_y: f32,
+    lens_h: f32,
+    lens_travel: f32,
+};
+
+fn computeMinimapGeometry(
+    map_r: c.sk_rect_t,
+    total_lines: usize,
+    scroll_y: f32,
+    viewport_h: f32,
+    content_h: f32,
+    has_horiz_overflow: bool,
+) MinimapGeometry {
+    const map_h = map_r.bottom - map_r.top;
+    const inner_top = map_r.top + 8.0;
+    const avail_h = @max(16.0, map_h - 16.0);
+    const doc_h = @as(f32, @floatFromInt(@max(1, total_lines))) * MinimapRowStep;
+    const eff_vh = @max(1.0, viewport_h);
+    const max_scroll_y = @max(0.0, content_h - eff_vh);
+    const scroll_ratio = if (max_scroll_y > 0.5) std.math.clamp(scroll_y / max_scroll_y, 0.0, 1.0) else 0.0;
+
+    // Match Context.endScrollBox vertical scrollbar track & thumb geometry pixel-for-pixel
+    const compact_strip = map_h <= 40.0;
+    const has_v_scrollbar = !compact_strip and max_scroll_y > 0.5;
+    const has_h_scrollbar = !compact_strip and has_horiz_overflow;
+    const track_margin: f32 = 8.0;
+    const corner_reserve: f32 = if (has_v_scrollbar and has_h_scrollbar) 8.0 else 0.0;
+    const track_top = map_r.top + track_margin;
+    const track_bottom = map_r.bottom - track_margin - corner_reserve;
+    const track_h = @max(16.0, track_bottom - track_top);
+
+    const visible_ratio_y = std.math.clamp(eff_vh / @max(1.0, content_h), 0.1, 1.0);
+    const lens_h = if (max_scroll_y <= 0.5)
+        track_h
+    else
+        @min(track_h, @max(24.0, track_h * visible_ratio_y));
+    const lens_travel = @max(0.0, track_h - lens_h);
+    const lens_y = track_top + scroll_ratio * lens_travel;
+    const minimap_scroll_y = scroll_ratio * @max(0.0, doc_h - avail_h);
+    return .{
+        .inner_top = inner_top,
+        .avail_h = avail_h,
+        .track_top = track_top,
+        .track_h = track_h,
+        .doc_h = doc_h,
+        .max_scroll_y = max_scroll_y,
+        .scroll_ratio = scroll_ratio,
+        .minimap_scroll_y = minimap_scroll_y,
+        .lens_y = lens_y,
+        .lens_h = lens_h,
+        .lens_travel = lens_travel,
+    };
 }
 
 fn drawEditorMinimap(
@@ -3265,77 +4516,106 @@ fn drawEditorMinimap(
     editor: anytype,
     scroll_y: f32,
     viewport_h: f32,
+    content_h: f32,
+    has_horiz_overflow: bool,
     options: CodeEditorOptions,
 ) void {
     const paint = uic.paint;
     const canvas = uic.canvas;
 
     paint.setStyle(.fill);
-    paint.setColor(Color.argb(45, 100, 116, 139));
+    paint.setColor(Color.rgb(18, 19, 20));
+    canvas.drawRect(map_r, paint);
+    paint.setColor(Color.argb(35, 85, 88, 92));
     canvas.drawRect(Rect.xywh(map_r.left, map_r.top, 1.0, map_r.bottom - map_r.top), paint);
 
     const total_lines = @max(1, editor.lineCount());
-    const content_h = @as(f32, @floatFromInt(total_lines)) * options.line_height;
-    const map_avail_h = (map_r.bottom - map_r.top) - 12.0;
+    const eff_content_h = if (content_h > 1.0)
+        content_h
+    else
+        @as(f32, @floatFromInt(total_lines)) * options.line_height;
+    const geom = computeMinimapGeometry(map_r, total_lines, scroll_y, viewport_h, eff_content_h, has_horiz_overflow);
+
+    _ = canvas.save();
+    defer canvas.restore();
+    canvas.clipRect(Rect.ltrb(map_r.left, map_r.top + 4.0, map_r.right, map_r.bottom - 4.0), .intersect, false);
 
     // Viewport lens box
-    const lens_top_ratio = std.math.clamp(scroll_y / @max(1.0, content_h), 0.0, 1.0);
-    const lens_h_ratio = std.math.clamp(viewport_h / @max(1.0, content_h), 0.12, 1.0);
-    const max_visual_h = @min(map_avail_h, @as(f32, @floatFromInt(total_lines)) * 4.0);
-    const lens_y = map_r.top + 6.0 + lens_top_ratio * @max(0.0, max_visual_h * (1.0 - lens_h_ratio));
-    const lens_h = @max(18.0, max_visual_h * lens_h_ratio);
-
-    paint.setColor(Color.argb(32, 129, 140, 248));
-    canvas.drawRoundRect(Rect.xywh(map_r.left + 4.0, lens_y, (map_r.right - map_r.left) - 8.0, lens_h), 3.0, 3.0, paint);
+    const lens_r = Rect.xywh(map_r.left + 4.0, geom.lens_y, (map_r.right - map_r.left) - 8.0, geom.lens_h);
+    paint.setStyle(.fill);
+    paint.setColor(Color.argb(28, 255, 255, 255));
+    canvas.drawRoundRect(lens_r, 3.0, 3.0, paint);
+    paint.setStyle(.stroke);
+    paint.setStrokeWidth(1.0);
+    paint.setColor(Color.argb(45, 140, 175, 235));
+    canvas.drawRoundRect(lens_r, 3.0, 3.0, paint);
+    paint.setStyle(.fill);
 
     const cur_line = editor.offsetToLineCol(editor.cursor).line;
     const text = editor.slice();
-    const max_rows = @max(1, @as(usize, @intFromFloat(@floor(@max(4.0, map_avail_h - 4.0) / 4.0))));
-    const row_count = @min(total_lines, max_rows);
-    const active_row = if (total_lines > row_count)
-        (cur_line * row_count) / total_lines
-    else
-        cur_line;
+    const first_line: usize = @min(total_lines - 1, @as(usize, @intFromFloat(@floor(geom.minimap_scroll_y / MinimapRowStep))));
+    const subpixel_y: f32 = geom.minimap_scroll_y - (@as(f32, @floatFromInt(first_line)) * MinimapRowStep);
+    var y: f32 = geom.inner_top - subpixel_y;
+    var in_block_comment: bool = false;
+    if (options.syntax_highlight and supportsBlockComments(options.language)) {
+        var pre_idx: usize = 0;
+        while (pre_idx < first_line) : (pre_idx += 1) {
+            const pre_lr = editor.lineRangeByIndex(pre_idx);
+            in_block_comment = advanceBlockCommentState(text[pre_lr.start..pre_lr.end], in_block_comment, options.language);
+        }
+    }
 
-    var y = map_r.top + 8.0;
-    for (0..row_count) |r_idx| {
-        if (y + 3.0 > map_r.bottom - 6.0) break;
-        const line_idx = if (total_lines > row_count)
-            (r_idx * total_lines) / row_count
-        else
-            r_idx;
+    var line_idx: usize = first_line;
+    while (line_idx < total_lines) : (line_idx += 1) {
+        if (y > map_r.bottom - 4.0) break;
         const lr = editor.lineRangeByIndex(line_idx);
         const line = text[lr.start..lr.end];
-        const trimmed = std.mem.trimStart(u8, line, " ");
-        const indent_spaces = line.len - trimmed.len;
+        const line_starts_in_block = in_block_comment;
+        if (options.syntax_highlight and supportsBlockComments(options.language)) {
+            in_block_comment = advanceBlockCommentState(line, in_block_comment, options.language);
+        }
+        const trimmed = std.mem.trimStart(u8, line, " \t");
+        var indent_cols: usize = 0;
+        for (line[0 .. line.len - trimmed.len]) |ch| {
+            indent_cols += if (ch == '\t') 4 else 1;
+        }
 
-        if (r_idx == active_row) {
+        if (line_idx == cur_line) {
             paint.setColor(uic.theme.accent);
             canvas.drawRect(Rect.xywh(map_r.left + 2.0, y - 0.5, 3.0, 3.5), paint);
         }
         if (options.show_breakpoint_gutter) {
             const effective_bps = options.breakpoint_lines orelse editor.breakpointsSlice();
             if (hasBreakpointOnLine(effective_bps, @intCast(line_idx + 1))) {
+                paint.setStyle(.fill);
                 paint.setColor(Color.rgb(239, 68, 68));
                 canvas.drawCircle(map_r.left + 4.5, y + 1.0, 2.0, paint);
+            } else if (hasBreakpointOnLine(options.disabled_breakpoint_lines, @intCast(line_idx + 1))) {
+                paint.setStyle(.stroke);
+                paint.setStrokeWidth(1.0);
+                paint.setColor(Color.argb(195, 239, 68, 68));
+                canvas.drawCircle(map_r.left + 4.5, y + 1.0, 2.0, paint);
+                paint.setStyle(.fill);
             }
         }
 
         if (trimmed.len > 0) {
-            const x = map_r.left + 8.0 + @min(24.0, @as(f32, @floatFromInt(indent_spaces)) * 1.2);
+            const x = map_r.left + 8.0 + @min(24.0, @as(f32, @floatFromInt(indent_cols)) * 1.2);
             const bar_w = @min((map_r.right - 6.0) - x, @as(f32, @floatFromInt(trimmed.len)) * 1.15);
             if (bar_w > 1.0) {
-                const bar_col = if (std.mem.startsWith(u8, trimmed, "//") or std.mem.startsWith(u8, trimmed, "#"))
-                    Color.rgb(90, 102, 120)
-                else if (std.mem.startsWith(u8, trimmed, "pub ") or std.mem.startsWith(u8, trimmed, "const ") or std.mem.startsWith(u8, trimmed, "fn "))
-                    Color.rgb(255, 123, 114)
+                const bar_col = if (line_starts_in_block or std.mem.startsWith(u8, trimmed, "//") or std.mem.startsWith(u8, trimmed, "/*"))
+                    Color.rgb(106, 153, 85)
+                else if (std.mem.startsWith(u8, trimmed, "#") or std.mem.startsWith(u8, trimmed, "`"))
+                    Color.rgb(197, 134, 192)
+                else if (std.mem.startsWith(u8, trimmed, "pub ") or std.mem.startsWith(u8, trimmed, "const ") or std.mem.startsWith(u8, trimmed, "fn ") or std.mem.startsWith(u8, trimmed, "extern ") or std.mem.startsWith(u8, trimmed, "void ") or std.mem.startsWith(u8, trimmed, "module ") or std.mem.startsWith(u8, trimmed, "always") or std.mem.startsWith(u8, trimmed, "assign ") or std.mem.startsWith(u8, trimmed, "logic "))
+                    Color.rgb(86, 156, 214)
                 else
-                    Color.rgb(148, 163, 184);
+                    Color.rgb(138, 142, 148);
                 paint.setColor(bar_col);
                 canvas.drawRect(Rect.xywh(x, y, bar_w, 2.0), paint);
             }
         }
-        y += 4.0;
+        y += MinimapRowStep;
     }
 }
 
@@ -4218,6 +5498,51 @@ test "CodeEditor: clickable breakpoint gutter to the left of line numbers, F9 to
     uic.endPass();
     try std.testing.expect(res4.toggled_breakpoint_line != null);
     try std.testing.expect(ed_buf.hasBreakpoint(res4.toggled_breakpoint_line.?));
+
+    // 5. Disabled breakpoints render as hollow red rings while enabled breakpoints render as filled red dots
+    //    across both Pass.input and Pass.paint; Shift+Cmd+D must not duplicate current line.
+    ed_buf.setText("line 1\nline 2\nline 3\nline 4\n");
+    const enabled_bps = [_]u32{2};
+    const disabled_bps = [_]u32{3};
+    const shift_cmd_d = [_]platform.KeyEvent{.{ .key = .key_d, .cmd = true, .shift = true }};
+    uic.key_events = &shift_cmd_d;
+    uic.focused_id = root.id("bp_test_ed");
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 100.0, 36.0, false, false, false);
+    const res5_in = uic.codeEditor("bp_test_ed", 600, 240, &ed_buf, .{
+        .show_breakpoint_gutter = true,
+        .breakpoint_lines = &enabled_bps,
+        .disabled_breakpoint_lines = &disabled_bps,
+        .show_minimap = true,
+    });
+    uic.endPass();
+    const in_rects = uic.last_input_rect_count;
+    try std.testing.expect(!res5_in.text_changed);
+    try std.testing.expectEqual(@as(usize, 5), ed_buf.lineCount());
+
+    uic.key_events = &.{};
+    uic.invalidateWindow();
+    uic.clip_damage = win_rect;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_rect, 100.0, 36.0, false, false, false);
+    _ = uic.codeEditor("bp_test_ed", 600, 240, &ed_buf, .{
+        .show_breakpoint_gutter = true,
+        .breakpoint_lines = &enabled_bps,
+        .disabled_breakpoint_lines = &disabled_bps,
+        .show_minimap = true,
+    });
+    uic.endPass();
+    try std.testing.expectEqual(in_rects, uic.last_paint_rect_count);
+
+    // Enabled breakpoint on line 2 (cy ~ 39.5) is filled red at center (10, 39)
+    const enabled_center = try surface.peekPixelColor(10, 39);
+    try std.testing.expect(Color.getR(enabled_center) > 180);
+    try std.testing.expect(Color.getR(enabled_center) > Color.getB(enabled_center) + 80);
+
+    // Disabled breakpoint on line 3 (cy ~ 60.5) is hollow at center (10, 60) and red on ring edge (15, 60)
+    const disabled_center = try surface.peekPixelColor(10, 60);
+    const disabled_ring = try surface.peekPixelColor(15, 60);
+    try std.testing.expect(Color.getR(disabled_center) < 60);
+    try std.testing.expect(Color.getR(disabled_ring) > Color.getR(disabled_center) + 60);
 }
 
 test "CodeEditor: Word wrap segmentation, multi-row line layout, and 2-phase determinism" {
@@ -4683,6 +6008,727 @@ test "CodeEditorBuffer: same buffer open in multiple split panes maintains indep
     try std.testing.expectEqual(@as(f32, 140.0), shared_buf.scrollStateForPane(0).scroll_y);
     try std.testing.expect(shared_buf.scrollStateForPane(1).scroll_y > 600.0);
 }
+
+test "CodeEditor: minimap scrolls and marks damage along with mouse wheel over editor and minimap" {
+    const surface = try skia.Surface.initRasterN32Premul(800, 260);
+    defer surface.deinit();
+    const paint = try skia.Paint.init();
+    defer paint.deinit();
+    const font = try Font.init(null, 13.0);
+    defer font.deinit();
+
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{ .width = 800.0, .height = 260.0 };
+    pctx.bindHostStores(&store, &snap);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var uic = Context{
+        .arena = arena.allocator(),
+        .platform_ctx = &pctx,
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .font_title = font,
+        .font_body = font,
+        .font_mono = font,
+    };
+    defer uic.deinit();
+
+    var buf = CodeEditorBuffer(16384){};
+    defer buf.deinit();
+    for (0..100) |_| {
+        _ = buf.insertText("// top_comment_region_bar_for_minimap\n", false);
+    }
+    for (0..120) |_| {
+        _ = buf.insertText("pub fn bottomCodeRegionBarForMinimap() void { return; }\n", false);
+    }
+    buf.cursor = 0;
+    buf.selection_anchor = 0;
+    buf.scroll_to_cursor_pending = false;
+
+    const win_rect = Rect.xywh(0, 0, 800, 260);
+    const minimap_sample_rect = Rect.xywh(725.0, 20.0, 60.0, 180.0);
+
+    // 0. Initial frame to populate layout & ScrollState dimensions
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 200.0, 120.0, false, false, false);
+    _ = uic.codeEditor("minimap_scroll_ed", 800.0, 260.0, &buf, .{ .show_minimap = true, .word_wrap = false });
+    uic.endPass();
+    uic.invalidateWindow();
+    uic.clip_damage = win_rect;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_rect, 200.0, 120.0, false, false, false);
+    _ = uic.codeEditor("minimap_scroll_ed", 800.0, 260.0, &buf, .{ .show_minimap = true, .word_wrap = false });
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+
+    // Verify vertical scrollbar is hidden while minimap is shown (no 8px gutter; scrollbar pixels remain editor bg)
+    const ss_check = buf.scrollStateForPane(0);
+    try std.testing.expectApproxEqAbs(@as(f32, 718.0), ss_check.viewport_width, 0.001);
+    const no_sb_px = try surface.peekPixelColor(711, 30);
+    try std.testing.expectEqual(Color.rgb(18, 19, 20), no_sb_px);
+
+    // Verify minimap lens height and y position match Context.endScrollBox vertical scrollbar thumb formula
+    const check_map_r = Rect.xywh(718.0, 0.0, 82.0, 236.0);
+    const has_h_ov = ss_check.content_width > ss_check.viewport_width + 0.5;
+    const geom_0 = computeMinimapGeometry(check_map_r, buf.lineCount(), ss_check.scroll_y, ss_check.viewport_height, ss_check.content_height, has_h_ov);
+    const exp_track_top: f32 = check_map_r.top + 8.0;
+    const exp_corner: f32 = if (has_h_ov) 8.0 else 0.0;
+    const exp_track_h: f32 = @max(16.0, (check_map_r.bottom - 8.0 - exp_corner) - exp_track_top);
+    const exp_vis_ratio = std.math.clamp(ss_check.viewport_height / @max(1.0, ss_check.content_height), 0.1, 1.0);
+    const exp_thumb_h = @max(24.0, exp_track_h * exp_vis_ratio);
+    try std.testing.expectApproxEqAbs(exp_thumb_h, geom_0.lens_h, 0.001);
+    try std.testing.expectApproxEqAbs(exp_track_top, geom_0.lens_y, 0.001);
+
+    // Sample a painted minimap code-bar pixel near the top before scrolling (green comment bar at y=9 inside row 0's 8..10 band)
+    const before_px = try surface.peekPixelColor(740, 9);
+
+    // 1. Scroll down with mouse wheel over main code area (x=200, y=120) WITHOUT invalidateWindow()
+    _ = arena.reset(.retain_capacity);
+    pctx.scroll_dy = -160.0;
+    pctx.scroll_dx = 0.0;
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 200.0, 120.0, false, false, false);
+    _ = uic.codeEditor("minimap_scroll_ed", 800.0, 260.0, &buf, .{ .show_minimap = true, .word_wrap = false });
+    uic.endPass();
+    try std.testing.expectEqual(@as(f32, 160.0), buf.scrollStateForPane(0).scroll_y);
+    try std.testing.expect(uic.dirty_rect != null);
+    try std.testing.expect(uic.damage_list.intersects(minimap_sample_rect));
+
+    const ss_1 = buf.scrollStateForPane(0);
+    const has_h_ov_1 = ss_1.content_width > ss_1.viewport_width + 0.5;
+    const geom_1 = computeMinimapGeometry(check_map_r, buf.lineCount(), ss_1.scroll_y, ss_1.viewport_height, ss_1.content_height, has_h_ov_1);
+    const max_sy_1 = @max(0.0, ss_1.content_height - ss_1.viewport_height);
+    const norm_y_1 = if (max_sy_1 > 0) std.math.clamp(ss_1.scroll_y / max_sy_1, 0.0, 1.0) else 0.0;
+    const exp_thumb_y_1 = exp_track_top + norm_y_1 * (exp_track_h - exp_thumb_h);
+    try std.testing.expectApproxEqAbs(exp_thumb_h, geom_1.lens_h, 0.001);
+    try std.testing.expectApproxEqAbs(exp_thumb_y_1, geom_1.lens_y, 0.001);
+
+    const canvas = surface.canvas();
+    const dmg1 = uic.dirty_rect.?;
+    _ = canvas.save();
+    uic.clipCanvasToDamage(dmg1);
+    canvas.clear(uic.theme.bg_canvas);
+    uic.clip_damage = dmg1;
+    uic.beginPass(.paint, arena.allocator(), canvas, win_rect, 200.0, 120.0, false, false, false);
+    _ = uic.codeEditor("minimap_scroll_ed", 800.0, 260.0, &buf, .{ .show_minimap = true, .word_wrap = false });
+    uic.endPass();
+    canvas.restore();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+
+    // 2. Scroll further with mouse wheel directly over the minimap (x=760, y=120)
+    _ = arena.reset(.retain_capacity);
+    pctx.scroll_dy = -240.0;
+    pctx.scroll_dx = 0.0;
+    uic.beginPass(.input, arena.allocator(), canvas, win_rect, 760.0, 120.0, false, false, false);
+    _ = uic.codeEditor("minimap_scroll_ed", 800.0, 260.0, &buf, .{ .show_minimap = true, .word_wrap = false });
+    uic.endPass();
+    try std.testing.expectEqual(@as(f32, 400.0), buf.scrollStateForPane(0).scroll_y);
+    try std.testing.expect(uic.dirty_rect != null);
+    try std.testing.expect(uic.damage_list.intersects(minimap_sample_rect));
+
+    const dmg2 = uic.dirty_rect.?;
+    _ = canvas.save();
+    uic.clipCanvasToDamage(dmg2);
+    canvas.clear(uic.theme.bg_canvas);
+    uic.clip_damage = dmg2;
+    uic.beginPass(.paint, arena.allocator(), canvas, win_rect, 760.0, 120.0, false, false, false);
+    _ = uic.codeEditor("minimap_scroll_ed", 800.0, 260.0, &buf, .{ .show_minimap = true, .word_wrap = false });
+    uic.endPass();
+    canvas.restore();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+
+    // 3. Click near bottom of minimap (x=760, y=225) to scrub all the way down into bottom region
+    _ = arena.reset(.retain_capacity);
+    pctx.scroll_dy = 0.0;
+    pctx.scroll_dx = 0.0;
+    uic.beginPass(.input, arena.allocator(), canvas, win_rect, 760.0, 225.0, true, true, false);
+    _ = uic.codeEditor("minimap_scroll_ed", 800.0, 260.0, &buf, .{ .show_minimap = true, .word_wrap = false });
+    uic.endPass();
+    try std.testing.expect(buf.scrollStateForPane(0).scroll_y > 3000.0);
+    try std.testing.expect(uic.dirty_rect != null);
+    try std.testing.expect(uic.damage_list.intersects(minimap_sample_rect));
+
+    const dmg3 = uic.dirty_rect.?;
+    _ = canvas.save();
+    uic.clipCanvasToDamage(dmg3);
+    canvas.clear(uic.theme.bg_canvas);
+    uic.clip_damage = dmg3;
+    uic.beginPass(.paint, arena.allocator(), canvas, win_rect, 760.0, 225.0, true, true, false);
+    _ = uic.codeEditor("minimap_scroll_ed", 800.0, 260.0, &buf, .{ .show_minimap = true, .word_wrap = false });
+    uic.endPass();
+    canvas.restore();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+
+    // After scrubbing to the bottom, the top minimap row pixel (x=740, y=9) now shows blue code bars instead of green comment bars
+    const after_px = try surface.peekPixelColor(740, 9);
+    try std.testing.expect(after_px != before_px);
+
+    // 4. With minimap hidden on the same overflowing buffer, the 8px vertical scrollbar gutter returns (`800 - 8 = 792`)
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), canvas, win_rect, 200.0, 120.0, false, false, false);
+    _ = uic.codeEditor("minimap_scroll_ed", 800.0, 260.0, &buf, .{ .show_minimap = false, .word_wrap = false });
+    uic.endPass();
+    uic.invalidateWindow();
+    uic.clip_damage = win_rect;
+    uic.beginPass(.paint, arena.allocator(), canvas, win_rect, 200.0, 120.0, false, false, false);
+    _ = uic.codeEditor("minimap_scroll_ed", 800.0, 260.0, &buf, .{ .show_minimap = false, .word_wrap = false });
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+    try std.testing.expectApproxEqAbs(@as(f32, 792.0), buf.scrollStateForPane(0).viewport_width, 0.001);
+}
+
+test "CodeEditor: multi-line text selection renders contiguous sharp rectangles with zero inter-line gaps" {
+    const surface = try skia.Surface.initRasterN32Premul(800, 260);
+    defer surface.deinit();
+    const paint = try skia.Paint.init();
+    defer paint.deinit();
+    const font = try Font.init(null, 13.0);
+    defer font.deinit();
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var uic = Context{
+        .arena = arena.allocator(),
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .font_title = font,
+        .font_body = font,
+        .font_mono = font,
+    };
+    defer uic.deinit();
+
+    var buf = CodeEditorBuffer(4096){};
+    defer buf.deinit();
+    for (0..20) |_| {
+        _ = buf.insertText("        package_cmd.step.dependOn(&install_dylib.step);\n", false);
+    }
+    buf.selection_anchor = 0;
+    buf.cursor = buf.len;
+    buf.scroll_to_cursor_pending = false;
+
+    const ed_id = "contiguous_sel_ed";
+    uic.focused_id = root.id(ed_id);
+    const win_rect = Rect.xywh(0, 0, 800, 260);
+    const opts = CodeEditorOptions{
+        .word_wrap = false,
+        .show_indent_guides = false,
+        .show_minimap = false,
+    };
+
+    // 1. Integer scroll offset (`scroll_y = 0.0`): verify sharp corner & zero inter-line gap
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 200.0, 120.0, false, false, false);
+    _ = uic.codeEditor(ed_id, 800.0, 260.0, &buf, opts);
+    uic.endPass();
+
+    uic.invalidateWindow();
+    surface.canvas().clear(uic.theme.bg_canvas);
+    uic.clip_damage = win_rect;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_rect, 200.0, 120.0, false, false, false);
+    _ = uic.codeEditor(ed_id, 800.0, 260.0, &buf, opts);
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+
+    // Every vertical pixel across lines 0..3 in the selected indentation column must remain highlighted
+    var y: i32 = 8;
+    while (y < 90) : (y += 1) {
+        const px = try surface.peekPixelColor(62, y);
+        try std.testing.expect(Color.getB(px) > 45);
+    }
+    // Exact top-left corner pixel of line 1 selection (`x = 58, y = 29`) must be highlighted (no rounded corner cut-out)
+    const corner_px = try surface.peekPixelColor(58, 29);
+    try std.testing.expect(Color.getB(corner_px) > 45);
+
+    // 2. Fractional trackpad scroll offset (`scroll_y = 3.3`): snapped edges prevent gaps and AA seam overlaps
+    buf.scrollStateForPane(0).scroll_y = 3.3;
+    buf.scroll_to_cursor_pending = false;
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 200.0, 120.0, false, false, false);
+    _ = uic.codeEditor(ed_id, 800.0, 260.0, &buf, opts);
+    uic.endPass();
+
+    uic.invalidateWindow();
+    surface.canvas().clear(uic.theme.bg_canvas);
+    uic.clip_damage = win_rect;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_rect, 200.0, 120.0, false, false, false);
+    _ = uic.codeEditor(ed_id, 800.0, 260.0, &buf, opts);
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+    try std.testing.expectEqual(@as(f32, 3.3), buf.scrollStateForPane(0).scroll_y);
+
+    var fy: i32 = 6;
+    while (fy < 86) : (fy += 1) {
+        const px = try surface.peekPixelColor(62, fy);
+        try std.testing.expect(Color.getB(px) > 45);
+        try std.testing.expect(Color.getB(px) < 160);
+    }
+}
+
+test "CodeEditor: debug inline virtual_texts render in Pass.paint without layout mismatch" {
+    const surface = try skia.Surface.initRasterN32Premul(600, 120);
+    defer surface.deinit();
+    const paint = try skia.Paint.init();
+    defer paint.deinit();
+    const font_body = try skia.Font.init(null, 13.0);
+    defer font_body.deinit();
+    const font_mono = try skia.Font.init(null, 12.0);
+    defer font_mono.deinit();
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var uic = Context{
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .arena = arena.allocator(),
+        .font_title = font_body,
+        .font_body = font_body,
+        .font_mono = font_mono,
+    };
+    defer uic.deinit();
+    var buf = CodeEditorBuffer(1024){};
+    defer buf.deinit();
+    buf.setText("const x = 42;\nconst y = x + 1;\n");
+    const vts = [_]VirtualTextAnnotation{
+        .{ .line_1based = 1, .text = "// x=42" },
+    };
+    const opts = CodeEditorOptions{
+        .font = font_mono,
+        .line_height = 20.0,
+        .virtual_texts = &vts,
+        .active_debug_line = 2,
+        .show_breakpoint_gutter = true,
+    };
+    const win_rect = Rect.xywh(0, 0, 600, 120);
+
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 0, 0, false, false, false);
+    _ = uic.codeEditor("vt_ed", 600.0, 120.0, &buf, opts);
+    uic.endPass();
+
+    uic.invalidateWindow();
+    surface.canvas().clear(uic.theme.bg_canvas);
+    uic.clip_damage = win_rect;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_rect, 0, 0, false, false, false);
+    _ = uic.codeEditor("vt_ed", 600.0, 120.0, &buf, opts);
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+}
+
+test "CodeEditor: multiline /* ... */ block comments highlight all lines in SystemVerilog and C/C++" {
+    try std.testing.expect(supportsBlockComments(.systemverilog));
+    try std.testing.expect(supportsBlockComments(.cpp));
+    try std.testing.expect(!supportsBlockComments(.python));
+
+    // State scanner tracks /* ... */ across multiple lines and ignores /* inside strings
+    var st = advanceBlockCommentState("logic a = 1; /* start comment", false, .systemverilog);
+    try std.testing.expect(st);
+    st = advanceBlockCommentState("   still inside comment", st, .systemverilog);
+    try std.testing.expect(st);
+    st = advanceBlockCommentState("   end comment */ logic b = 0;", st, .systemverilog);
+    try std.testing.expect(!st);
+    st = advanceBlockCommentState("const char *s = \"/* not a comment\";", st, .cpp);
+    try std.testing.expect(!st);
+
+    // Pixel check: line 1 ("middle_comment_line") inside a multiline /* ... */ comment renders in comment green
+    const surface = try skia.Surface.initRasterN32Premul(640, 140);
+    defer surface.deinit();
+    const paint = try skia.Paint.init();
+    defer paint.deinit();
+    const font_body = try skia.Font.init(null, 13.0);
+    defer font_body.deinit();
+    const font_mono = try skia.Font.init(null, 12.0);
+    defer font_mono.deinit();
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var uic = Context{
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .arena = arena.allocator(),
+        .font_title = font_body,
+        .font_body = font_body,
+        .font_mono = font_mono,
+    };
+    defer uic.deinit();
+
+    var buf = CodeEditorBuffer(4096){};
+    defer buf.deinit();
+    buf.setText(
+        \\/* first line
+        \\   middle_comment_line
+        \\   end */ module m;
+    );
+    const opts = CodeEditorOptions{
+        .language = .systemverilog,
+        .font = font_mono,
+        .line_height = 20.0,
+        .syntax_highlight = true,
+        .show_minimap = false,
+    };
+    const win_rect = Rect.xywh(0, 0, 640, 140);
+
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 0, 0, false, false, false);
+    _ = uic.codeEditor("ml_cmt_ed", 640.0, 140.0, &buf, opts);
+    uic.endPass();
+
+    uic.invalidateWindow();
+    surface.canvas().clear(uic.theme.bg_canvas);
+    uic.clip_damage = win_rect;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_rect, 0, 0, false, false, false);
+    _ = uic.codeEditor("ml_cmt_ed", 640.0, 140.0, &buf, opts);
+    uic.endPass();
+
+    // Verify drawSyntaxHighlightedLineWithState returns true on line 0 and false after */ on line 2
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_rect, 0, 0, false, false, false);
+    const after_l0 = drawSyntaxHighlightedLineWithState(&uic, font_mono, "/* first line", 80.0, 40.0, .systemverilog, false);
+    const after_l1 = drawSyntaxHighlightedLineWithState(&uic, font_mono, "   middle_comment_line", 80.0, 60.0, .systemverilog, after_l0);
+    const after_l2 = drawSyntaxHighlightedLineWithState(&uic, font_mono, "   end */ module m;", 80.0, 80.0, .systemverilog, after_l1);
+    uic.endPass();
+    try std.testing.expect(after_l0);
+    try std.testing.expect(after_l1);
+    try std.testing.expect(!after_l2);
+}
+
+test "CodeEditor: Wrapped syntax highlighting preserves comments, strings, and markdown across segments" {
+    var pix_buf: [480 * 240]u32 = @splat(0);
+    const surface = try skia.Surface.initRasterDirect(skia.ImageInfo.initN32Premul(480, 240), @ptrCast(&pix_buf), 480 * 4);
+    defer surface.deinit();
+    const paint = try skia.Paint.init();
+    defer paint.deinit();
+    const font_mono = try Font.init(null, 14.0);
+    defer font_mono.deinit();
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var uic = Context{
+        .arena = arena.allocator(),
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .font_title = font_mono,
+        .font_body = font_mono,
+        .font_mono = font_mono,
+    };
+    defer uic.deinit();
+
+    const win_rect = Rect.xywh(0, 0, 480, 240);
+
+    // 1. Direct drawSyntaxHighlightedWrappedLineWithState checks
+    uic.invalidateWindow();
+    surface.canvas().clear(Color.rgb(0, 0, 0));
+    uic.clip_damage = win_rect;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_rect, 0, 0, false, false, false);
+
+    // 1a. Markdown heading wrapped onto sub-row 1 must keep heading indigo (129, 140, 248)
+    const md_line = "# Heading that wraps onto row two";
+    const md_segs = [_]WrapSegment{
+        .{ .start = 0, .end = 15 },
+        .{ .start = 15, .end = md_line.len },
+    };
+    _ = drawSyntaxHighlightedWrappedLineWithState(&uic, font_mono, md_line, &md_segs, 10.0, 24.0, 20.0, .markdown, false);
+
+    // 1b. Zig line comment wrapped onto sub-row 1 must keep comment green (106, 153, 85)
+    const cmt_line = "// comment that wraps onto row two";
+    const cmt_segs = [_]WrapSegment{
+        .{ .start = 0, .end = 16 },
+        .{ .start = 16, .end = cmt_line.len },
+    };
+    _ = drawSyntaxHighlightedWrappedLineWithState(&uic, font_mono, cmt_line, &cmt_segs, 10.0, 64.0, 20.0, .zig, false);
+
+    // 1c. Zig string literal spanning wrap boundary must keep string orange (206, 145, 120)
+    const str_line = "const s = \"hello wrapped string\";";
+    const str_segs = [_]WrapSegment{
+        .{ .start = 0, .end = 17 },
+        .{ .start = 17, .end = str_line.len },
+    };
+    _ = drawSyntaxHighlightedWrappedLineWithState(&uic, font_mono, str_line, &str_segs, 10.0, 104.0, 20.0, .zig, false);
+
+    // 1d. Block comment state propagation across wrapped segments
+    const blk_open = "/* unclosed block comment across wrap";
+    const blk_open_segs = [_]WrapSegment{
+        .{ .start = 0, .end = 18 },
+        .{ .start = 18, .end = blk_open.len },
+    };
+    const still_in_blk = drawSyntaxHighlightedWrappedLineWithState(&uic, font_mono, blk_open, &blk_open_segs, 10.0, 144.0, 20.0, .systemverilog, false);
+
+    const blk_close = "still inside comment */ module m;";
+    const blk_close_segs = [_]WrapSegment{
+        .{ .start = 0, .end = 13 },
+        .{ .start = 13, .end = blk_close.len },
+    };
+    const after_blk = drawSyntaxHighlightedWrappedLineWithState(&uic, font_mono, blk_close, &blk_close_segs, 10.0, 184.0, 20.0, .systemverilog, still_in_blk);
+
+    uic.endPass();
+    try std.testing.expect(still_in_blk);
+    try std.testing.expect(!after_blk);
+
+    // Verify rendered pixel colors on the second wrapped sub-row of each case (pix_buf is backed directly by Surface)
+    const hasColorInBand = struct {
+        fn check(pixels: []const u32, y_top: usize, y_bot: usize, pred: *const fn (r: u8, g: u8, b: u8) bool) bool {
+            for (y_top..y_bot) |y| {
+                for (10..260) |x| {
+                    const p = pixels[y * 480 + x];
+                    const r: u8 = @intCast(p & 0xFF);
+                    const g: u8 = @intCast((p >> 8) & 0xFF);
+                    const b: u8 = @intCast((p >> 16) & 0xFF);
+                    if (pred(r, g, b)) return true;
+                }
+            }
+            return false;
+        }
+    }.check;
+
+    const isIndigoHeading = struct {
+        fn f(r: u8, g: u8, b: u8) bool {
+            return b > 120 and b > r + 30 and b > g + 20;
+        }
+    }.f;
+    const isCommentGreen = struct {
+        fn f(r: u8, g: u8, b: u8) bool {
+            return g > 80 and g > r + 15 and g > b + 20;
+        }
+    }.f;
+    const isStringOrange = struct {
+        fn f(r: u8, g: u8, b: u8) bool {
+            return r > 120 and r > g + 15 and r > b + 20;
+        }
+    }.f;
+
+    // Sub-row 1 for markdown heading (baseline 44 -> y in [30..48])
+    try std.testing.expect(hasColorInBand(&pix_buf, 30, 48, &isIndigoHeading));
+    // Sub-row 1 for zig comment (baseline 84 -> y in [70..88])
+    try std.testing.expect(hasColorInBand(&pix_buf, 70, 88, &isCommentGreen));
+    // Sub-row 1 for zig string (baseline 124 -> y in [110..128])
+    try std.testing.expect(hasColorInBand(&pix_buf, 110, 128, &isStringOrange));
+
+    // 2. Full 2-phase codeEditor widget pass with word_wrap = true & .markdown
+    var ed_buf = CodeEditorBuffer(4096).initFromSlice(
+        "# This is a very long markdown heading that will definitely wrap across multiple sub-rows in the viewport\n" ++
+            "> And this is a long blockquote that also wraps across multiple sub-rows cleanly\n",
+    );
+    defer ed_buf.deinit();
+
+    const ed_opts = CodeEditorOptions{
+        .language = .markdown,
+        .font = font_mono,
+        .line_height = 20.0,
+        .word_wrap = true,
+        .syntax_highlight = true,
+        .show_line_numbers = true,
+        .show_minimap = false,
+    };
+
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 0, 0, false, false, false);
+    const res_in = uic.codeEditor("wrap_hl_ed", 480.0, 240.0, &ed_buf, ed_opts);
+    uic.endPass();
+
+    uic.invalidateWindow();
+    surface.canvas().clear(uic.theme.bg_canvas);
+    uic.clip_damage = win_rect;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_rect, 0, 0, false, false, false);
+    const res_pt = uic.codeEditor("wrap_hl_ed", 480.0, 240.0, &ed_buf, ed_opts);
+    uic.endPass();
+
+    try std.testing.expectEqual(res_in.line_count, res_pt.line_count);
+}
+
+test "CodeEditor: lexical bracket matching, unmatched brackets, and jumpToMatchingBracket" {
+    const c_src =
+        "int main(void) {\n" ++
+        "    // ignore ) } ]\n" ++
+        "    /* also ignore } ) */\n" ++
+        "    const char *s = \"not { a ] match\";\n" ++
+        "    char ch = '}';\n" ++
+        "    return foo(bar[0]);\n" ++
+        "}\n" ++
+        ")\n";
+
+    const open_brace = std.mem.indexOfScalar(u8, c_src, '{').?;
+    const close_brace = std.mem.lastIndexOfScalar(u8, c_src, '}').?;
+    const m_open = findMatchingBracket(c_src, open_brace, .cpp).?;
+    try std.testing.expectEqual(open_brace, m_open.anchor_offset);
+    try std.testing.expectEqual(@as(?usize, close_brace), m_open.partner_offset);
+
+    // Adjacent fallback when cursor is right after closing `}`
+    const m_after = findMatchingBracket(c_src, close_brace + 1, .cpp).?;
+    try std.testing.expectEqual(close_brace, m_after.anchor_offset);
+    try std.testing.expectEqual(@as(?usize, open_brace), m_after.partner_offset);
+
+    // Bracket inside comment / string is ignored
+    const comment_paren = std.mem.indexOf(u8, c_src, "// ignore )").? + "// ignore ".len;
+    try std.testing.expect(findMatchingBracket(c_src, comment_paren, .cpp) == null);
+    const str_brace = std.mem.indexOf(u8, c_src, "\"not { a").? + "\"not ".len;
+    try std.testing.expect(findMatchingBracket(c_src, str_brace, .cpp) == null);
+
+    // Stray closing paren on last line has `partner_offset == null`
+    const stray_paren = c_src.len - 2;
+    const m_unmatched = findMatchingBracket(c_src, stray_paren, .cpp).?;
+    try std.testing.expectEqual(stray_paren, m_unmatched.anchor_offset);
+    try std.testing.expect(m_unmatched.partner_offset == null);
+
+    // Zig multiline `\\` strings and Rust lifetimes (`'a`) are skipped safely
+    const zig_src =
+        "const raw =\n" ++
+        "    \\\\ (ignored bracket in multiline string\n" ++
+        ";\n" ++
+        "fn ok() void {\n}\n";
+    const z_open = std.mem.indexOfScalar(u8, zig_src, '{').?;
+    const z_close = std.mem.indexOfScalar(u8, zig_src, '}').?;
+    const z_match = findMatchingBracket(zig_src, z_open, .zig).?;
+    try std.testing.expectEqual(@as(?usize, z_close), z_match.partner_offset);
+
+    const rust_src = "fn borrow<'a>(x: &'a [u8]) -> usize { x.len }";
+    const r_open = std.mem.indexOfScalar(u8, rust_src, '(').?;
+    const r_close = std.mem.indexOfScalar(u8, rust_src, ')').?;
+    const r_match = findMatchingBracket(rust_src, r_open, .rust).?;
+    try std.testing.expectEqual(@as(?usize, r_close), r_match.partner_offset);
+
+    // jumpToMatchingBracket moves cursor between matching brackets
+    var ed = CodeEditorBuffer(1024).initFromSlice(c_src);
+    defer ed.deinit();
+    ed.cursor = open_brace;
+    ed.selection_anchor = open_brace;
+    try std.testing.expect(ed.jumpToMatchingBracket(.cpp));
+    try std.testing.expectEqual(close_brace, ed.cursor);
+    try std.testing.expect(ed.jumpToMatchingBracket(.cpp));
+    try std.testing.expectEqual(open_brace, ed.cursor);
+}
+
+test "CodeEditor: 2-phase Pass.input/paint determinism with multiline brackets, Cmd+Click/F12, wrapped virtual text, and debug hover" {
+    const surface = try skia.Surface.initRasterN32Premul(520, 260);
+    defer surface.deinit();
+    const paint = try skia.Paint.init();
+    defer paint.deinit();
+    const font_ui = try skia.Font.init(null, 13.0);
+    defer font_ui.deinit();
+    const font_mono = try skia.Font.init(null, 13.0);
+    defer font_mono.deinit();
+
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{
+        .width = 520,
+        .height = 260,
+    };
+    pctx.bindHostStores(&store, &snap);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var uic = Context{
+        .arena = arena.allocator(),
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .font_title = font_ui,
+        .font_body = font_ui,
+        .font_mono = font_mono,
+        .platform_ctx = &pctx,
+    };
+    defer uic.deinit();
+
+    var ed = CodeEditorBuffer(4096).initFromSlice(
+        "int add(int count, int delta_very_long_parameter_name_for_wrapping_behavior_check) {\n" ++
+            "    int total = count + delta_very_long_parameter_name_for_wrapping_behavior_check;\n" ++
+            "    return total;\n" ++
+            "}\n",
+    );
+    defer ed.deinit();
+    ed.cursor = std.mem.indexOfScalar(u8, ed.slice(), '{').?;
+    ed.selection_anchor = ed.cursor;
+
+    const vts = [_]VirtualTextAnnotation{
+        .{ .line_1based = 1, .text = "count = 42, total = 99" },
+        .{ .line_1based = 2, .text = "total = 99" },
+    };
+    const debug_vars = [_]DebugVarAnnotation{
+        .{ .name = "total", .value = "99", .type_name = "int", .changed = true },
+    };
+    const ed_opts = CodeEditorOptions{
+        .language = .cpp,
+        .font = font_mono,
+        .line_height = 20.0,
+        .word_wrap = true,
+        .show_line_numbers = true,
+        .show_minimap = false,
+        .active_debug_line = 3,
+        .virtual_texts = &vts,
+        .debug_vars = &debug_vars,
+    };
+
+    const win_rect = Rect.xywh(0, 0, 520, 260);
+    // Compute exact (x, y) over `total` on line 2 (`    return total;`) while debugging
+    const char_w = @max(6.0, uic.measureTextCached(font_mono, "M"));
+    const max_chars = @max(10, @as(usize, @intFromFloat(@floor((520.0 - (50.0 + 8.0) - 16.0) / char_w))));
+    const total_x = 50.0 + 8.0 + uic.measureTextCached(font_mono, "    return t");
+    const total_y = 8.0 + computeLineY(&ed, 2, 20.0, true, max_chars) + 10.0;
+
+    // 1. Focus the editor & hover over `total` with mouse_cmd=false while debugging
+    pctx.mouse_x = total_x;
+    pctx.mouse_y = total_y;
+    pctx.mouse_down = false;
+    pctx.mouse_pressed = false;
+    _ = arena.reset(.retain_capacity);
+    uic.focused_id = root.id("det_ed");
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, pctx.mouse_x, pctx.mouse_y, false, false, false);
+    const r_in1 = uic.codeEditor("det_ed", 520.0, 260.0, &ed, ed_opts);
+    uic.endPass();
+    try std.testing.expectEqualStrings("total", r_in1.hovered_debug_expr);
+    try std.testing.expect(ed.dbg_hover_end > ed.dbg_hover_start);
+
+    uic.invalidateWindow();
+    surface.canvas().clear(uic.theme.bg_canvas);
+    uic.clip_damage = win_rect;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_rect, pctx.mouse_x, pctx.mouse_y, false, false, false);
+    const r_pt1 = uic.codeEditor("det_ed", 520.0, 260.0, &ed, ed_opts);
+    uic.endPass();
+
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+    try std.testing.expectEqual(r_in1.line_count, r_pt1.line_count);
+
+    // 2. F12 triggers goto_definition_requested deterministically across passes
+    const keys = [_]platform.KeyEvent{
+        .{ .key = .f12 },
+    };
+    pctx.key_event_count = 1;
+    pctx.key_events[0] = keys[0];
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 0, 0, false, false, false);
+    const r_f12 = uic.codeEditor("det_ed", 520.0, 260.0, &ed, ed_opts);
+    uic.endPass();
+    try std.testing.expect(r_f12.goto_definition_requested);
+
+    // 3. Cmd+Hover highlights link with pointing_hand, Cmd+Click sets goto_definition_requested
+    pctx.key_event_count = 0;
+    pctx.mouse_cmd = true;
+    pctx.mouse_x = 50.0 + 8.0 + uic.measureTextCached(font_mono, "int ad");
+    pctx.mouse_y = 14.0;
+    pctx.mouse_pressed = true;
+    pctx.mouse_down = true;
+    pctx.mouse_click_count = 1;
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, pctx.mouse_x, pctx.mouse_y, true, true, false);
+    const r_cmd = uic.codeEditor("det_ed", 520.0, 260.0, &ed, ed_opts);
+    uic.endPass();
+    try std.testing.expect(r_cmd.goto_definition_requested);
+    try std.testing.expect(ed.cmd_hover_end > ed.cmd_hover_start);
+    try std.testing.expectEqual(platform.CursorShape.pointing_hand, pctx.cursor_shape);
+
+    uic.invalidateWindow();
+    surface.canvas().clear(uic.theme.bg_canvas);
+    uic.clip_damage = win_rect;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_rect, pctx.mouse_x, pctx.mouse_y, false, true, false);
+    _ = uic.codeEditor("det_ed", 520.0, 260.0, &ed, ed_opts);
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+}
+
+
 
 
 

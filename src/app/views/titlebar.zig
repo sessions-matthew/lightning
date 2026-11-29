@@ -7,9 +7,13 @@ const builtin = @import("builtin");
 const state_mod = @import("../state.zig");
 const EditorState = state_mod.EditorState;
 const PlatformContext = platform.PlatformContext;
-const is_windows = (builtin.os.tag != .macos);
+const is_windows = (builtin.os.tag == .windows);
 
 pub const TitlebarHeight: f32 = 36.0;
+
+pub fn effectiveTitlebarHeight(ctx: *const PlatformContext) f32 {
+    return ui.effectiveTitlebarHeight(ctx, TitlebarHeight, 44.0);
+}
 
 pub fn build(
     state: *EditorState,
@@ -17,127 +21,76 @@ pub fn build(
 ) skia.c.sk_rect_t {
     const uic = &state.ui_ctx;
     const active_opt = state.activeFileIndex();
+    const is_touch = uic.isTouchMode();
+    const insets = ui.SafeAreaInsets.fromContext(ctx);
+    const safe_top = insets.top;
+    const safe_left = insets.left;
+    const safe_right = insets.right;
+    const bar_h = effectiveTitlebarHeight(ctx);
 
-    const bar_rect = uic.beginBox(0, TitlebarHeight, .{
+    const bar_rect = uic.beginBox(0, bar_h, .{
         .direction = .row,
         .padding = ui.Padding.all(0),
         .gap = 0,
-        .bg_color = skia.Color.rgb(16, 20, 28),
+        .bg_color = uic.theme.bg_panel,
         .border_color = uic.theme.border_subtle,
         .border_width = 1.0,
         .border_edges = .bottom_only,
     });
     defer uic.endBox();
 
-    if (comptime is_windows) {
+    const inner_top = bar_rect.top + safe_top;
+    const inner_h = @max(1.0, bar_h - safe_top);
+    var min_pill_left: f32 = 90.0;
+
+    if ((comptime is_windows) or is_touch) {
         // Left: Integrated VS Code-style File / Edit / View menu bar items
-        const menus = [_]struct {
-            label: []const u8,
-            target: state_mod.ContextMenuTarget,
-            w: f32,
-        }{
-            .{ .label = "File", .target = .titlebar_file_menu, .w = 38.0 },
-            .{ .label = "Edit", .target = .titlebar_edit_menu, .w = 38.0 },
-            .{ .label = "View", .target = .titlebar_view_menu, .w = 42.0 },
+        const menus = [_]ui.MenuBarItem(state_mod.ContextMenuTarget){
+            .{ .label = "File", .target = .titlebar_file_menu, .width = if (is_touch) 44.0 else 38.0 },
+            .{ .label = "Edit", .target = .titlebar_edit_menu, .width = if (is_touch) 44.0 else 38.0 },
+            .{ .label = "View", .target = .titlebar_view_menu, .width = if (is_touch) 48.0 else 42.0 },
         };
-        const any_titlebar_menu_open = state.context_menu.open and
+        const active_menu_target: ?state_mod.ContextMenuTarget = if (state.context_menu.open and
             (state.context_menu_target == .titlebar_file_menu or
                 state.context_menu_target == .titlebar_edit_menu or
-                state.context_menu_target == .titlebar_view_menu);
-        var mx: f32 = bar_rect.left + 8.0;
-        for (menus) |m| {
-            const mr = skia.Rect.xywh(mx, bar_rect.top + 6.0, m.w, 24.0);
-            const wid = ui.id(m.label);
-            _ = uic.trackInteraction(wid, mr, bar_rect);
-            const hovered = uic.isHovered(mr);
-            const is_open = state.context_menu.open and state.context_menu_target == m.target;
-            if (uic.pass == .input) {
-                if (hovered) uic.setCursor(.pointing_hand);
-                if (hovered and uic.mouse_pressed) {
-                    if (is_open) {
-                        state.context_menu.close();
-                        uic.invalidateWindow();
-                    } else {
-                        state.openContextMenuAt(
-                            m.target,
-                            state.doc.split_tree.active_pane,
-                            active_opt,
-                            false,
-                            mr.left,
-                            bar_rect.bottom,
-                        );
-                    }
-                } else if (hovered and any_titlebar_menu_open and !is_open) {
-                    state.openContextMenuAt(
-                        m.target,
-                        state.doc.split_tree.active_pane,
-                        active_opt,
-                        false,
-                        mr.left,
-                        bar_rect.bottom,
-                    );
-                }
-            } else if (uic.shouldPaint(mr)) {
-                if (hovered or is_open) {
-                    uic.paint.setStyle(.fill);
-                    uic.paint.setColor(if (is_open) uic.theme.control_bg else skia.Color.rgb(30, 36, 48));
-                    uic.canvas.drawRoundRect(mr, 4.0, 4.0, uic.paint);
-                }
-                uic.paint.setStyle(.fill);
-                uic.paint.setColor(if (hovered or is_open) skia.Color.white else skia.Color.rgb(190, 198, 210));
-                const tw = uic.measureTextCached(uic.font_body, m.label);
-                uic.drawTextCached(uic.font_body, m.label, mr.left + (m.w - tw) * 0.5, mr.top + 16.5);
-            }
-            mx += m.w + 2.0;
+                state.context_menu_target == .titlebar_view_menu))
+            state.context_menu_target
+        else
+            null;
+        var menu_end_x: f32 = bar_rect.left + 8.0 + safe_left;
+        switch (uic.menuBar(
+            state_mod.ContextMenuTarget,
+            &menus,
+            active_menu_target,
+            menu_end_x,
+            inner_top,
+            inner_h,
+            bar_rect,
+            &menu_end_x,
+        )) {
+            .none => {},
+            .close => {
+                state.context_menu.close();
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+            },
+            .open => |act| {
+                state.openContextMenuAt(
+                    act.target,
+                    state.doc.split_tree.active_pane,
+                    active_opt,
+                    false,
+                    act.x,
+                    act.y,
+                );
+            },
         }
-
-        // Right: Integrated Windows Caption Controls (Minimize, Maximize/Restore, Close)
-        const cap_w: f32 = 46.0;
-        const cap_h: f32 = TitlebarHeight - 1.0;
-        const cap_actions = [_]u32{ 10, 11, 12 };
-        const cap_ids = [_][]const u8{ "win_cap_min", "win_cap_max", "win_cap_close" };
-        for (cap_actions, 0..) |act, idx| {
-            const cx = bar_rect.right - @as(f32, @floatFromInt(3 - idx)) * cap_w;
-            const cr = skia.Rect.xywh(cx, bar_rect.top, cap_w, cap_h);
-            const wid = ui.id(cap_ids[idx]);
-            const clicked = uic.trackInteraction(wid, cr, bar_rect);
-            const hovered = uic.isHovered(cr);
-            if (uic.pass == .input) {
-                if (clicked) {
-                    ctx.triggerWindowAction(act, 0, 0);
-                }
-            } else if (uic.shouldPaint(cr)) {
-                if (hovered) {
-                    uic.paint.setStyle(.fill);
-                    uic.paint.setColor(if (act == 12) skia.Color.rgb(232, 17, 35) else skia.Color.argb(28, 255, 255, 255));
-                    uic.canvas.drawRect(cr, uic.paint);
-                }
-                const icon_col = if (hovered) skia.Color.white else skia.Color.rgb(190, 198, 210);
-                const mid_x = cr.left + cap_w * 0.5;
-                const mid_y = cr.top + cap_h * 0.5;
-                uic.paint.setColor(icon_col);
-                if (act == 10) {
-                    // Minimize bar (`─`)
-                    uic.paint.setStyle(.fill);
-                    uic.canvas.drawRect(skia.Rect.xywh(mid_x - 5.0, mid_y, 10.0, 1.2), uic.paint);
-                } else if (act == 11) {
-                    // Maximize box (`□`)
-                    uic.paint.setStyle(.stroke);
-                    uic.paint.setStrokeWidth(1.2);
-                    uic.canvas.drawRect(skia.Rect.xywh(mid_x - 4.5, mid_y - 4.5, 9.0, 9.0), uic.paint);
-                } else {
-                    // Close cross (`×`)
-                    uic.paint.setStyle(.stroke);
-                    uic.paint.setStrokeWidth(1.3);
-                    uic.canvas.drawLine(mid_x - 4.5, mid_y - 4.5, mid_x + 4.5, mid_y + 4.5, uic.paint);
-                    uic.canvas.drawLine(mid_x + 4.5, mid_y - 4.5, mid_x - 4.5, mid_y + 4.5, uic.paint);
-                }
-            }
-        }
+        min_pill_left = menu_end_x + 6.0;
     }
 
+    const win_cap_w = uic.windowsCaptionButtonsIfNeeded(bar_rect, TitlebarHeight - 1.0);
+
     const ws_name = state.workspaceName();
-    const mod_label = if (comptime is_windows) "Ctrl" else "Cmd";
+    const mod_label = comptime ui.primaryModName();
     const label_str = if (ctx.is_fullscreen)
         mod_label ++ "+P"
     else if (active_opt) |f_idx| blk: {
@@ -169,31 +122,50 @@ pub fn build(
             uic.fmt("{s} — {s}", .{ ws_name, file.path });
     } else if (!state.hasOpenedWorkspace())
         (if (state.isScratchDirty())
-            "Lightning · *scratch* ●  (" ++ mod_label ++ "+S)"
+            (if (is_touch) "Lightning · *scratch* ●" else "Lightning · *scratch* ●  (" ++ mod_label ++ "+S)")
         else
-            "Lightning  (" ++ mod_label ++ "+O to Open Folder)")
+            (if (is_touch) "Lightning  (Tap to Open Folder)" else "Lightning  (" ++ mod_label ++ "+O to Open Folder)"))
     else if (state.isScratchDirty())
-        uic.fmt("{s} — *scratch* ●  (" ++ mod_label ++ "+S)", .{ws_name})
+        (if (is_touch) uic.fmt("{s} — *scratch* ●", .{ws_name}) else uic.fmt("{s} — *scratch* ●  (" ++ mod_label ++ "+S)", .{ws_name}))
     else
-        uic.fmt("{s} — *scratch*  (" ++ mod_label ++ "+P / " ++ mod_label ++ "+O)", .{ws_name});
+        (if (is_touch) uic.fmt("{s} — *scratch*  (Tap to Search / Open)", .{ws_name}) else uic.fmt("{s} — *scratch*  (" ++ mod_label ++ "+P / " ++ mod_label ++ "+O)", .{ws_name}));
 
     const text_w = uic.measureTextCached(uic.font_body, label_str);
+    const min_pill_w: f32 = if (is_touch) 220.0 else 300.0;
+    const margin_w: f32 = if (is_touch) 320.0 else 240.0;
     const pill_w: f32 = if (ctx.is_fullscreen)
         @max(64.0, text_w + 20.0)
     else
-        @min(@max(300.0, ctx.width - 240.0), @max(300.0, text_w + 28.0));
-    const pill_h: f32 = 24.0;
+        @min(@max(min_pill_w, ctx.width - margin_w), @max(min_pill_w, text_w + 28.0));
+    const pill_h: f32 = if (is_touch) 28.0 else 24.0;
     const pill_x: f32 = if (ctx.is_fullscreen)
-        ctx.width - pill_w - 12.0
+        ctx.width - pill_w - 12.0 - safe_right
     else
         (ctx.width - pill_w) * 0.5;
+    const pill_y = inner_top + (inner_h - pill_h) * 0.5;
+    const right_edge = if (win_cap_w > 0.0) bar_rect.right - win_cap_w - 8.0 else bar_rect.right - 10.0 - safe_right;
     const show_pill = if (ctx.is_fullscreen)
         (pill_x > ctx.width * 0.5 + 110.0)
     else
-        (pill_x > 90 and pill_x + pill_w < ctx.width - 90);
-    const pill_rect = skia.Rect.xywh(pill_x, bar_rect.top + 6, pill_w, pill_h);
+        (pill_x > min_pill_left and pill_x + pill_w < right_edge - 90.0);
+    const pill_rect = skia.Rect.xywh(pill_x, pill_y, pill_w, pill_h);
 
+    const nav_size: f32 = if (is_touch) 28.0 else 22.0;
+    const nav_step: f32 = if (is_touch) 30.0 else 24.0;
     if (show_pill) {
+        if (!ctx.is_fullscreen and pill_x > min_pill_left + nav_step * 2.0) {
+            const nav_y = inner_top + (inner_h - nav_size) * 0.5;
+            const back_r = skia.Rect.xywh(pill_x - nav_step * 2.0 - 4.0, nav_y, nav_size, nav_size);
+            const fwd_r = skia.Rect.xywh(pill_x - nav_step - 4.0, nav_y, nav_size, nav_size);
+            if (uic.titlebarIconButton("tb_nav_prev", .arrow_left, back_r, bar_rect, false)) {
+                state.cyclePaneBuffer(state.activePaneIndex(), -1);
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+            }
+            if (uic.titlebarIconButton("tb_nav_next", .arrow_right, fwd_r, bar_rect, false)) {
+                state.cyclePaneBuffer(state.activePaneIndex(), 1);
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+            }
+        }
 
         if (uic.searchPill(
             "titlebar_command_palette_pill",
@@ -211,6 +183,42 @@ pub fn build(
             }
         } else if (uic.rightClicked(pill_rect)) {
             state.openContextMenu(.titlebar_pill, state.activePaneIndex(), active_opt, false);
+        }
+    }
+
+    if (!ctx.is_fullscreen) {
+        const btn_size: f32 = if (is_touch) 28.0 else 22.0;
+        const btn_step: f32 = if (is_touch) 30.0 else 24.0;
+        const toggle_y = inner_top + (inner_h - btn_size) * 0.5;
+        const toggle_count: f32 = if (is_touch) 4.0 else 3.0;
+        const x0 = right_edge - toggle_count * btn_step + 2.0;
+        if (!show_pill or pill_rect.right + 10.0 < x0) {
+            var cur_x = x0;
+            if (is_touch) {
+                const r_kb = skia.Rect.xywh(cur_x, toggle_y, btn_size, btn_size);
+                if (uic.titlebarIconButton("tb_toggle_kb", .keyboard, r_kb, bar_rect, ctx.soft_keyboard_visible)) {
+                    ctx.triggerWindowAction(PlatformContext.ActionToggleSoftKeyboard, 0, 0);
+                    if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+                }
+                cur_x += btn_step;
+            }
+            const r_left = skia.Rect.xywh(cur_x, toggle_y, btn_size, btn_size);
+            const r_bot = skia.Rect.xywh(cur_x + btn_step, toggle_y, btn_size, btn_size);
+            const r_right = skia.Rect.xywh(cur_x + btn_step * 2.0, toggle_y, btn_size, btn_size);
+            if (uic.titlebarIconButton("tb_toggle_sidebar", .layout_sidebar_left, r_left, bar_rect, state.doc.show_sidebar)) {
+                state.doc.show_sidebar = !state.doc.show_sidebar;
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+            }
+            if (uic.titlebarIconButton("tb_toggle_panel", .layout_panel_bottom, r_bot, bar_rect, state.doc.show_bottom_panel)) {
+                state.doc.show_bottom_panel = !state.doc.show_bottom_panel;
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+            }
+            if (uic.titlebarIconButton("tb_toggle_agent", .layout_sidebar_right, r_right, bar_rect, state.doc.show_agent_panel)) {
+                state.doc.show_agent_panel = !state.doc.show_agent_panel;
+                state.doc.right_panel_active = state.doc.show_agent_panel;
+                uic.focused_id = state.activeEditorWidgetId();
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+            }
         }
     }
 

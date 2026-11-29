@@ -2,8 +2,11 @@
 //! and Status Bar Segment Primitives for `ui.Context`.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const skia = @import("skia");
 const platform = @import("platform");
+
+const is_mobile_os = (builtin.os.tag == .ios) or (builtin.os.tag == .linux and (builtin.abi == .android or builtin.abi == .androideabi));
 const root = @import("root.zig");
 const layout = @import("layout.zig");
 
@@ -132,13 +135,13 @@ pub fn promptModal(
     var dialog = uic.overlayBox(modal_rect, .{
         .padding = config.padding,
         .gap = config.gap,
-        .bg_color = Color.rgb(20, 26, 38),
-        .border_color = Color.argb(150, 100, 116, 139),
+        .bg_color = uic.theme.bg_panel,
+        .border_color = Color.rgb(60, 63, 68),
         .border_width = 1.0,
         .corner_radius = 8.0,
     });
 
-    uic.label(config.title, Color.rgb(241, 245, 249));
+    uic.label(config.title, uic.theme.text_primary);
 
     const tf = uic.textFieldInline(
         input_label,
@@ -165,7 +168,7 @@ pub fn promptModal(
             var hint_box = uic.row(.{ .w = .pixels(hint_box_w), .h = .pixels(24) });
             defer hint_box.end();
             if (config.hint.len > 0) {
-                uic.label(config.hint, Color.rgb(100, 116, 139));
+                uic.label(config.hint, uic.theme.text_muted);
             }
         }
         if (uic.btn(config.cancel_label, .{ .w = .pixels(66), .h = 24, .id_override = "##prompt_cancel" })) {
@@ -237,14 +240,40 @@ fn pickerEntryLessThan(_: void, a: FilePickerEntry, b: FilePickerEntry) bool {
 
 fn expandHomePath(arena: std.mem.Allocator, raw_trimmed: []const u8) []const u8 {
     if (std.mem.eql(u8, raw_trimmed, "~") or std.mem.startsWith(u8, raw_trimmed, "~/")) {
-        const home_opt = platform.fs_util.getenv("HOME") orelse platform.fs_util.getenv("USERPROFILE");
-        if (home_opt) |home_z| {
-            const home = std.mem.sliceTo(home_z, 0);
+        const home_dir: ?[]const u8 = if (is_mobile_os)
+            platform.bundle.getDocumentsRoot()
+        else if (platform.fs_util.getenv("HOME") orelse platform.fs_util.getenv("USERPROFILE")) |home_z|
+            std.mem.sliceTo(home_z, 0)
+        else
+            null;
+        if (home_dir) |home| {
             const rest = if (raw_trimmed.len > 1) raw_trimmed[1..] else "";
             return std.fmt.allocPrint(arena, "{s}{s}", .{ home, rest }) catch raw_trimmed;
         }
     }
     return raw_trimmed;
+}
+
+fn realpathInto(buf: *[1024]u8, path_slice: []const u8) []const u8 {
+    if (path_slice.len == 0 or path_slice.len >= 1020) return path_slice;
+    var pz: [1024:0]u8 = @splat(0);
+    @memcpy(pz[0..path_slice.len], path_slice);
+    if (platform.fs_util.realpath(&pz, buf)) |rz| {
+        return std.mem.sliceTo(rz, 0);
+    }
+    return path_slice;
+}
+
+fn isPathWithinRoot(path: []const u8, root_dir: []const u8) bool {
+    var rp_buf: [1024]u8 = undefined;
+    var rr_buf: [1024]u8 = undefined;
+    var p = realpathInto(&rp_buf, path);
+    var r = realpathInto(&rr_buf, root_dir);
+    while (r.len > 1 and r[r.len - 1] == '/') r = r[0 .. r.len - 1];
+    while (p.len > 1 and p[p.len - 1] == '/') p = p[0 .. p.len - 1];
+    if (std.mem.eql(u8, p, r)) return true;
+    if (!std.mem.startsWith(u8, p, r)) return false;
+    return p.len > r.len and (r[r.len - 1] == '/' or p[r.len] == '/');
 }
 
 fn checkPathIsDir(path_slice: []const u8) bool {
@@ -282,10 +311,33 @@ pub fn filePickerModal(
     const trimmed_raw = std.mem.trim(u8, latched_raw, " \t\r\n\"'");
 
     var cwd_buf: [512]u8 = undefined;
-    const cwd_slice: []const u8 = if (platform.fs_util.getcwd(&cwd_buf, cwd_buf.len)) |p|
-        std.mem.sliceTo(p, 0)
-    else
-        ".";
+    var cwd_slice: []const u8 = ".";
+    if (uic.platform_ctx) |pctx| {
+        const active_ws = pctx.activeWorkspace();
+        if (active_ws.len > 0 and !std.mem.eql(u8, active_ws, ".")) {
+            cwd_slice = active_ws;
+        } else if (pctx.start_empty_workspace) {
+            if (platform.fs_util.getenv("HOME")) |home_z| {
+                const home = std.mem.sliceTo(home_z, 0);
+                var proj_z: [512:0]u8 = @splat(0);
+                if (std.fmt.bufPrint(proj_z[0..510], "{s}/Projects", .{home})) |proj_s| {
+                    proj_z[proj_s.len] = 0;
+                    if (platform.fs_util.isDirectoryOnDisk(&proj_z)) {
+                        cwd_slice = std.fmt.bufPrint(&cwd_buf, "{s}/Projects", .{home}) catch home;
+                    } else {
+                        cwd_slice = home;
+                    }
+                } else |_| {
+                    cwd_slice = home;
+                }
+            }
+        }
+    }
+    if (std.mem.eql(u8, cwd_slice, ".")) {
+        if (platform.fs_util.getcwd(&cwd_buf, cwd_buf.len)) |p| {
+            cwd_slice = std.mem.sliceTo(p, 0);
+        }
+    }
 
     const expanded = if (trimmed_raw.len > 0)
         expandHomePath(uic.arena, trimmed_raw)
@@ -320,12 +372,21 @@ pub fn filePickerModal(
                 }
             }
 
+            if (is_mobile_os) {
+                const docs_root = platform.bundle.getDocumentsRoot();
+                if (!isPathWithinRoot(b_dir, docs_root)) {
+                    b_dir = platform.bundle.ensureActiveMobileWorkspaceDir();
+                    f_prefix = "";
+                }
+            }
+
             var list = arena.alloc(FilePickerEntry, 96) catch unreachable;
             var cnt: usize = 0;
 
             if (f_prefix.len == 0) {
                 if (std.fs.path.dirname(b_dir)) |parent_dir| {
-                    if (!std.mem.eql(u8, parent_dir, b_dir)) {
+                    const allow_parent = !is_mobile_os or isPathWithinRoot(parent_dir, platform.bundle.getDocumentsRoot());
+                    if (allow_parent and !std.mem.eql(u8, parent_dir, b_dir)) {
                         list[cnt] = .{
                             .name = ".. (Parent Directory)",
                             .full_path = arena.dupe(u8, parent_dir) catch parent_dir,
@@ -443,35 +504,42 @@ pub fn filePickerModal(
     var dialog = uic.overlayBox(modal_rect, .{
         .padding = config.padding,
         .gap = config.gap,
-        .bg_color = Color.rgb(20, 26, 38),
-        .border_color = Color.argb(150, 100, 116, 139),
+        .bg_color = uic.theme.bg_panel,
+        .border_color = Color.rgb(60, 63, 68),
         .border_width = 1.0,
         .corner_radius = 8.0,
     });
 
+    const touch_ui = uic.isTouchMode();
     var nav_up_clicked = false;
+    var nav_ws_clicked = false;
     var nav_home_clicked = false;
     var nav_cwd_clicked = false;
     {
+        const hdr_h: f32 = if (touch_ui) 30.0 else 24.0;
+        const nav_h: f32 = if (touch_ui) 28.0 else 22.0;
         var hdr = uic.row(.{
-            .h = .pixels(24),
+            .h = .pixels(hdr_h),
             .gap = 6,
         });
         defer hdr.end();
 
-        const title_box_w = @max(60.0, uic.availableWidth() - 196.0);
+        const title_box_w = @max(60.0, uic.availableWidth() - 288.0);
         {
-            var title_box = uic.row(.{ .w = .pixels(title_box_w), .h = .pixels(24) });
+            var title_box = uic.row(.{ .w = .pixels(title_box_w), .h = .pixels(hdr_h) });
             defer title_box.end();
-            uic.label(config.title, Color.rgb(241, 245, 249));
+            uic.label(config.title, uic.theme.text_primary);
         }
-        if (uic.btn("↑ Up", .{ .w = .pixels(52), .h = 22, .id_override = "##fp_nav_up" })) {
+        if (uic.btn("↑ Up", .{ .w = .pixels(52), .h = nav_h, .id_override = "##fp_nav_up" })) {
             nav_up_clicked = true;
         }
-        if (uic.btn("~ Home", .{ .w = .pixels(64), .h = 22, .id_override = "##fp_nav_home" })) {
+        if (uic.btn("Workspaces", .{ .w = .pixels(86), .h = nav_h, .id_override = "##fp_nav_ws" })) {
+            nav_ws_clicked = true;
+        }
+        if (uic.btn("~ Home", .{ .w = .pixels(64), .h = nav_h, .id_override = "##fp_nav_home" })) {
             nav_home_clicked = true;
         }
-        if (uic.btn(". CWD", .{ .w = .pixels(58), .h = 22, .id_override = "##fp_nav_cwd" })) {
+        if (uic.btn(". CWD", .{ .w = .pixels(58), .h = nav_h, .id_override = "##fp_nav_cwd" })) {
             nav_cwd_clicked = true;
         }
     }
@@ -511,15 +579,16 @@ pub fn filePickerModal(
         var list_scroll = uic.scrollPanel("fp_dir_scroll", .{
             .h = .pixels(config.list_height),
             .gap = 2,
-            .bg_color = Color.rgb(14, 18, 26),
+            .bg_color = uic.theme.bg_canvas,
             .padding = layout.Padding.xy(4, 4),
         });
         defer list_scroll.end();
 
         if (entry_count == 0) {
-            uic.label("No matching folders or files in directory.", Color.rgb(100, 116, 139));
+            uic.label("No matching folders or files in directory.", uic.theme.text_muted);
         } else {
-            const vr = uic.computeVirtualRange(entry_count, 25.0, 2);
+            const row_h: f32 = if (touch_ui) 30.0 else 23.0;
+            const vr = uic.computeVirtualRange(entry_count, row_h + 2.0, 2);
             if (vr.top_spacer_h > 0) uic.spacer(vr.top_spacer_h);
             for (vr.first..vr.end) |e_idx| {
                 const entry = entries[e_idx];
@@ -531,10 +600,10 @@ pub fn filePickerModal(
                     .label = entry.name,
                     .meta = if (entry.is_parent) "parent" else if (entry.is_dir) "folder" else "file",
                     .icon_text = if (entry.is_dir) "DIR" else "FILE",
-                    .icon_color = if (entry.is_dir) Color.rgb(96, 165, 250) else Color.rgb(148, 163, 184),
-                    .icon_bg = if (entry.is_dir) Color.argb(40, 59, 130, 246) else Color.argb(35, 100, 116, 139),
+                    .icon_color = if (entry.is_dir) uic.theme.accent_hover else uic.theme.text_muted,
+                    .icon_bg = if (entry.is_dir) Color.withAlpha(uic.theme.accent, 42) else Color.withAlpha(uic.theme.control_bg, 140),
                     .selected = is_sel,
-                    .height = 23.0,
+                    .height = row_h,
                     .mono_label = true,
                 })) {
                     clicked_entry_idx = e_idx;
@@ -547,24 +616,27 @@ pub fn filePickerModal(
     var cancel_clicked = false;
     var confirm_clicked = false;
     {
+        const act_h: f32 = if (touch_ui) 32.0 else 26.0;
+        const btn_h: f32 = if (touch_ui) 28.0 else 24.0;
+        const btn_w: f32 = if (touch_ui) 74.0 else 66.0;
         var actions = uic.row(.{
-            .h = .pixels(26),
+            .h = .pixels(act_h),
             .gap = 8,
         });
         defer actions.end();
 
-        const hint_box_w = @max(40.0, uic.availableWidth() - 148.0);
+        const hint_box_w = @max(40.0, uic.availableWidth() - (btn_w * 2.0 + 16.0));
         {
-            var hint_box = uic.row(.{ .w = .pixels(hint_box_w), .h = .pixels(24) });
+            var hint_box = uic.row(.{ .w = .pixels(hint_box_w), .h = .pixels(btn_h) });
             defer hint_box.end();
             if (config.hint.len > 0) {
-                uic.label(config.hint, Color.rgb(100, 116, 139));
+                uic.label(config.hint, uic.theme.text_muted);
             }
         }
-        if (uic.btn(config.cancel_label, .{ .w = .pixels(66), .h = 24, .id_override = "##prompt_cancel" })) {
+        if (uic.btn(config.cancel_label, .{ .w = .pixels(btn_w), .h = btn_h, .id_override = "##prompt_cancel" })) {
             cancel_clicked = true;
         }
-        if (uic.btn(config.confirm_label, .{ .w = .pixels(66), .h = 24, .variant = .primary, .id_override = "##prompt_confirm" })) {
+        if (uic.btn(config.confirm_label, .{ .w = .pixels(btn_w), .h = btn_h, .variant = .primary, .id_override = "##prompt_confirm" })) {
             confirm_clicked = true;
         }
     }
@@ -575,16 +647,25 @@ pub fn filePickerModal(
     if (uic.pass == .input) {
         if (nav_up_clicked) {
             if (std.fs.path.dirname(browse_dir)) |parent_dir| {
-                buf.set(parent_dir);
+                const allow_parent = !is_mobile_os or isPathWithinRoot(parent_dir, platform.bundle.getDocumentsRoot());
+                buf.set(if (allow_parent) parent_dir else platform.bundle.getDocumentsRoot());
                 selected_idx.* = 0;
                 uic.invalidateWindow();
             }
+        } else if (nav_ws_clicked) {
+            buf.set(platform.bundle.getWorkspacesRoot());
+            selected_idx.* = 0;
+            uic.invalidateWindow();
         } else if (nav_home_clicked) {
-            const home_opt = platform.fs_util.getenv("HOME") orelse platform.fs_util.getenv("USERPROFILE");
-            if (home_opt) |home_z| {
-                buf.set(std.mem.sliceTo(home_z, 0));
+            if (is_mobile_os) {
+                buf.set(platform.bundle.getDocumentsRoot());
             } else {
-                buf.set("~");
+                const home_opt = platform.fs_util.getenv("HOME") orelse platform.fs_util.getenv("USERPROFILE");
+                if (home_opt) |home_z| {
+                    buf.set(std.mem.sliceTo(home_z, 0));
+                } else {
+                    buf.set("~");
+                }
             }
             selected_idx.* = 0;
             uic.invalidateWindow();
@@ -669,24 +750,26 @@ pub fn contextMenuActions(
     if (action_items.len == 0) return null;
 
     var stack_items: [32]ContextMenuItem = undefined;
+    var sc_bufs: [32][48]u8 = undefined;
     const count = @min(action_items.len, stack_items.len);
     var max_row_w: f32 = 216.0;
 
     for (action_items[0..count], 0..) |ai, idx| {
+        const loc_sc = root.localizeShortcutLabel(ai.shortcut, &sc_bufs[idx]);
         stack_items[idx] = .{
             .label = ai.label,
-            .shortcut = ai.shortcut,
+            .shortcut = loc_sc,
             .enabled = !ai.disabled,
             .separator = ai.separator,
             .danger = ai.danger,
         };
         if (!ai.separator) {
             const lw = uic.measureTextCached(uic.font_body, ai.label);
-            const sw = if (ai.shortcut.len > 0) uic.measureTextCached(uic.font_mono, ai.shortcut) + 18.0 else 0.0;
-            max_row_w = @max(max_row_w, lw + sw + 28.0);
+            const sw = if (loc_sc.len > 0) uic.measureTextCached(uic.font_mono, loc_sc) + 24.0 else 0.0;
+            max_row_w = @max(max_row_w, lw + sw + 36.0);
         }
     }
-    const auto_w = std.math.clamp(@ceil(max_row_w), 208.0, 280.0);
+    const auto_w = std.math.clamp(@ceil(max_row_w), 208.0, 360.0);
 
     const ArgType = @TypeOf(state_or_anchor);
     if (ArgType == *ContextMenuState) {
@@ -714,6 +797,329 @@ pub fn contextMenuActions(
     } else {
         @compileError("contextMenuActions expects `*ContextMenuState` or `skia.c.sk_rect_t` as 4th argument");
     }
+}
+
+/// Registers a full-window blocking overlay behind an open context menu so underlying widgets
+/// do not receive hover or click events. Skips registration on `right_mouse_pressed` so
+/// right-clicking elsewhere can open a new context menu directly.
+pub fn blockContextMenuBackdrop(uic: *Context, menu_state: *const ContextMenuState) void {
+    if (menu_state.open and !uic.right_mouse_pressed) {
+        uic.setBlockingOverlay(uic.root_rect);
+    }
+}
+
+/// Semantic action triggered during the current frame by `findBar`.
+pub const FindBarAction = enum {
+    none,
+    query_changed,
+    find_next,
+    find_prev,
+    close,
+};
+
+/// Declarative options for `findBar`.
+pub const FindBarConfig = struct {
+    input_id: []const u8 = "##find_bar_input",
+    placeholder: []const u8 = "Find...",
+    input_width: f32 = 220.0,
+    match_count: ?usize = null,
+    restore_focus_id: ?WidgetId = null,
+};
+
+/// Frame result returned by `findBar`.
+pub const FindBarResult = struct {
+    action: FindBarAction = .none,
+    focused: bool = false,
+    focus_moved_to_target: bool = false,
+};
+
+/// Renders an inline top-anchored Find Bar with search input (`input_id`), `Enter`/`Shift+Enter`
+/// and `Cmd/Ctrl+G` / `Shift+Cmd/Ctrl+G` navigation, `Prev`/`Next`/`×` buttons, and latched
+/// match count display (`"{d} found"`).
+pub fn findBar(uic: *Context, query_buf: anytype, config: FindBarConfig) FindBarResult {
+    var bar = uic.row(.{
+        .h = .pixels(36),
+        .padding = layout.Padding.xy(12, 4),
+        .gap = 6,
+        .bg_color = uic.theme.bg_panel,
+        .border_color = uic.theme.border_subtle,
+        .border_width = 1.0,
+        .border_edges = .bottom_only,
+    });
+    defer bar.end();
+
+    const tf = uic.textFieldInline(
+        config.input_id,
+        query_buf,
+        config.placeholder,
+        .{ .w = .pixels(config.input_width) },
+    );
+
+    const query_slice = query_buf.slice();
+
+    var shift_enter = false;
+    var cmd_g_next = false;
+    var cmd_g_prev = false;
+    if (uic.pass == .input) {
+        for (uic.key_events) |kev| {
+            if (tf.focused and kev.key == .enter and kev.shift) {
+                shift_enter = true;
+            } else if (kev.key == .key_g and (kev.cmd or kev.ctrl)) {
+                if (kev.shift) cmd_g_prev = true else cmd_g_next = true;
+            }
+        }
+    }
+
+    var res = FindBarResult{
+        .focused = tf.focused,
+    };
+
+    if (tf.changed) {
+        res.action = .query_changed;
+        uic.invalidateWindow();
+    } else if (shift_enter or cmd_g_prev) {
+        res.action = .find_prev;
+        uic.invalidateWindow();
+    } else if (tf.submitted or cmd_g_next) {
+        res.action = .find_next;
+        uic.invalidateWindow();
+    } else if (tf.escaped) {
+        res.action = .close;
+        if (config.restore_focus_id) |tid| {
+            uic.focused_id = tid;
+            res.focus_moved_to_target = true;
+        }
+        uic.invalidateWindow();
+        if (uic.platform_ctx) |pctx| {
+            pctx.force_full_redraw = true;
+            pctx.needs_continuous_redraw = true;
+        }
+    }
+
+    if (uic.btn("Prev##find", .{ .w = .pixels(48), .h = 26 })) {
+        res.action = .find_prev;
+        if (config.restore_focus_id) |tid| {
+            uic.focused_id = tid;
+            res.focus_moved_to_target = true;
+        }
+        uic.invalidateWindow();
+    }
+    if (uic.btn("Next##find", .{ .w = .pixels(48), .h = 26 })) {
+        res.action = .find_next;
+        if (config.restore_focus_id) |tid| {
+            uic.focused_id = tid;
+            res.focus_moved_to_target = true;
+        }
+        uic.invalidateWindow();
+    }
+    if (uic.btn("×##find_close", .{ .w = .pixels(28), .h = 26 })) {
+        res.action = .close;
+        if (config.restore_focus_id) |tid| {
+            uic.focused_id = tid;
+            res.focus_moved_to_target = true;
+        }
+        uic.invalidateWindow();
+        if (uic.platform_ctx) |pctx| {
+            pctx.force_full_redraw = true;
+            pctx.needs_continuous_redraw = true;
+        }
+    }
+
+    const show_count = uic.latch(bool, query_slice.len > 0 and config.match_count != null);
+    if (show_count) {
+        uic.label(uic.fmt("{d} found", .{config.match_count orelse 0}), null);
+    }
+
+    return res;
+}
+
+/// Declarative configuration for `beginSearchableOverlay`.
+pub const SearchableOverlayConfig = struct {
+    input_id: []const u8 = "##overlay_search",
+    outside_click_top_y: ?f32 = null,
+    steal_focus_from: []const WidgetId = &.{},
+    box: layout.ContainerConfig = .{
+        .direction = .column,
+        .padding = layout.Padding.xy(14, 8),
+        .gap = 4,
+        .corner_radius = 8.0,
+        .border_width = 1.0,
+    },
+};
+
+/// Standard list row descriptor for `SearchableOverlay.resultsList`.
+pub const SearchableOverlayItem = struct {
+    label: []const u8,
+    meta: []const u8 = "",
+    icon_text: []const u8 = "",
+    icon_color: u32 = Color.white,
+    height: f32 = 24.0,
+    mono_label: bool = false,
+};
+
+/// Keyboard/dismiss outcome returned by `SearchableOverlay.pollNavigation`.
+pub const SearchableOverlayAction = union(enum) {
+    none,
+    dismissed,
+    submitted: ?usize,
+};
+
+/// Reusable floating overlay scaffold managing outside-click dismissal, focus capture,
+/// search input, keyboard selection navigation (`Up`/`Down`/`Tab`/`Enter`/`Esc`), and
+/// virtualized results rendering.
+pub const SearchableOverlay = struct {
+    uic: *Context,
+    box: root.OverlayGuard,
+    input_id: []const u8,
+    input_wid: WidgetId,
+    dismissed_outside: bool = false,
+    last_tf: root.TextFieldResult = .{},
+
+    pub fn end(self: *SearchableOverlay) void {
+        self.box.end();
+    }
+
+    /// Renders the overlay search box (`textFieldInline`), resets `selected_idx` to `0` on change,
+    /// and caches the result for `pollNavigation`.
+    pub fn searchInput(
+        self: *SearchableOverlay,
+        query_buf: anytype,
+        placeholder: []const u8,
+        opts: root.TextFieldOptions,
+        selected_idx: *usize,
+    ) root.TextFieldResult {
+        const tf = self.uic.textFieldInline(self.input_id, query_buf, placeholder, opts);
+        if (tf.changed) {
+            selected_idx.* = 0;
+            self.uic.invalidateWindow();
+        }
+        self.last_tf = tf;
+        return tf;
+    }
+
+    /// Evaluates outside clicks, `Escape`, `Up`/`Down`/`Tab` selection navigation, and `Enter`
+    /// submission for the overlay list.
+    pub fn pollNavigation(self: *SearchableOverlay, selected_idx: *usize, item_count: usize) SearchableOverlayAction {
+        if (self.dismissed_outside) return .dismissed;
+        const uic = self.uic;
+        if (uic.pass != .input) return .none;
+
+        if (self.last_tf.escaped) {
+            uic.invalidateWindow();
+            return .dismissed;
+        }
+        if (root.stepListSelection(selected_idx, item_count, self.last_tf)) {
+            uic.invalidateWindow();
+        }
+        if (self.last_tf.submitted) {
+            uic.invalidateWindow();
+            return .{ .submitted = if (item_count > 0) @min(selected_idx.*, item_count - 1) else null };
+        }
+        if (!self.last_tf.focused) {
+            for (uic.key_events) |kev| {
+                if (kev.key == .escape) {
+                    uic.invalidateWindow();
+                    return .dismissed;
+                } else if (kev.key == .up and item_count > 0) {
+                    selected_idx.* = if (selected_idx.* == 0) item_count - 1 else selected_idx.* - 1;
+                    uic.invalidateWindow();
+                } else if (kev.key == .down and item_count > 0) {
+                    selected_idx.* = (selected_idx.* + 1) % item_count;
+                    uic.invalidateWindow();
+                } else if (kev.key == .enter and item_count > 0) {
+                    uic.invalidateWindow();
+                    return .{ .submitted = @min(selected_idx.*, item_count - 1) };
+                }
+            }
+        }
+        return .none;
+    }
+
+    /// Renders a virtualized, two-phase-deterministic scrollable list of `SearchableOverlayItem` rows
+    /// and returns the clicked row index, if any.
+    pub fn resultsList(
+        self: *SearchableOverlay,
+        scroll_id: []const u8,
+        list_h: f32,
+        items: []const SearchableOverlayItem,
+        selected_idx: *usize,
+        empty_label: []const u8,
+    ) ?usize {
+        const uic = self.uic;
+        const latched_count = uic.latch(usize, items.len);
+        var clicked_idx: ?usize = null;
+
+        var list_scroll = uic.scrollPanel(scroll_id, .{
+            .h = .pixels(list_h),
+            .gap = 2,
+            .bg_color = uic.theme.bg_panel,
+            .padding = layout.Padding.xy(4, 4),
+        });
+        defer list_scroll.end();
+
+        if (latched_count == 0) {
+            uic.label(empty_label, null);
+        } else {
+            const vr = uic.computeVirtualRange(latched_count, 26.0, 2);
+            if (vr.top_spacer_h > 0) uic.spacer(vr.top_spacer_h);
+            for (vr.first..vr.end) |e_idx| {
+                var eid = uic.scopedId(e_idx + 2000);
+                defer eid.end();
+
+                if (e_idx < items.len) {
+                    const entry = items[e_idx];
+                    const is_sel = (e_idx == selected_idx.*);
+                    if (uic.listItem(.{
+                        .label = entry.label,
+                        .meta = entry.meta,
+                        .icon_text = entry.icon_text,
+                        .icon_color = entry.icon_color,
+                        .selected = is_sel,
+                        .height = entry.height,
+                        .mono_label = entry.mono_label,
+                    })) {
+                        selected_idx.* = e_idx;
+                        clicked_idx = e_idx;
+                    }
+                } else {
+                    _ = uic.nextRect(0, 24.0);
+                }
+            }
+            if (vr.bottom_spacer_h > 0) uic.spacer(vr.bottom_spacer_h);
+        }
+        return clicked_idx;
+    }
+};
+
+/// Begins a `SearchableOverlay` box inside `rect`, optionally tracking outside clicks above/around
+/// `outside_click_top_y` and trapping input focus into `config.input_id`.
+pub fn beginSearchableOverlay(
+    uic: *Context,
+    rect: c.sk_rect_t,
+    config: SearchableOverlayConfig,
+) SearchableOverlay {
+    const input_wid = uic.resolveIdAndLabel(config.input_id).wid;
+    const dismissed_outside = if (config.outside_click_top_y) |top_y|
+        uic.isClickedOutsideOverlay(rect, top_y)
+    else
+        false;
+
+    if (!dismissed_outside and config.steal_focus_from.len > 0) {
+        ensureOverlayInputFocus(uic, input_wid, config.steal_focus_from);
+    }
+
+    var box_cfg = config.box;
+    if (box_cfg.bg_color == null) box_cfg.bg_color = uic.theme.bg_card;
+    if (box_cfg.border_color == null) box_cfg.border_color = uic.theme.border_subtle;
+
+    const guard = uic.overlayBox(rect, box_cfg);
+    return .{
+        .uic = uic,
+        .box = guard,
+        .input_id = config.input_id,
+        .input_wid = input_wid,
+        .dismissed_outside = dismissed_outside,
+    };
 }
 
 /// Renders a compact status bar indicator consisting of a colored status dot (`dot_color`)
@@ -1025,5 +1431,183 @@ test "overlays: filePickerModal two-phase layout determinism, directory listing,
     uic.endPass();
     uic.key_events = &.{};
     try std.testing.expectEqual(PromptModalResult.confirmed, res2);
+
+    // 3. Touch mode two-phase layout determinism (30pt list rows / 28pt buttons)
+    uic.touch_mode = true;
+    path_buf.set("src");
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 200, 100, false, false, false);
+    const res3 = uic.filePickerModal(256, "open_workspace", modal_rect, &path_buf, &sel_idx, .{
+        .title = "Open Workspace Folder or File",
+    });
+    uic.endPass();
+    try std.testing.expectEqual(PromptModalResult.none, res3);
+
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_rect, 200, 100, false, false, false);
+    _ = uic.filePickerModal(256, "open_workspace", modal_rect, &path_buf, &sel_idx, .{
+        .title = "Open Workspace Folder or File",
+    });
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+}
+
+test "overlays: findBar two-phase layout determinism, match count latch, and action dispatch" {
+    const surface = try skia.Surface.initRasterN32Premul(800, 200);
+    defer surface.deinit();
+    const paint = try skia.Paint.init();
+    defer paint.deinit();
+    const font = try skia.Font.init(null, 13.0);
+    defer font.deinit();
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{ .width = 800, .height = 200 };
+    pctx.bindHostStores(&store, &snap);
+
+    var uic = Context{
+        .arena = arena.allocator(),
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .font_title = font,
+        .font_body = font,
+        .font_mono = font,
+        .platform_ctx = &pctx,
+    };
+    defer uic.deinit();
+
+    const win_rect = Rect.xywh(0, 0, 800, 200);
+    var query_buf: platform.InlineString(128) = .{};
+    query_buf.set("foo");
+    const target_wid = root.id("restore_editor");
+
+    // 1. Frame with query populated -> Pass.input & Pass.paint consume identical rect counts
+    const next_kev = [_]platform.KeyEvent{.{ .key = .key_g, .cmd = true }};
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 0, 0, false, false, false);
+    uic.key_events = &next_kev;
+    const res1 = uic.findBar(&query_buf, .{
+        .match_count = 7,
+        .restore_focus_id = target_wid,
+    });
+    uic.endPass();
+    uic.key_events = &.{};
+    try std.testing.expectEqual(FindBarAction.find_next, res1.action);
+
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_rect, 0, 0, false, false, false);
+    _ = uic.findBar(&query_buf, .{
+        .match_count = 7,
+        .restore_focus_id = target_wid,
+    });
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+
+    // 2. Escape closes FindBar and restores focus to `restore_focus_id`
+    uic.focused_id = uic.resolveIdAndLabel("##find_bar_input").wid;
+    const esc_kev = [_]platform.KeyEvent{.{ .key = .escape }};
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 0, 0, false, false, false);
+    uic.key_events = &esc_kev;
+    const res2 = uic.findBar(&query_buf, .{
+        .match_count = 7,
+        .restore_focus_id = target_wid,
+    });
+    uic.endPass();
+    uic.key_events = &.{};
+    try std.testing.expectEqual(FindBarAction.close, res2.action);
+    try std.testing.expect(res2.focus_moved_to_target);
+    try std.testing.expectEqual(target_wid, uic.focused_id);
+}
+
+test "overlays: SearchableOverlay two-phase layout determinism and keyboard navigation" {
+    const surface = try skia.Surface.initRasterN32Premul(800, 600);
+    defer surface.deinit();
+    const paint = try skia.Paint.init();
+    defer paint.deinit();
+    const font = try skia.Font.init(null, 13.0);
+    defer font.deinit();
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{ .width = 800, .height = 600 };
+    pctx.bindHostStores(&store, &snap);
+
+    var uic = Context{
+        .arena = arena.allocator(),
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .font_title = font,
+        .font_body = font,
+        .font_mono = font,
+        .platform_ctx = &pctx,
+    };
+    defer uic.deinit();
+
+    const win_rect = Rect.xywh(0, 0, 800, 600);
+    const ov_rect = Rect.xywh(160, 48, 480, 260);
+    var query_buf: platform.InlineString(128) = .{};
+    var sel_idx: usize = 0;
+
+    const items = [_]SearchableOverlayItem{
+        .{ .label = "File One" },
+        .{ .label = "File Two", .meta = "Cmd+2" },
+        .{ .label = "File Three" },
+    };
+
+    // Pass.input with Down arrow then Pass.paint -> selection moves to 1, rect counts match
+    const down_kev = [_]platform.KeyEvent{.{ .key = .down }};
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 200, 100, false, false, false);
+    uic.key_events = &down_kev;
+    {
+        var ov = uic.beginSearchableOverlay(ov_rect, .{ .input_id = "##test_search" });
+        defer ov.end();
+        uic.focused_id = ov.input_wid;
+        _ = ov.searchInput(&query_buf, "Filter...", .{ .w = .fill }, &sel_idx);
+        const nav = ov.pollNavigation(&sel_idx, items.len);
+        try std.testing.expectEqual(SearchableOverlayAction.none, nav);
+        _ = ov.resultsList("test_scroll", 160.0, &items, &sel_idx, "None");
+    }
+    uic.endPass();
+    uic.key_events = &.{};
+    try std.testing.expectEqual(@as(usize, 1), sel_idx);
+
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_rect, 200, 100, false, false, false);
+    {
+        var ov = uic.beginSearchableOverlay(ov_rect, .{ .input_id = "##test_search" });
+        defer ov.end();
+        _ = ov.searchInput(&query_buf, "Filter...", .{ .w = .fill }, &sel_idx);
+        _ = ov.pollNavigation(&sel_idx, items.len);
+        _ = ov.resultsList("test_scroll", 160.0, &items, &sel_idx, "None");
+    }
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+
+    // Enter submits currently selected index (1)
+    const enter_kev = [_]platform.KeyEvent{.{ .key = .enter }};
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 200, 100, false, false, false);
+    uic.key_events = &enter_kev;
+    var sub_res: SearchableOverlayAction = .none;
+    {
+        var ov = uic.beginSearchableOverlay(ov_rect, .{ .input_id = "##test_search" });
+        defer ov.end();
+        uic.focused_id = ov.input_wid;
+        _ = ov.searchInput(&query_buf, "Filter...", .{ .w = .fill }, &sel_idx);
+        sub_res = ov.pollNavigation(&sel_idx, items.len);
+        _ = ov.resultsList("test_scroll", 160.0, &items, &sel_idx, "None");
+    }
+    uic.endPass();
+    uic.key_events = &.{};
+    try std.testing.expectEqual(SearchableOverlayAction{ .submitted = 1 }, sub_res);
 }
 

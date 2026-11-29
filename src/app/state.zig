@@ -18,11 +18,10 @@ pub const workspace_search = @import("workspace_search.zig");
 pub const keybindings_mod = @import("keybindings.zig");
 pub const tasks_mod = @import("tasks.zig");
 pub const commands_mod = @import("commands.zig");
+pub const goto_definition = @import("goto_definition.zig");
 
-pub const STATE_VERSION: u64 = 0x2026_1022_B001;
+pub const STATE_VERSION: u64 = 0x2026_1022_B002;
 
-const popen = platform.fs_util.popen;
-const pclose = platform.fs_util.pclose;
 const getcwd = workspace_fs.getcwd;
 const getenv = workspace_fs.getenv;
 pub const posix_dir = workspace_fs.posix_dir;
@@ -35,6 +34,8 @@ pub const GitFileStatus = git_client.GitFileStatus;
 pub const GitCommitEntry = git_client.GitCommitEntry;
 
 pub const MaxEditorPanes: usize = 6;
+pub const MaxRightPanes: usize = 4;
+pub const MaxTotalPanes: usize = MaxEditorPanes + MaxRightPanes;
 pub const MaxSplitNodes: usize = 2 * MaxEditorPanes - 1;
 pub const MaxTabsPerPane: usize = 8;
 pub const MaxOpenBuffers: usize = 24;
@@ -47,22 +48,61 @@ pub const OutputLine = struct {
     text: platform.InlineString(256) = .{},
 };
 
-pub const PANE_EDITOR_IDS = [MaxEditorPanes][]const u8{
+pub const JumpHistoryEntry = struct {
+    path: platform.InlineString(256) = .{},
+    line_1based: u32 = 1,
+    col_1based: u32 = 1,
+    pane_idx: u8 = 0,
+};
+
+pub const AgySlashSpec = struct {
+    cmd: []const u8,
+    args_hint: []const u8,
+    description: []const u8,
+};
+
+pub const AGY_SLASH_COMMANDS = [_]AgySlashSpec{
+    .{ .cmd = "/provider", .args_hint = "[agy|codex]", .description = "Switch or toggle agent provider (Antigravity / Codex)" },
+    .{ .cmd = "/codex", .args_hint = "[prompt]", .description = "Switch to OpenAI Codex provider and optionally send prompt" },
+    .{ .cmd = "/agy", .args_hint = "[prompt]", .description = "Switch to Antigravity provider and optionally send prompt" },
+    .{ .cmd = "/explain", .args_hint = "[topic or @file]", .description = "Explain active selection, file, or symbol" },
+    .{ .cmd = "/fix", .args_hint = "[details]", .description = "Fix diagnostics or errors in active file" },
+    .{ .cmd = "/review", .args_hint = "[@file]", .description = "Review active code or file for bugs and edge cases" },
+    .{ .cmd = "/plan", .args_hint = "[goal]", .description = "Switch to Planning mode and optionally send prompt" },
+    .{ .cmd = "/fast", .args_hint = "[prompt]", .description = "Switch to Fast (accept-edits) mode" },
+    .{ .cmd = "/auto", .args_hint = "[prompt]", .description = "Switch to Auto mode" },
+    .{ .cmd = "/new", .args_hint = "", .description = "Start a new conversation" },
+    .{ .cmd = "/clear", .args_hint = "", .description = "Clear current conversation" },
+    .{ .cmd = "/history", .args_hint = "", .description = "Open conversation history picker" },
+    .{ .cmd = "/handoff", .args_hint = "", .description = "Open conversation in interactive terminal (TUI)" },
+    .{ .cmd = "/install", .args_hint = "[codex|agy|all]", .description = "Download upstream agent CLI binary on demand" },
+};
+pub const AGENT_SLASH_COMMANDS = AGY_SLASH_COMMANDS;
+
+pub const PANE_EDITOR_IDS = [MaxTotalPanes][]const u8{
     "workbench_code_editor_0",
     "workbench_code_editor_1",
     "workbench_code_editor_2",
     "workbench_code_editor_3",
     "workbench_code_editor_4",
     "workbench_code_editor_5",
+    "workbench_code_editor_6",
+    "workbench_code_editor_7",
+    "workbench_code_editor_8",
+    "workbench_code_editor_9",
 };
 
-pub const PANE_TAB_SCROLL_IDS = [MaxEditorPanes][]const u8{
+pub const PANE_TAB_SCROLL_IDS = [MaxTotalPanes][]const u8{
     "pane_tabs_scroll_0",
     "pane_tabs_scroll_1",
     "pane_tabs_scroll_2",
     "pane_tabs_scroll_3",
     "pane_tabs_scroll_4",
     "pane_tabs_scroll_5",
+    "pane_tabs_scroll_6",
+    "pane_tabs_scroll_7",
+    "pane_tabs_scroll_8",
+    "pane_tabs_scroll_9",
 };
 
 pub const SplitNode = ui.SplitNode;
@@ -76,11 +116,12 @@ pub const EditorDocument = struct {
     show_sidebar: bool = false,
     active_sidebar_view: u8 = 0,
     show_bottom_panel: bool = false,
-    bottom_panel_tab: u8 = 0, // 0 = Terminal, 1 = Problems, 2 = Output
+    bottom_panel_tab: u8 = 0, // 0 = Terminal, 1 = Problems, 2 = Output, 3 = Debug Console
     show_agent_panel: bool = false,
     agy_include_context: bool = true,
+    default_agent_provider: agy_client.AgentProvider = .antigravity,
     supercomplete_enabled: bool = true,
-    show_minimap: bool = false,
+    show_minimap: bool = true,
     show_dirty_overlay: bool = false,
     show_find_bar: bool = false,
     show_command_palette: bool = false,
@@ -90,7 +131,7 @@ pub const EditorDocument = struct {
     sidebar_width: f32 = 236.0,
     agent_panel_width: f32 = 340.0,
     bottom_panel_height: f32 = 185.0,
-    sec_open_editors: bool = true,
+    sec_open_editors: bool = false,
     sec_files: bool = true,
     sec_outline: bool = true,
     outline_group_fn: bool = false,
@@ -131,6 +172,9 @@ pub const EditorDocument = struct {
     open_buffer_count: u8 = 0,
     split_tree: ui.SplitTree(MaxEditorPanes) = .{},
     panes: [MaxEditorPanes]EditorPaneGroup = @splat(.{}),
+    right_panel_active: bool = false,
+    right_split_tree: ui.SplitTree(MaxRightPanes) = .{},
+    right_panes: [MaxRightPanes]EditorPaneGroup = @splat(.{}),
 };
 
 pub const SampleFile = workspace_defaults.SampleFile;
@@ -188,6 +232,7 @@ pub const ContextMenuTarget = enum(u8) {
 };
 
 pub const BufferCapacity: usize = 4096;
+pub const MaxRecentWorkspaces: usize = 10;
 pub const MaxDiskFileBytes: usize = 512 * 1024;
 pub const HotReloadStashCapacity = hot_reload_stash.HotReloadStashCapacity;
 pub const MaxWorkspaceSearchMatches = workspace_search.MaxWorkspaceSearchMatches;
@@ -209,18 +254,21 @@ pub const EditorState = struct {
     font_mono: skia.Font = undefined,
     font_code: skia.Font = undefined,
     ui_ctx: ui.Context = undefined,
+    reconciler: ui.Reconciler = .{},
 
     doc: EditorDocument = .{},
     file_storage: []DynamicFileStorage = &.{},
     file_storage_list: std.ArrayListUnmanaged(DynamicFileStorage) = .empty,
     files: []SampleFile = &.{},
     files_list: std.ArrayListUnmanaged(SampleFile) = .empty,
+    file_path_index: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     file_count: usize = 0,
     folder_storage: []platform.InlineString(256) = &.{},
     folder_list: std.ArrayListUnmanaged(platform.InlineString(256)) = .empty,
+    folder_path_index: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     folder_count: usize = 0,
     buffers: []ui.CodeEditorBuffer(BufferCapacity) = &.{},
-    buffers_list: std.ArrayListUnmanaged(ui.CodeEditorBuffer(BufferCapacity)) = .empty,
+    buffers_backing: []ui.CodeEditorBuffer(BufferCapacity) = &.{},
     buffer_initialized: []bool = &.{},
     buffer_initialized_list: std.ArrayListUnmanaged(bool) = .empty,
     saved_versions: []u32 = &.{},
@@ -235,10 +283,14 @@ pub const EditorState = struct {
     scratch_buf: ui.CodeEditorBuffer(BufferCapacity) = .{},
     scratch_saved_version: u32 = 1,
     has_opened_workspace: bool = false,
+    recent_workspaces: [MaxRecentWorkspaces]platform.InlineString(256) = @splat(.{}),
+    recent_workspace_count: u8 = 0,
+    recent_workspaces_loaded: bool = false,
     buffers_initialized: bool = false,
     prev_reload_count: u32 = 0,
     last_watch_poll_ms: i64 = 0,
     last_watch_sig: u64 = 0,
+    last_git_watch_sig: u64 = 0,
 
     // Interactive Find Bar (`Cmd+F`), Workspace Search, Command Palette (`Cmd+P`), Save As, & Git Commit inputs
     find_query: platform.InlineString(256) = .{},
@@ -247,16 +299,20 @@ pub const EditorState = struct {
     waveform_custom_vcd: platform.InlineString(4096) = .{},
     pdf_custom_path: platform.InlineString(256) = .{},
     pdf_custom_bytes: platform.InlineString(4096) = .{},
-    pdf_views: [MaxEditorPanes]ui.PdfViewState = @splat(.{}),
-    image_views: [MaxEditorPanes]ui.ImageViewState = @splat(.{}),
-    audio_views: [MaxEditorPanes]ui.AudioPlayerState = @splat(.{}),
-    video_views: [MaxEditorPanes]ui.VideoPlayerState = @splat(.{}),
+    pdf_views: [MaxTotalPanes]ui.PdfViewState = @splat(.{}),
+    md_preview_views: [MaxTotalPanes]ui.MarkdownViewState = @splat(.{}),
+    image_views: [MaxTotalPanes]ui.ImageViewState = @splat(.{}),
+    audio_views: [MaxTotalPanes]ui.AudioPlayerState = @splat(.{}),
+    video_views: [MaxTotalPanes]ui.VideoPlayerState = @splat(.{}),
     git_diff_custom_text: platform.InlineString(16384) = .{},
     git_diff_custom_path: platform.InlineString(128) = .{},
     git_diff_title: platform.InlineString(128) = .{},
     git_diff_commit: platform.InlineString(16) = .{},
-    git_diff_views: [MaxEditorPanes]ui.DiffViewState = @splat(.{}),
-    app_views: [MaxEditorPanes]ui.AppSimulatorState = @splat(.{}),
+    git_diff_views: [MaxTotalPanes]ui.DiffViewState = @splat(.{}),
+    last_non_agent_file_by_pane: [MaxTotalPanes]?usize = @splat(null),
+    vcs_graph_data: ui.VcsGraphData = .{},
+    vcs_graph_views: [MaxTotalPanes]ui.VcsGraphViewState = @splat(.{}),
+    app_views: [MaxTotalPanes]ui.AppSimulatorState = @splat(.{}),
     app_custom_path: platform.InlineString(256) = .{},
     palette_query: platform.InlineString(256) = .{},
     palette_selected_idx: usize = 0,
@@ -268,23 +324,29 @@ pub const EditorState = struct {
     open_workspace_path: platform.InlineString(256) = .{},
     show_open_workspace_prompt: bool = false,
     pending_native_folder_pick: bool = false,
+    pending_native_new_window_folder_pick: bool = false,
+    pending_native_image_pick: bool = false,
+    pending_native_image_slot: ?u16 = null,
+    open_workspace_in_new_window_mode: bool = false,
     open_workspace_selected_idx: usize = 0,
     commit_msg: platform.InlineString(2048) = .{},
     show_stage_all_prompt: bool = false,
     git_file_statuses: []GitFileStatus = &.{},
     git_file_statuses_list: std.ArrayListUnmanaged(GitFileStatus) = .empty,
-    git_commits: [git_client.MaxCommits]GitCommitEntry = @splat(.{}),
+    git_commits: []GitCommitEntry = &.{},
+    git_commits_list: std.ArrayListUnmanaged(GitCommitEntry) = .empty,
     git_commit_count: usize = 0,
+    git_has_more_commits: bool = false,
     git_branch: platform.InlineString(64) = .{},
 
     // Status notification & PTY-backed VTerm instances (bottom panel + dedicated terminal buffers)
     status_notice: platform.InlineString(96) = .{},
-    output_lines: [MaxOutputLines]OutputLine = undefined,
+    output_lines: []OutputLine = &.{},
     output_line_count: usize = 0,
     output_channel_filter: platform.InlineString(24) = .{},
     output_scroll_to_bottom: bool = false,
     task_runner: tasks_mod.TaskRunner = .{},
-    vterm: ui.VTerm = undefined,
+    vterm: ui.VTerm = .{},
     term_vterms: []ui.VTerm = &.{},
     term_vterms_list: std.ArrayListUnmanaged(ui.VTerm) = .empty,
     term_slot_used: []bool = &.{},
@@ -294,6 +356,9 @@ pub const EditorState = struct {
     // Antigravity (`agy`) bidirectional Local Socket Agent sessions (side panel + dedicated `*agent-N*` buffers)
     agy: agy_client.AgySession = agy_client.AgySession.init(),
     agy_prompt: platform.InlineString(8192) = .{},
+    hub_poller: agy_client.HubDiscoveryPoller = .{},
+    agent_pkg_installer: platform.agent_pkg.AgentPkgInstaller = .{},
+    debug_force_install_banner: bool = false,
     agent_sessions: []agy_client.AgySession = &.{},
     agent_sessions_list: std.ArrayListUnmanaged(agy_client.AgySession) = .empty,
     agent_prompts: []platform.InlineString(8192) = &.{},
@@ -306,8 +371,13 @@ pub const EditorState = struct {
     // Antigravity Supercomplete inline ghost-text engine (ConnectRPC over HTTP/1.1)
     supercomplete: supercomplete_mod.SupercompleteClient = supercomplete_mod.SupercompleteClient.init(),
 
-    // Non-blocking asynchronous Git status & commit history poller (`O_NONBLOCK` pipe state machine)
+    // Non-blocking asynchronous Git status & commit history pollers (`O_NONBLOCK` pipe state machine)
     git_poller: git_client.GitStatusPoller = .{},
+    git_log_page_poller: git_client.GitCommitPagePoller = .{},
+    git_commit_files_poller: git_client.GitCommitFilesPoller = .{},
+    git_diff_poller: git_client.GitDiffPoller = .{},
+    git_action_poller: git_client.GitActionPoller = .{},
+    vcs_graph_poller: platform.SubprocessPoller(65536) = .{},
 
     // Native Zig `.dylib` Plugin Manager (hot-reloads `zig-out/plugins/*.dylib` and dispatches hooks)
     plugins: plugin_manager.PluginManager = .{},
@@ -317,7 +387,7 @@ pub const EditorState = struct {
 
     // Live tab drag-and-drop reorganization tracking via `ui.TabDragState`
     tab_drag: ui.TabDragState = .{},
-    pane_rects: [MaxEditorPanes]skia.c.sk_rect_t = @splat(.{ .left = 0, .top = 0, .right = 0, .bottom = 0 }),
+    pane_rects: [MaxTotalPanes]skia.c.sk_rect_t = @splat(.{ .left = 0, .top = 0, .right = 0, .bottom = 0 }),
 
     // Floating right-click context menu state across the workbench
     context_menu: ui.ContextMenuState = .{},
@@ -354,6 +424,7 @@ pub const EditorState = struct {
     // Memoized Explorer File Tree cache (O(1) on steady/scroll frames; rebuilt only when workspace files/folders or folder expansion changes)
     cached_tree_nodes_list: std.ArrayListUnmanaged(ExplorerFlatNode) = .empty,
     cached_tree_sig: u64 = 0,
+    last_explorer_active_sig: u64 = 0,
     cached_non_special_file_count: usize = 0,
     workspace_tree_gen: u64 = 1,
     scanned_files_in_pass: usize = 0,
@@ -361,17 +432,33 @@ pub const EditorState = struct {
     cached_waveform_source_doc_idx: u16 = 0,
     cached_waveform_source_result: ?usize = null,
 
+    // Incremental non-blocking workspace directory indexer state
+    ws_scan_active: bool = false,
+    ws_scan_cursor: usize = 0,
+    ws_scan_collect_files: bool = true,
+    ws_scan_prune_unseen: bool = false,
+    ws_scan_show_notice: bool = false,
+    ws_scan_is_initial_open: bool = false,
+    ws_scan_ui_epoch: u64 = 1,
+    ws_scan_last_ui_sync_ms: i64 = 0,
+
+    // 16-entry bounded Go-to-Definition jump history ring (`Ctrl+-` Navigate Back)
+    jump_history: [16]JumpHistoryEntry = @splat(.{}),
+    jump_history_len: u8 = 0,
+
     pub fn syncDynamicSlices(self: *EditorState) void {
         self.file_storage = self.file_storage_list.items;
         self.files = self.files_list.items;
         self.folder_storage = self.folder_list.items;
-        self.buffers = self.buffers_list.items;
+        self.buffers = self.buffers_backing[0..@min(self.files_list.items.len, self.buffers_backing.len)];
         self.buffer_initialized = self.buffer_initialized_list.items;
         self.saved_versions = self.saved_versions_list.items;
         self.loaded_from_disk = self.loaded_from_disk_list.items;
         self.disk_mtime_hashes = self.disk_mtime_hashes_list.items;
         self.buffer_word_wrap = self.buffer_word_wrap_list.items;
         self.git_file_statuses = self.git_file_statuses_list.items;
+        self.git_commits = self.git_commits_list.items;
+        self.git_commit_count = self.git_commits_list.items.len;
         self.term_vterms = self.term_vterms_list.items;
         self.term_slot_used = self.term_slot_used_list.items;
         self.agent_sessions = self.agent_sessions_list.items;
@@ -379,13 +466,178 @@ pub const EditorState = struct {
         self.agent_slot_used = self.agent_slot_used_list.items;
     }
 
+    pub fn syncGitCommitsSlice(self: *EditorState) void {
+        self.git_commits = self.git_commits_list.items;
+        self.git_commit_count = self.git_commits_list.items.len;
+    }
+
+    pub fn clearGitCommits(self: *EditorState) void {
+        const alloc = std.heap.c_allocator;
+        for (self.git_commits_list.items) |*c| {
+            c.deinit(alloc);
+        }
+        self.git_commits_list.clearRetainingCapacity();
+        self.git_has_more_commits = false;
+        self.syncGitCommitsSlice();
+    }
+
+    pub fn mergeRefreshedGitCommits(
+        self: *EditorState,
+        new_page: *std.ArrayListUnmanaged(GitCommitEntry),
+        new_has_more: bool,
+    ) void {
+        const alloc = std.heap.c_allocator;
+
+        // 1. Transfer loaded/loading file lists onto matching hashes in the fresh page
+        for (new_page.items) |*nc| {
+            if (nc.files_loaded) continue;
+            const h = nc.hash();
+            if (h.len == 0) continue;
+            for (self.git_commits_list.items) |*oc| {
+                if (std.mem.eql(u8, oc.hash(), h)) {
+                    if (oc.files_loaded) {
+                        nc.files_list.deinit(alloc);
+                        nc.files_list = oc.files_list;
+                        oc.files_list = .empty;
+                        nc.files_changed = oc.files_changed;
+                        nc.files_loaded = true;
+                        nc.files_loading = oc.files_loading;
+                    } else if (oc.files_loading) {
+                        nc.files_loading = true;
+                    }
+                    break;
+                }
+            }
+        }
+
+        // 2. Content-addressed DAG tail-stitching: preserve previously lazy-loaded commits beyond page 1
+        var merged_has_more = new_has_more;
+        if (new_has_more and new_page.items.len > 0) {
+            const tail_hash = new_page.items[new_page.items.len - 1].hash();
+            if (tail_hash.len > 0) {
+                for (self.git_commits_list.items, 0..) |*oc, match_idx| {
+                    if (std.mem.eql(u8, oc.hash(), tail_hash)) {
+                        if (match_idx + 1 < self.git_commits_list.items.len) {
+                            for (self.git_commits_list.items[match_idx + 1 ..]) |*tail_oc| {
+                                var dup = false;
+                                for (new_page.items) |*existing_nc| {
+                                    if (std.mem.eql(u8, existing_nc.hash(), tail_oc.hash())) {
+                                        dup = true;
+                                        break;
+                                    }
+                                }
+                                if (!dup) {
+                                    new_page.append(alloc, tail_oc.*) catch break;
+                                    tail_oc.files_list = .empty;
+                                }
+                            }
+                            merged_has_more = self.git_has_more_commits;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        for (self.git_commits_list.items) |*oc| {
+            oc.deinit(alloc);
+        }
+        self.git_commits_list.deinit(alloc);
+        self.git_commits_list = new_page.*;
+        new_page.* = .empty;
+        self.git_has_more_commits = merged_has_more;
+        self.syncGitCommitsSlice();
+    }
+
+    pub fn appendGitCommitPage(
+        self: *EditorState,
+        page: *std.ArrayListUnmanaged(GitCommitEntry),
+        page_has_more: bool,
+    ) void {
+        const alloc = std.heap.c_allocator;
+        for (page.items) |*pc| {
+            const h = pc.hash();
+            var dup = false;
+            if (h.len > 0) {
+                for (self.git_commits_list.items) |*existing| {
+                    if (std.mem.eql(u8, existing.hash(), h)) {
+                        dup = true;
+                        break;
+                    }
+                }
+            }
+            if (dup) {
+                pc.deinit(alloc);
+            } else {
+                self.git_commits_list.append(alloc, pc.*) catch {
+                    pc.deinit(alloc);
+                    continue;
+                };
+                pc.files_list = .empty;
+            }
+        }
+        page.deinit(alloc);
+        page.* = .empty;
+        self.git_has_more_commits = page_has_more;
+        self.syncGitCommitsSlice();
+    }
+
+    pub fn requestMoreGitCommits(self: *EditorState) bool {
+        if (!self.git_has_more_commits or self.git_log_page_poller.isBusy()) return false;
+        const eff_ws = if (self.has_opened_workspace) self.workspaceRoot() else "";
+        self.git_log_page_poller.setWorkingDir(eff_ws);
+        const started = self.git_log_page_poller.requestPage(self.git_commit_count, git_client.CommitPageSize);
+        if (started) {
+            if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            self.ui_ctx.invalidateWindow();
+        }
+        return started;
+    }
+
+    pub fn requestGitCommitFiles(self: *EditorState, commit_hash: []const u8) bool {
+        if (!git_client.GitCommitFilesPoller.isValidCommitHex(commit_hash)) return false;
+        var target: ?*GitCommitEntry = null;
+        for (self.git_commits_list.items) |*c| {
+            if (std.mem.eql(u8, c.hash(), commit_hash)) {
+                target = c;
+                break;
+            }
+        }
+        const commit = target orelse return false;
+        if (commit.files_loaded or commit.files_loading) return true;
+        const eff_ws = if (self.has_opened_workspace) self.workspaceRoot() else "";
+        self.git_commit_files_poller.setWorkingDir(eff_ws);
+        if (!self.git_commit_files_poller.enqueue(commit_hash)) return false;
+        commit.files_loading = true;
+        if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+        self.ui_ctx.invalidateWindow();
+        return true;
+    }
+
     pub fn ensureFileSlot(self: *EditorState, idx: usize) void {
         const alloc = std.heap.c_allocator;
+        if (idx >= self.buffers_backing.len) {
+            var new_cap: usize = if (self.buffers_backing.len == 0) 256 else self.buffers_backing.len * 2;
+            while (new_cap <= idx) {
+                new_cap *= 2;
+            }
+            if (alloc.alloc(ui.CodeEditorBuffer(BufferCapacity), new_cap)) |new_bufs| {
+                const copy_n = @min(self.file_count, @min(self.buffer_initialized_list.items.len, self.buffers_backing.len));
+                for (0..copy_n) |b_i| {
+                    if (self.buffer_initialized_list.items[b_i]) {
+                        new_bufs[b_i] = self.buffers_backing[b_i];
+                    }
+                }
+                if (self.buffers_backing.len > 0) {
+                    alloc.free(self.buffers_backing);
+                }
+                self.buffers_backing = new_bufs;
+            } else |_| {}
+        }
         const old_storage_ptr = self.file_storage_list.items.ptr;
         while (self.files_list.items.len <= idx) {
             self.file_storage_list.append(alloc, .{}) catch break;
             self.files_list.append(alloc, .{ .name = "", .path = "", .folder = ".", .initial_source = "" }) catch break;
-            self.buffers_list.append(alloc, undefined) catch break;
             self.buffer_initialized_list.append(alloc, false) catch break;
             self.saved_versions_list.append(alloc, 1) catch break;
             self.loaded_from_disk_list.append(alloc, false) catch break;
@@ -410,8 +662,11 @@ pub const EditorState = struct {
     pub fn ensureTerminalSlot(self: *EditorState, t_slot: usize) usize {
         const alloc = std.heap.c_allocator;
         while (self.term_vterms_list.items.len <= t_slot) {
-            self.term_vterms_list.append(alloc, ui.VTerm.init()) catch break;
-            self.term_slot_used_list.append(alloc, false) catch break;
+            self.term_vterms_list.ensureUnusedCapacity(alloc, 1) catch break;
+            self.term_slot_used_list.ensureUnusedCapacity(alloc, 1) catch break;
+            const vt_ptr = self.term_vterms_list.addOneAssumeCapacity();
+            vt_ptr.* = .{};
+            self.term_slot_used_list.appendAssumeCapacity(false);
         }
         self.term_vterms = self.term_vterms_list.items;
         self.term_slot_used = self.term_slot_used_list.items;
@@ -429,9 +684,15 @@ pub const EditorState = struct {
     pub fn ensureAgentSlot(self: *EditorState, a_slot: usize) usize {
         const alloc = std.heap.c_allocator;
         while (self.agent_sessions_list.items.len <= a_slot) {
-            self.agent_sessions_list.append(alloc, agy_client.AgySession.init()) catch break;
-            self.agent_prompts_list.append(alloc, .{}) catch break;
-            self.agent_slot_used_list.append(alloc, false) catch break;
+            self.agent_sessions_list.ensureUnusedCapacity(alloc, 1) catch break;
+            self.agent_prompts_list.ensureUnusedCapacity(alloc, 1) catch break;
+            self.agent_slot_used_list.ensureUnusedCapacity(alloc, 1) catch break;
+            const sess_ptr = self.agent_sessions_list.addOneAssumeCapacity();
+            sess_ptr.initInPlace(.antigravity);
+            sess_ptr.async_hub_managed = true;
+            const pr_ptr = self.agent_prompts_list.addOneAssumeCapacity();
+            pr_ptr.* = .{};
+            self.agent_slot_used_list.appendAssumeCapacity(false);
         }
         self.agent_sessions = self.agent_sessions_list.items;
         self.agent_prompts = self.agent_prompts_list.items;
@@ -459,6 +720,8 @@ pub const EditorState = struct {
     pub fn initEmpty(self: *EditorState) void {
         self.file_count = 0;
         self.folder_count = 0;
+        self.file_path_index.clearRetainingCapacity();
+        self.folder_path_index.clearRetainingCapacity();
         self.output_line_count = 0;
         self.syncDynamicSlices();
         for (0..self.buffer_initialized.len) |i| {
@@ -474,27 +737,38 @@ pub const EditorState = struct {
         for (self.file_storage) |*st| st.* = .{};
         for (self.folder_storage) |*fs| fs.* = .{};
         for (self.git_file_statuses) |*g| g.* = .{};
-        for (&self.output_lines) |*o| o.* = .{};
         self.output_line_count = 0;
         self.output_channel_filter = .{};
         self.output_scroll_to_bottom = false;
-        self.task_runner = .{};
-        self.vterm = ui.VTerm.init();
+        self.task_runner.resetInPlace();
+        self.vterm.resetInPlace();
         for (self.term_vterms, 0..) |*vt, i| {
-            vt.* = ui.VTerm.init();
+            vt.resetInPlace();
             self.term_slot_used[i] = false;
         }
+        self.agy.async_hub_managed = true;
+        self.supercomplete.async_hub_managed = true;
         for (self.agent_sessions, 0..) |*as, i| {
-            as.* = agy_client.AgySession.init();
-            self.agent_prompts[i] = .{};
+            as.resetInPlace(.antigravity);
+            as.async_hub_managed = true;
+            self.agent_prompts[i].clear();
             self.agent_slot_used[i] = false;
         }
         self.next_agent_number = 1;
         self.context_menu_agent_slot = null;
+        self.pending_native_image_pick = false;
+        self.pending_native_image_slot = null;
+        self.jump_history_len = 0;
+        self.ws_scan_active = false;
+        self.ws_scan_cursor = 0;
+        self.ws_scan_is_initial_open = false;
     }
 
     pub fn initResources(self: *EditorState, ctx: *PlatformContext) void {
         self.fonts = ui.FontSet.init(ctx, .{
+            .h1 = 22.0,
+            .h2 = 17.5,
+            .h3 = 14.5,
             .title = 14.0,
             .body = 12.5,
             .mono = 11.5,
@@ -507,41 +781,96 @@ pub const EditorState = struct {
         self.font_code = self.fonts.code;
 
         self.ui_ctx = self.fonts.initContext(self.frame_arena.allocator(), ctx);
-        self.ui_ctx.theme = .{
-            .bg_canvas = skia.Color.rgb(13, 17, 23),
-            .bg_panel = skia.Color.rgb(18, 23, 33),
-            .bg_card = skia.Color.rgb(28, 36, 51),
-            .border_subtle = skia.Color.argb(65, 100, 116, 139),
-            .text_primary = skia.Color.rgb(230, 237, 243),
-            .text_muted = skia.Color.rgb(125, 133, 144),
-            .accent = skia.Color.rgb(56, 139, 253),
-            .accent_hover = skia.Color.rgb(88, 166, 255),
-            .accent_active = skia.Color.rgb(31, 111, 235),
-            .control_bg = skia.Color.rgb(33, 41, 58),
-            .control_hover = skia.Color.rgb(48, 59, 82),
-            .success = skia.Color.rgb(46, 160, 67),
-        };
+        self.ui_ctx.theme = .{};
 
         if (!self.buffers_initialized) {
             self.initEmpty();
-            self.syncWorkspaceRootFromCwd();
+            const req_ws = if (ctx.initialWorkspace().len > 0) ctx.initialWorkspace() else ctx.activeWorkspace();
+            if (req_ws.len > 0 and req_ws.len < 500) {
+                var req_z: [512:0]u8 = @splat(0);
+                @memcpy(req_z[0..req_ws.len], req_ws);
+                req_z[req_ws.len] = 0;
+                var resolved_buf: [std.fs.max_path_bytes]u8 = undefined;
+                const resolved_z: [*:0]const u8 = posix_dir.realpath(&req_z, &resolved_buf) orelse &req_z;
+                const resolved_slice = std.mem.sliceTo(resolved_z, 0);
+                if (resolved_slice.len > 0 and resolved_slice.len < self.doc.workspace_root_buf.len and isDirectoryOnDisk(resolved_z)) {
+                    @memcpy(self.doc.workspace_root_buf[0..resolved_slice.len], resolved_slice);
+                    self.doc.workspace_root_buf[resolved_slice.len] = 0;
+                    self.doc.workspace_root_len = @intCast(resolved_slice.len);
+                    self.has_opened_workspace = true;
+                    self.recordRecentWorkspace(self.workspaceRoot());
+                    ctx.start_empty_workspace = false;
+                    ctx.setActiveWorkspace(self.workspaceRoot());
+                } else {
+                    self.doc.workspace_root_buf[0] = 0;
+                    self.doc.workspace_root_len = 0;
+                    self.has_opened_workspace = false;
+                    ctx.setActiveWorkspace("");
+                }
+            } else if (ctx.start_empty_workspace) {
+                self.doc.workspace_root_buf[0] = 0;
+                self.doc.workspace_root_len = 0;
+                self.has_opened_workspace = false;
+                self.doc.show_sidebar = true;
+                ctx.setActiveWorkspace("");
+            } else {
+                self.syncWorkspaceRootFromCwd();
+                ctx.setActiveWorkspace(if (self.has_opened_workspace) self.workspaceRoot() else "");
+            }
+            const eff_ws = if (self.has_opened_workspace) self.workspaceRoot() else "";
+            self.vterm.setWorkingDir(eff_ws);
+            self.git_poller.setWorkingDir(eff_ws);
+            self.git_log_page_poller.setWorkingDir(eff_ws);
+            self.git_commit_files_poller.setWorkingDir(eff_ws);
+            self.git_diff_poller.setWorkingDir(eff_ws);
+            self.git_action_poller.setWorkingDir(eff_ws);
+            self.vcs_graph_poller.setWorkingDir(eff_ws);
+            if (self.has_opened_workspace) {
+                _ = git_client.readBranchHeadFast(eff_ws, &self.git_branch);
+            }
             self.scratch_buf.resetWithSlice("");
             self.scratch_saved_version = self.scratch_buf.edit_version;
-            self.refreshWorkspaceFiles(false);
-            self.agy.syncWorkspaceRoot(self.workspaceRoot());
+            if (ctx.is_touch_mode) {
+                self.ensureMobileWorkspaceSeededOnDisk();
+            }
             self.buffers_initialized = true;
+            self.refreshWorkspaceFiles(false);
+            self.agy.syncWorkspaceRoot(eff_ws);
             self.ui_ctx.focused_id = ui.id("workbench_code_editor_0");
+            if (ctx.is_touch_mode and self.openBufferCount() == 0 and self.fileCount() > 0) {
+                self.openFile(0);
+                self.doc.outline_group_fn = true;
+                self.doc.outline_group_types = true;
+                if (ctx.width >= 900.0) {
+                    self.doc.show_sidebar = true;
+                }
+            }
+            self.agy.async_hub_managed = true;
+            self.supercomplete.async_hub_managed = true;
             const now_ms: i64 = @intCast(platform.profiler.nowNs() / std.time.ns_per_ms);
-            if (self.supercomplete.attach(now_ms)) {
+            self.supercomplete.last_attach_attempt_ms = now_ms;
+            if (agy_client.discoverRunningHubDaemonFiles(
+                &self.supercomplete.ls_port,
+                &self.supercomplete.alt_port,
+                &self.supercomplete.csrf_buf,
+                &self.supercomplete.csrf_len,
+            )) {
                 self.agy.ls_port = self.supercomplete.ls_port;
                 self.agy.alt_port = self.supercomplete.alt_port;
                 self.agy.csrf_buf = self.supercomplete.csrf_buf;
                 self.agy.csrf_len = self.supercomplete.csrf_len;
                 self.agy.setStatus("Connected to Hub");
                 self.syncAgyHubState();
+            } else if (!@import("builtin").is_test and self.doc.show_agent_panel) {
+                self.agy.last_connect_attempt_ms = now_ms;
+                _ = self.hub_poller.request(now_ms, true);
             }
             self.keybindings.initDefaults(std.heap.c_allocator) catch {};
-            self.keybindings.loadFromDisk(std.heap.c_allocator, self.workspaceRoot());
+            self.keybindings.loadFromDisk(std.heap.c_allocator, eff_ws);
+            if (!@import("builtin").is_test) {
+                _ = self.plugins.scanAndReloadPlugins(self, true);
+                self.last_watch_poll_ms = now_ms;
+            }
         }
     }
 
@@ -565,26 +894,46 @@ pub const EditorState = struct {
         }
         self.file_storage_list.deinit(alloc);
         self.files_list.deinit(alloc);
+        self.file_path_index.deinit(alloc);
         self.folder_list.deinit(alloc);
-        self.buffers_list.deinit(alloc);
+        self.folder_path_index.deinit(alloc);
+        if (self.buffers_backing.len > 0) {
+            alloc.free(self.buffers_backing);
+            self.buffers_backing = &.{};
+        }
         self.buffer_initialized_list.deinit(alloc);
         self.saved_versions_list.deinit(alloc);
         self.loaded_from_disk_list.deinit(alloc);
         self.disk_mtime_hashes_list.deinit(alloc);
         self.buffer_word_wrap_list.deinit(alloc);
         self.git_file_statuses_list.deinit(alloc);
+        self.clearGitCommits();
+        self.git_commits_list.deinit(alloc);
         self.term_vterms_list.deinit(alloc);
         self.term_slot_used_list.deinit(alloc);
         self.agent_sessions_list.deinit(alloc);
         self.agent_prompts_list.deinit(alloc);
         self.agent_slot_used_list.deinit(alloc);
         self.cached_tree_nodes_list.deinit(alloc);
+        if (self.output_lines.len > 0) {
+            alloc.free(self.output_lines);
+            self.output_lines = &.{};
+        }
+        self.output_line_count = 0;
         self.syncDynamicSlices();
         self.vterm.deinit();
         self.agy.deinit();
+        self.hub_poller.deinit();
+        self.agent_pkg_installer.deinit();
+        agy_client.shutdownIosBackgroundHub();
         self.supercomplete.deinit();
-        self.task_runner.terminate();
+        self.task_runner.deinit();
         self.git_poller.deinit();
+        self.git_log_page_poller.deinit();
+        self.git_commit_files_poller.deinit();
+        self.git_diff_poller.deinit();
+        self.git_action_poller.deinit();
+        self.vcs_graph_poller.deinit();
         self.plugins.deinit(self);
         self.keybindings.deinit(alloc);
         self.ui_ctx.deinit();
@@ -616,6 +965,30 @@ pub const EditorState = struct {
         return self.has_opened_workspace;
     }
 
+    /// Returns the workspace root to advertise to external AI agents (e.g. Agy).
+    /// When no folder is explicitly opened, falls back to the directory of the active
+    /// or first file-backed buffer instead of returning "." (process CWD).
+    pub fn effectiveAgentWorkspaceRoot(self: *const EditorState) []const u8 {
+        if (self.has_opened_workspace) {
+            return self.workspaceRoot();
+        }
+        const files = self.workspaceFiles();
+        if (self.activeFileIndex()) |idx| {
+            if (idx < files.len and files[idx].kind() == .file) {
+                const p = files[idx].path;
+                if (workspace_fs.isAbsolutePath(p)) {
+                    if (std.fs.path.dirname(p)) |dir| return dir;
+                }
+            }
+        }
+        for (files) |f| {
+            if (f.kind() == .file and workspace_fs.isAbsolutePath(f.path)) {
+                if (std.fs.path.dirname(f.path)) |dir| return dir;
+            }
+        }
+        return "";
+    }
+
     pub fn syncWorkspaceRootFromCwd(self: *EditorState) void {
         var cwd_buf: [512]u8 = undefined;
         if (getcwd(&cwd_buf, cwd_buf.len) != null) {
@@ -631,7 +1004,145 @@ pub const EditorState = struct {
             self.doc.workspace_root_buf[n] = 0;
             self.doc.workspace_root_len = @intCast(n);
             self.has_opened_workspace = true;
+            self.recordRecentWorkspace(self.workspaceRoot());
         }
+    }
+
+    pub fn recentWorkspacesFilePathZ(out_buf: *[512:0]u8) ?[:0]u8 {
+        const docs = platform.bundle.getDocumentsRoot();
+        const clean = std.mem.trimEnd(u8, docs, "/");
+        if (clean.len == 0) return null;
+        const written = std.fmt.bufPrint(out_buf[0 .. out_buf.len - 1], "{s}/recent_workspaces.json", .{clean}) catch return null;
+        out_buf[written.len] = 0;
+        return out_buf[0..written.len :0];
+    }
+
+    pub fn recentWorkspaceCount(self: *const EditorState) usize {
+        return @min(@as(usize, self.recent_workspace_count), MaxRecentWorkspaces);
+    }
+
+    pub fn recentWorkspaceAt(self: *const EditorState, idx: usize) []const u8 {
+        if (idx >= self.recentWorkspaceCount()) return "";
+        return self.recent_workspaces[idx].slice();
+    }
+
+    pub fn ensureRecentWorkspacesLoaded(self: *EditorState) void {
+        if (self.recent_workspaces_loaded) return;
+        self.recent_workspaces_loaded = true;
+        if (@import("builtin").is_test) return;
+        var path_buf: [512:0]u8 = @splat(0);
+        const path_z = recentWorkspacesFilePathZ(&path_buf) orelse return;
+        self.loadRecentWorkspacesFromFile(path_z.ptr);
+    }
+
+    pub fn loadRecentWorkspacesFromFile(self: *EditorState, path_z: [*:0]const u8) void {
+        self.recent_workspaces_loaded = true;
+        self.recent_workspace_count = 0;
+        for (&self.recent_workspaces) |*slot| slot.clear();
+
+        const fp = std.c.fopen(path_z, "rb") orelse return;
+        defer _ = std.c.fclose(fp);
+
+        var file_buf: [16384]u8 = undefined;
+        const n_read = std.c.fread(&file_buf, 1, file_buf.len, fp);
+        if (n_read == 0) return;
+
+        var parsed = std.json.parseFromSlice(std.json.Value, std.heap.c_allocator, file_buf[0..n_read], .{}) catch return;
+        defer parsed.deinit();
+
+        const items = switch (parsed.value) {
+            .array => |arr| arr.items,
+            else => return,
+        };
+
+        for (items) |item| {
+            const raw = switch (item) {
+                .string => |s| s,
+                else => continue,
+            };
+            const clean = normalizeRecentWorkspacePath(raw) orelse continue;
+            if (self.findRecentWorkspaceIndex(clean) != null) continue;
+            if (self.recent_workspace_count >= MaxRecentWorkspaces) break;
+            self.recent_workspaces[self.recent_workspace_count].set(clean);
+            self.recent_workspace_count += 1;
+        }
+    }
+
+    pub fn saveRecentWorkspacesToFile(self: *const EditorState, path_z: [*:0]const u8) bool {
+        var slices: [MaxRecentWorkspaces][]const u8 = undefined;
+        const count = self.recentWorkspaceCount();
+        for (0..count) |i| {
+            slices[i] = self.recent_workspaces[i].slice();
+        }
+        var out: std.Io.Writer.Allocating = .init(std.heap.c_allocator);
+        defer out.deinit();
+        std.json.Stringify.value(slices[0..count], .{}, &out.writer) catch return false;
+        return platform.fs_util.writeRawFileZ(path_z, out.written());
+    }
+
+    fn persistRecentWorkspaces(self: *const EditorState) void {
+        if (@import("builtin").is_test) return;
+        var path_buf: [512:0]u8 = @splat(0);
+        const path_z = recentWorkspacesFilePathZ(&path_buf) orelse return;
+        _ = self.saveRecentWorkspacesToFile(path_z.ptr);
+    }
+
+    fn normalizeRecentWorkspacePath(raw_path: []const u8) ?[]const u8 {
+        const trimmed = std.mem.trim(u8, raw_path, " \t\r\n");
+        if (trimmed.len == 0 or std.mem.eql(u8, trimmed, ".")) return null;
+        const clean = if (trimmed.len > 1) std.mem.trimEnd(u8, trimmed, "/") else trimmed;
+        if (clean.len == 0 or clean.len >= 256) return null;
+        return clean;
+    }
+
+    fn findRecentWorkspaceIndex(self: *const EditorState, path: []const u8) ?usize {
+        const count = self.recentWorkspaceCount();
+        for (0..count) |i| {
+            if (std.mem.eql(u8, self.recent_workspaces[i].slice(), path)) return i;
+        }
+        return null;
+    }
+
+    pub fn recordRecentWorkspace(self: *EditorState, raw_path: []const u8) void {
+        self.ensureRecentWorkspacesLoaded();
+        const clean = normalizeRecentWorkspacePath(raw_path) orelse return;
+
+        if (self.findRecentWorkspaceIndex(clean)) |existing_idx| {
+            if (existing_idx == 0) {
+                self.persistRecentWorkspaces();
+                return;
+            }
+            var i: usize = existing_idx;
+            while (i > 0) : (i -= 1) {
+                self.recent_workspaces[i] = self.recent_workspaces[i - 1];
+            }
+            self.recent_workspaces[0].set(clean);
+            self.persistRecentWorkspaces();
+            return;
+        }
+
+        const count = self.recentWorkspaceCount();
+        const new_count = @min(count + 1, MaxRecentWorkspaces);
+        var i: usize = new_count - 1;
+        while (i > 0) : (i -= 1) {
+            self.recent_workspaces[i] = self.recent_workspaces[i - 1];
+        }
+        self.recent_workspaces[0].set(clean);
+        self.recent_workspace_count = @intCast(new_count);
+        self.persistRecentWorkspaces();
+    }
+
+    pub fn removeRecentWorkspace(self: *EditorState, idx: usize) void {
+        self.ensureRecentWorkspacesLoaded();
+        const count = self.recentWorkspaceCount();
+        if (idx >= count) return;
+        var i: usize = idx;
+        while (i + 1 < count) : (i += 1) {
+            self.recent_workspaces[i] = self.recent_workspaces[i + 1];
+        }
+        self.recent_workspaces[count - 1].clear();
+        self.recent_workspace_count = @intCast(count - 1);
+        self.persistRecentWorkspaces();
     }
 
     pub fn workspaceRoot(self: *const EditorState) []const u8 {
@@ -639,6 +1150,134 @@ pub const EditorState = struct {
             return self.doc.workspace_root_buf[0..self.doc.workspace_root_len];
         }
         return ".";
+    }
+
+    pub fn resolveWorkspacePathZ(self: *const EditorState, rel_path: []const u8, out_buf: *[512:0]u8) ?[:0]u8 {
+        return workspace_fs.resolvePathInWorkspaceZ(self.workspaceRoot(), rel_path, out_buf);
+    }
+
+    pub fn resolveWorkspacePathArena(self: *EditorState, rel_path: []const u8) []const u8 {
+        if (rel_path.len == 0 or workspace_fs.isAbsolutePath(rel_path)) return rel_path;
+        if (!self.has_opened_workspace or self.doc.workspace_root_len == 0) return rel_path;
+        var buf: [512:0]u8 = @splat(0);
+        const resolved = self.resolveWorkspacePathZ(rel_path, &buf) orelse return rel_path;
+        return self.ui_ctx.arena.dupe(u8, resolved) catch rel_path;
+    }
+
+    pub fn defaultOpenDialogSeedPath(self: *const EditorState, out_buf: *[256]u8) []const u8 {
+        if (self.has_opened_workspace and self.doc.workspace_root_len > 0) {
+            return self.workspaceRoot();
+        }
+        if (comptime (platform.is_ios or platform.is_android or platform.is_wasm)) {
+            const docs = platform.bundle.getDocumentsRoot();
+            if (docs.len > 0 and docs.len <= out_buf.len) {
+                @memcpy(out_buf[0..docs.len], docs);
+                return out_buf[0..docs.len];
+            }
+            return docs;
+        }
+        if (getenv("HOME")) |home_z| {
+            const home = std.mem.sliceTo(home_z, 0);
+            if (home.len > 0 and home.len + 10 < out_buf.len) {
+                var proj_z: [512:0]u8 = @splat(0);
+                if (std.fmt.bufPrint(proj_z[0 .. proj_z.len - 1], "{s}/Projects", .{home})) |proj| {
+                    proj_z[proj.len] = 0;
+                    if (isDirectoryOnDisk(&proj_z)) {
+                        const n = @min(proj.len, out_buf.len);
+                        @memcpy(out_buf[0..n], proj[0..n]);
+                        return out_buf[0..n];
+                    }
+                } else |_| {}
+                const n = @min(home.len, out_buf.len);
+                @memcpy(out_buf[0..n], home[0..n]);
+                return out_buf[0..n];
+            }
+        }
+        return ".";
+    }
+
+    pub fn createNewWindow(self: *EditorState, raw_workspace_path: []const u8) bool {
+        const trimmed = std.mem.trim(u8, raw_workspace_path, " \t\r\n\"'");
+        if (trimmed.len == 0) {
+            const ok = self.ui_ctx.createNewWindow("");
+            if (ok) {
+                self.setStatusNotice("Opened new window");
+            } else {
+                self.setStatusNotice("New window unsupported in this host");
+            }
+            self.ui_ctx.invalidateWindow();
+            return ok;
+        }
+        if (trimmed.len >= 500) {
+            self.setStatusNotice("Open in New Window failed: path too long");
+            return false;
+        }
+
+        var expanded_buf: [512:0]u8 = @splat(0);
+        if (std.mem.startsWith(u8, trimmed, "~/") or std.mem.eql(u8, trimmed, "~")) {
+            const home = platform.bundle.getUserHomeOrDocumentsRoot();
+            if (home.len > 0) {
+                const rest = if (trimmed.len > 1) trimmed[1..] else "";
+                if (std.fmt.bufPrint(expanded_buf[0..510], "{s}{s}", .{ home, rest })) |s| {
+                    expanded_buf[s.len] = 0;
+                } else |_| {
+                    return false;
+                }
+            } else {
+                @memcpy(expanded_buf[0..trimmed.len], trimmed);
+                expanded_buf[trimmed.len] = 0;
+            }
+        } else if (!workspace_fs.isAbsolutePath(trimmed) and self.doc.workspace_root_len > 0) {
+            if (self.resolveWorkspacePathZ(trimmed, &expanded_buf) == null) return false;
+        } else {
+            @memcpy(expanded_buf[0..trimmed.len], trimmed);
+            expanded_buf[trimmed.len] = 0;
+        }
+
+        var resolved_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const resolved_z: [*:0]const u8 = posix_dir.realpath(&expanded_buf, &resolved_buf) orelse &expanded_buf;
+        var resolved_slice: []const u8 = std.mem.sliceTo(resolved_z, 0);
+        if (resolved_slice.len == 0 or resolved_slice.len >= 255) {
+            self.setStatusNotice("Open in New Window failed: path too long");
+            return false;
+        }
+
+        var dir_buf: [256]u8 = undefined;
+        if (!isDirectoryOnDisk(resolved_z)) {
+            if (regularFileSizeOnDisk(resolved_z) != null) {
+                @memcpy(dir_buf[0..resolved_slice.len], resolved_slice);
+                const file_slice = dir_buf[0..resolved_slice.len];
+                resolved_slice = findProjectRootForFile(file_slice) orelse
+                    (std.fs.path.dirname(file_slice) orelse {
+                        self.setStatusNotice("Open in New Window failed: invalid directory");
+                        return false;
+                    });
+            } else {
+                self.setStatusNotice("Open in New Window failed: directory does not exist");
+                return false;
+            }
+        }
+
+        const ok = self.ui_ctx.createNewWindow(resolved_slice);
+        if (ok) {
+            const ws_base = std.fs.path.basename(resolved_slice);
+            var msg_buf: [96]u8 = undefined;
+            const msg = std.fmt.bufPrint(
+                &msg_buf,
+                "Opened '{s}' in new window",
+                .{if (ws_base.len > 0) ws_base else resolved_slice},
+            ) catch "Opened workspace in new window";
+            self.setStatusNotice(msg);
+        } else {
+            self.setStatusNotice("New window unsupported in this host");
+        }
+        self.ui_ctx.invalidateWindow();
+        return ok;
+    }
+
+    pub fn closeWindow(self: *EditorState) void {
+        _ = self.saveAllDirtyFiles();
+        self.ui_ctx.closeWindow();
     }
 
     pub fn workspaceName(self: *const EditorState) []const u8 {
@@ -658,6 +1297,7 @@ pub const EditorState = struct {
         self.show_new_folder_prompt = false;
         self.doc.show_command_palette = false;
         self.show_stage_all_prompt = false;
+        self.open_workspace_in_new_window_mode = false;
         self.context_menu.close();
 
         if (self.ui_ctx.platform_ctx) |pctx| {
@@ -672,8 +1312,39 @@ pub const EditorState = struct {
 
         self.show_open_workspace_prompt = true;
         self.open_workspace_selected_idx = 0;
-        if (self.open_workspace_path.isEmpty()) {
-            self.open_workspace_path.set(self.workspaceRoot());
+        if (self.open_workspace_path.isEmpty() or !self.has_opened_workspace) {
+            var seed_buf: [256]u8 = undefined;
+            self.open_workspace_path.set(self.defaultOpenDialogSeedPath(&seed_buf));
+        }
+        self.ui_ctx.focusAndSelectAll(ui.scopedIdPath(&.{ "vscode_workbench", "editor_pane" }, "##open_workspace_input"));
+        self.ui_ctx.invalidateWindow();
+    }
+
+    pub fn openWorkspaceInNewWindowPrompt(self: *EditorState) void {
+        self.show_save_as_prompt = false;
+        self.save_as_create_empty = false;
+        self.show_new_folder_prompt = false;
+        self.doc.show_command_palette = false;
+        self.show_stage_all_prompt = false;
+        self.context_menu.close();
+
+        if (self.ui_ctx.platform_ctx) |pctx| {
+            if (pctx.host_pick_folder != null) {
+                self.show_open_workspace_prompt = false;
+                self.open_workspace_in_new_window_mode = false;
+                self.pending_native_new_window_folder_pick = true;
+                pctx.needs_continuous_redraw = true;
+                self.ui_ctx.invalidateWindow();
+                return;
+            }
+        }
+
+        self.show_open_workspace_prompt = true;
+        self.open_workspace_in_new_window_mode = true;
+        self.open_workspace_selected_idx = 0;
+        if (self.open_workspace_path.isEmpty() or !self.has_opened_workspace) {
+            var seed_buf: [256]u8 = undefined;
+            self.open_workspace_path.set(self.defaultOpenDialogSeedPath(&seed_buf));
         }
         self.ui_ctx.focusAndSelectAll(ui.scopedIdPath(&.{ "vscode_workbench", "editor_pane" }, "##open_workspace_input"));
         self.ui_ctx.invalidateWindow();
@@ -684,7 +1355,7 @@ pub const EditorState = struct {
     }
 
     /// Switches the active editor workspace to `raw_path` (supporting absolute paths, `~/...`,
-    /// or relative directory paths), saving any dirty buffers first, changing the working directory,
+    /// or relative directory paths), saving any dirty buffers first, updating workspace root state,
     /// re-indexing all workspace files and folders, and opening the primary project entry file.
     pub fn openWorkspaceDirectory(self: *EditorState, raw_path: []const u8) bool {
         const trimmed = std.mem.trim(u8, raw_path, " \t\r\n\"'");
@@ -694,15 +1365,21 @@ pub const EditorState = struct {
         }
 
         var expanded_buf: [512:0]u8 = @splat(0);
-        var cand_slice: []const u8 = trimmed;
         if (std.mem.startsWith(u8, trimmed, "~/") or std.mem.eql(u8, trimmed, "~")) {
-            if (getenv("HOME")) |home_z| {
-                const home = std.mem.sliceTo(home_z, 0);
+            const home = platform.bundle.getUserHomeOrDocumentsRoot();
+            if (home.len > 0) {
                 const rest = if (trimmed.len > 1) trimmed[1..] else "";
                 if (std.fmt.bufPrint(expanded_buf[0..510], "{s}{s}", .{ home, rest })) |s| {
                     expanded_buf[s.len] = 0;
-                    cand_slice = s;
                 } else |_| {}
+            } else {
+                @memcpy(expanded_buf[0..trimmed.len], trimmed);
+                expanded_buf[trimmed.len] = 0;
+            }
+        } else if (!workspace_fs.isAbsolutePath(trimmed) and self.doc.workspace_root_len > 0) {
+            if (self.resolveWorkspacePathZ(trimmed, &expanded_buf) == null) {
+                self.setStatusNotice("Open Workspace failed: path too long");
+                return false;
             }
         } else {
             @memcpy(expanded_buf[0..trimmed.len], trimmed);
@@ -736,6 +1413,7 @@ pub const EditorState = struct {
                     if (!self.openWorkspaceDirectory(parent_dir)) return false;
                 }
                 self.show_open_workspace_prompt = false;
+                self.open_workspace_in_new_window_mode = false;
                 _ = self.openLinkOrFileUrl(target_file);
                 return true;
             }
@@ -746,32 +1424,45 @@ pub const EditorState = struct {
         // Save any modified buffers in the outgoing workspace before switching
         _ = self.saveAllDirtyFiles();
 
-        if (posix_dir.chdir(resolved_z) != 0) {
-            self.setStatusNotice("Open Workspace failed: could not chdir to directory");
-            return false;
-        }
-
         self.has_opened_workspace = true;
         const n = @min(resolved_slice.len, self.doc.workspace_root_buf.len - 1);
         @memcpy(self.doc.workspace_root_buf[0..n], resolved_slice[0..n]);
         self.doc.workspace_root_buf[n] = 0;
         self.doc.workspace_root_len = @intCast(n);
+        self.recordRecentWorkspace(self.workspaceRoot());
+        if (self.ui_ctx.platform_ctx) |pctx| {
+            pctx.start_empty_workspace = false;
+            pctx.setActiveWorkspace(self.workspaceRoot());
+        }
+        self.vterm.setWorkingDir(self.workspaceRoot());
+        self.git_poller.deinit();
+        self.git_log_page_poller.deinit();
+        self.git_commit_files_poller.deinit();
+        self.git_diff_poller.deinit();
+        self.git_action_poller.deinit();
+        self.vcs_graph_poller.deinit();
+        self.git_poller.setWorkingDir(self.workspaceRoot());
+        self.git_log_page_poller.setWorkingDir(self.workspaceRoot());
+        self.git_commit_files_poller.setWorkingDir(self.workspaceRoot());
+        self.git_diff_poller.setWorkingDir(self.workspaceRoot());
+        self.git_action_poller.setWorkingDir(self.workspaceRoot());
+        self.vcs_graph_poller.setWorkingDir(self.workspaceRoot());
+        self.git_branch.clear();
+        _ = git_client.readBranchHeadFast(self.workspaceRoot(), &self.git_branch);
 
         // Tear down existing workspace buffers and reset file/folder/pane tables
         for (0..self.file_count) |i| {
             if (self.files[i].is_terminal) {
                 const t_slot = self.files[i].terminal_slot;
                 if (t_slot < self.term_vterms.len) {
-                    self.term_vterms[t_slot].deinit();
-                    self.term_vterms[t_slot] = ui.VTerm.init();
+                    self.term_vterms[t_slot].resetInPlace();
                     self.term_slot_used[t_slot] = false;
                 }
             }
             if (self.files[i].is_agent) {
                 const a_slot = self.files[i].agent_slot;
                 if (a_slot < self.agent_sessions.len) {
-                    self.agent_sessions[a_slot].deinit();
-                    self.agent_sessions[a_slot] = agy_client.AgySession.init();
+                    self.agent_sessions[a_slot].resetInPlace(.antigravity);
                     self.agent_prompts[a_slot].clear();
                     self.agent_slot_used[a_slot] = false;
                 }
@@ -792,16 +1483,14 @@ pub const EditorState = struct {
         }
         for (0..self.term_slot_used.len) |t_i| {
             if (self.term_slot_used[t_i]) {
-                self.term_vterms[t_i].deinit();
-                self.term_vterms[t_i] = ui.VTerm.init();
+                self.term_vterms[t_i].resetInPlace();
                 self.term_slot_used[t_i] = false;
             }
         }
         self.next_term_number = 1;
         for (0..self.agent_slot_used.len) |a_i| {
             if (self.agent_slot_used[a_i]) {
-                self.agent_sessions[a_i].deinit();
-                self.agent_sessions[a_i] = agy_client.AgySession.init();
+                self.agent_sessions[a_i].resetInPlace(.antigravity);
                 self.agent_prompts[a_i].clear();
                 self.agent_slot_used[a_i] = false;
             }
@@ -809,23 +1498,35 @@ pub const EditorState = struct {
         self.next_agent_number = 1;
         self.file_count = 0;
         self.folder_count = 0;
+        self.file_path_index.clearRetainingCapacity();
+        self.folder_path_index.clearRetainingCapacity();
         self.doc.open_buffer_count = 0;
         self.doc.open_buffers = @splat(0);
         self.doc.split_tree = .{};
         self.doc.panes = @splat(.{});
+        self.doc.right_panel_active = false;
+        self.doc.right_split_tree = .{};
+        self.doc.right_panes = @splat(.{});
         self.doc.collapsed_folder_hashes = @splat(0);
         self.doc.collapsed_folder_count = 0;
         self.doc.folder_default_expanded = false;
         @memset(self.git_file_statuses, .{});
-        self.git_commit_count = 0;
+        self.clearGitCommits();
         self.cached_symbol_file = std.math.maxInt(usize);
         self.cached_diag_file = std.math.maxInt(usize);
         self.cached_search_sig = 0;
         self.last_watch_sig = 0;
+        self.last_git_watch_sig = 0;
+        self.ws_scan_active = false;
+        self.ws_scan_cursor = 0;
+        self.ws_scan_is_initial_open = false;
+        self.ws_scan_ui_epoch +%= 1;
 
         self.refreshWorkspaceFiles(false);
         self.agy.syncWorkspaceRoot(self.workspaceRoot());
         self.syncAgyHubState();
+        self.keybindings.initDefaults(std.heap.c_allocator) catch {};
+        self.keybindings.loadFromDisk(std.heap.c_allocator, self.workspaceRoot());
 
         // Open the first non-special text/document file in the newly opened workspace (falling back to any non-special file)
         var opened_initial = false;
@@ -836,7 +1537,7 @@ pub const EditorState = struct {
                 break;
             }
         }
-        if (!opened_initial) {
+        if (!opened_initial and !self.ws_scan_active) {
             for (self.workspaceFiles(), 0..) |wf, idx| {
                 if (!wf.isSpecial()) {
                     self.openFile(idx);
@@ -845,8 +1546,8 @@ pub const EditorState = struct {
             }
         }
 
-        // If the integrated bottom terminal has a live shell, switch its working directory too
-        if (self.vterm.master_fd >= 0) {
+        // If the integrated bottom terminal has a live shell, WasmShell, or embedded Zsh, switch its working directory too
+        if (self.vterm.master_fd >= 0 or self.vterm.wasm_shell_active or self.vterm.native_zsh != null) {
             var cd_buf: [320]u8 = undefined;
             const line_end = if (comptime (@import("builtin").os.tag == .windows)) "\r\n" else "\n";
             if (std.fmt.bufPrint(&cd_buf, "cd \"{s}\"{s}", .{ self.workspaceRoot(), line_end })) |cd_cmd| {
@@ -855,11 +1556,19 @@ pub const EditorState = struct {
         }
 
         self.show_open_workspace_prompt = false;
+        self.open_workspace_in_new_window_mode = false;
         self.doc.show_command_palette = false;
         self.open_workspace_path.set(self.workspaceRoot());
 
         var msg_buf: [96]u8 = undefined;
-        const msg = std.fmt.bufPrint(
+        const msg = if (self.ws_scan_active) blk: {
+            self.ws_scan_is_initial_open = true;
+            break :blk std.fmt.bufPrint(
+                &msg_buf,
+                "Indexing '{s}'... ({d} files)",
+                .{ self.workspaceName(), self.nonSpecialFileCount() },
+            ) catch "Indexing workspace...";
+        } else std.fmt.bufPrint(
             &msg_buf,
             "Opened workspace '{s}' ({d} files)",
             .{ self.workspaceName(), self.nonSpecialFileCount() },
@@ -985,17 +1694,41 @@ pub const EditorState = struct {
         if (f_idx >= self.file_count) return 0;
         const file = self.files[f_idx];
         if (self.loaded_from_disk[f_idx] or file.isSpecial() or self.isFileDirty(f_idx)) {
+            if (!self.buffer_initialized[f_idx]) return 0;
             return self.buffers[f_idx].slice().len;
         }
         if (self.file_storage[f_idx].cached_disk_size) |sz| {
             return sz;
         }
-        const queried = regularFileSizeOnDisk(file.path.ptr) orelse 0;
+        var path_buf: [512:0]u8 = @splat(0);
+        const queried = if (self.resolveWorkspacePathZ(file.path, &path_buf)) |pz|
+            regularFileSizeOnDisk(pz.ptr) orelse 0
+        else
+            0;
         self.file_storage[f_idx].cached_disk_size = queried;
         return queried;
     }
 
+    pub fn hashWorkspaceRelPath(rel_path: []const u8) u64 {
+        return std.hash.Wyhash.hash(0x5753_5041_5448_0001, rel_path);
+    }
+
+    pub fn rebuildFilePathIndex(self: *EditorState) void {
+        const alloc = std.heap.c_allocator;
+        self.file_path_index.clearRetainingCapacity();
+        for (self.files[0..self.file_count], 0..) |wf, idx| {
+            if (wf.isSpecial() or wf.path.len == 0) continue;
+            _ = self.file_path_index.getOrPutValue(alloc, hashWorkspaceRelPath(wf.path), @intCast(idx)) catch {};
+        }
+    }
+
     pub fn findWorkspaceFileIndexByPath(self: *const EditorState, rel_path: []const u8) ?usize {
+        if (self.file_path_index.get(hashWorkspaceRelPath(rel_path))) |cached_u32| {
+            const idx: usize = @intCast(cached_u32);
+            if (idx < self.file_count and !self.files[idx].isSpecial() and std.mem.eql(u8, self.files[idx].path, rel_path)) {
+                return idx;
+            }
+        }
         for (self.workspaceFiles(), 0..) |wf, idx| {
             if (!wf.isSpecial() and std.mem.eql(u8, wf.path, rel_path)) return idx;
         }
@@ -1068,6 +1801,83 @@ pub const EditorState = struct {
         return if (self.file_count > 0) self.file_count - 1 else 0;
     }
 
+    pub fn vcsGraphPreviewBufferIndex(self: *EditorState) usize {
+        const wfs = self.workspaceFiles();
+        for (wfs, 0..) |wf, idx| {
+            if (wf.is_vcs_graph_preview) return idx;
+        }
+        if (self.ensureFreeDynamicFileSlot()) |idx| {
+            self.storeDynamicFileSlot(idx, "*VCS Graph*", .markdown, false, false, "");
+            self.files[idx].is_vcs_graph_preview = true;
+            self.files[idx].name = "*VCS Graph*";
+            self.file_storage[idx].folder.set("*special*");
+            self.files[idx].folder = self.file_storage[idx].folder.slice();
+            self.file_count += 1;
+            return idx;
+        }
+        return if (self.file_count > 0) self.file_count - 1 else 0;
+    }
+
+    pub fn debugSpecialBufferIndex(self: *EditorState, kind_raw: u8) usize {
+        const wfs = self.workspaceFiles();
+        for (wfs, 0..) |wf, idx| {
+            switch (kind_raw) {
+                0 => if (wf.is_debug_disasm) return idx,
+                1 => if (wf.is_debug_mem_hex) return idx,
+                2 => if (wf.is_debug_svd) return idx,
+                3 => if (wf.is_debug_freertos) return idx,
+                else => {},
+            }
+        }
+        const buf_name: [:0]const u8 = switch (kind_raw) {
+            0 => "*disassembly*",
+            1 => "*memory-hex*",
+            2 => "*svd*",
+            3 => "*freertos*",
+            else => "*disassembly*",
+        };
+        if (self.ensureFreeDynamicFileSlot()) |idx| {
+            self.storeDynamicFileSlot(idx, buf_name, .plain, false, false, "");
+            switch (kind_raw) {
+                0 => self.files[idx].is_debug_disasm = true,
+                1 => self.files[idx].is_debug_mem_hex = true,
+                2 => self.files[idx].is_debug_svd = true,
+                3 => self.files[idx].is_debug_freertos = true,
+                else => self.files[idx].is_debug_disasm = true,
+            }
+            self.files[idx].name = buf_name;
+            self.file_storage[idx].folder.set("*special*");
+            self.files[idx].folder = self.file_storage[idx].folder.slice();
+            self.file_count += 1;
+            return idx;
+        }
+        return if (self.file_count > 0) self.file_count - 1 else 0;
+    }
+
+    pub fn openDebugSpecialBuffer(self: *EditorState, kind_raw: u8, split_to_side: bool) void {
+        const buf_idx = self.debugSpecialBufferIndex(kind_raw);
+        self.ensureBufferInOpenList(buf_idx);
+        if (self.paneCount() > 1) {
+            self.openFileInPane(self.activePaneIndex(), buf_idx);
+        } else if (split_to_side) {
+            self.splitPaneDirection(self.activePaneIndex(), false, false, buf_idx, null);
+        } else {
+            self.openFile(buf_idx);
+        }
+        const notice: []const u8 = switch (kind_raw) {
+            0 => "Opened *disassembly*",
+            1 => "Opened *memory-hex*",
+            2 => "Opened *svd*",
+            3 => "Opened *freertos*",
+            else => "Opened debug buffer",
+        };
+        self.setStatusNotice(notice);
+        self.ui_ctx.invalidateWindow();
+        if (self.ui_ctx.platform_ctx) |pctx| {
+            pctx.needs_continuous_redraw = true;
+        }
+    }
+
     pub const detectLanguageForPath = workspace_fs.detectLanguageForPath;
     pub const shouldIgnoreScannedPath = workspace_fs.shouldIgnoreScannedPath;
     pub const isSupportedWorkspaceFile = workspace_fs.isSupportedWorkspaceFile;
@@ -1081,6 +1891,11 @@ pub const EditorState = struct {
     pub const isBinaryContent = workspace_fs.isBinaryContent;
     pub const isBinaryFileOnDisk = workspace_fs.isBinaryFileOnDisk;
     pub const fileExistsOnDisk = workspace_fs.fileExistsOnDisk;
+    pub const resolvePathInWorkspaceZ = workspace_fs.resolvePathInWorkspaceZ;
+    pub const fileExistsInWorkspace = workspace_fs.fileExistsInWorkspace;
+    pub const isBinaryFileInWorkspace = workspace_fs.isBinaryFileInWorkspace;
+    pub const mkdirRecursiveInWorkspace = workspace_fs.mkdirRecursiveInWorkspace;
+    pub const removeDirectoryRecursiveInWorkspace = workspace_fs.removeDirectoryRecursiveInWorkspace;
     pub const isDatalessFileOnDisk = workspace_fs.isDatalessFileOnDisk;
     pub const triggerAsyncICloudDownload = workspace_fs.triggerAsyncICloudDownload;
 
@@ -1093,7 +1908,10 @@ pub const EditorState = struct {
         is_waveform: bool,
         initial_source: []const u8,
     ) void {
-        _ = self.ensureBufferSlotInit(slot);
+        self.ensureFileSlot(slot);
+        if (is_preview or is_waveform or initial_source.len > 0) {
+            _ = self.ensureBufferSlotInit(slot);
+        }
         var st = &self.file_storage[slot];
         st.* = .{};
         const p_len = @min(rel_path.len, st.path_buf.len - 1);
@@ -1126,6 +1944,9 @@ pub const EditorState = struct {
             .is_waveform_preview = is_waveform,
             .initial_source = initial_source,
         };
+        if (!is_preview and !is_waveform and p_len > 0) {
+            _ = self.file_path_index.getOrPutValue(std.heap.c_allocator, hashWorkspaceRelPath(st.path_buf[0..p_len]), @intCast(slot)) catch {};
+        }
     }
 
     fn rebindDynamicFileSlices(self: *EditorState) void {
@@ -1138,9 +1959,10 @@ pub const EditorState = struct {
             const is_wave = self.files[slot].is_waveform_preview;
             const is_pdf = self.files[slot].is_pdf_preview;
             const is_diff = self.files[slot].is_git_diff_preview;
+            const is_graph = self.files[slot].is_vcs_graph_preview;
             const is_term = self.files[slot].is_terminal;
             const is_agt = self.files[slot].is_agent;
-            if (is_prev or is_wave or is_pdf or is_diff or is_term or is_agt) {
+            if (is_prev or is_wave or is_pdf or is_diff or is_graph or is_term or is_agt) {
                 st.folder.set("*special*");
             }
             self.files[slot].name = if (is_bound_prev and st.custom_name.len > 0)
@@ -1153,6 +1975,8 @@ pub const EditorState = struct {
                 "*PDF Preview*"
             else if (is_diff)
                 "*Git Diff*"
+            else if (is_graph)
+                "*VCS Graph*"
             else if (is_term or is_agt)
                 st.path_buf[0..p_len]
             else
@@ -1167,16 +1991,14 @@ pub const EditorState = struct {
         if (self.files[remove_idx].is_terminal) {
             const t_slot = self.files[remove_idx].terminal_slot;
             if (t_slot < self.term_vterms.len) {
-                self.term_vterms[t_slot].deinit();
-                self.term_vterms[t_slot] = ui.VTerm.init();
+                self.term_vterms[t_slot].resetInPlace();
                 self.term_slot_used[t_slot] = false;
             }
         }
         if (self.files[remove_idx].is_agent) {
             const a_slot = self.files[remove_idx].agent_slot;
             if (a_slot < self.agent_sessions.len) {
-                self.agent_sessions[a_slot].deinit();
-                self.agent_sessions[a_slot] = agy_client.AgySession.init();
+                self.agent_sessions[a_slot].resetInPlace(.antigravity);
                 self.agent_prompts[a_slot].clear();
                 self.agent_slot_used[a_slot] = false;
             }
@@ -1191,7 +2013,9 @@ pub const EditorState = struct {
         while (i + 1 < self.file_count) : (i += 1) {
             self.file_storage[i] = self.file_storage[i + 1];
             self.files[i] = self.files[i + 1];
-            self.buffers[i] = self.buffers[i + 1];
+            if (self.buffer_initialized[i + 1]) {
+                self.buffers[i] = self.buffers[i + 1];
+            }
             self.buffer_initialized[i] = self.buffer_initialized[i + 1];
             self.saved_versions[i] = self.saved_versions[i + 1];
             self.loaded_from_disk[i] = self.loaded_from_disk[i + 1];
@@ -1206,6 +2030,7 @@ pub const EditorState = struct {
         self.file_count -= 1;
         self.workspace_tree_gen +%= 1;
         self.rebindDynamicFileSlices();
+        self.rebuildFilePathIndex();
 
         // Adjust any open buffer / pane tab indices above `remove_idx`
         const open_n = self.openBufferCount();
@@ -1247,11 +2072,26 @@ pub const EditorState = struct {
     pub fn registerDiscoveredWorkspaceFile(self: *EditorState, rel_path: []const u8) void {
         if (rel_path.len == 0 or rel_path.len >= 254) return;
 
+        const path_hash = hashWorkspaceRelPath(rel_path);
         var existing_opt: ?usize = null;
-        for (self.files[0..self.file_count], 0..) |*wf, idx| {
-            if (!wf.isSpecial() and std.mem.eql(u8, wf.path, rel_path)) {
-                existing_opt = idx;
-                break;
+        if (self.file_path_index.get(path_hash)) |cached_u32| {
+            const cached_idx: usize = @intCast(cached_u32);
+            if (cached_idx < self.file_count and !self.files[cached_idx].isSpecial() and std.mem.eql(u8, self.files[cached_idx].path, rel_path)) {
+                existing_opt = cached_idx;
+            } else {
+                for (self.files[0..self.file_count], 0..) |*wf, idx| {
+                    if (!wf.isSpecial() and std.mem.eql(u8, wf.path, rel_path)) {
+                        existing_opt = idx;
+                        break;
+                    }
+                }
+            }
+        } else if (self.file_count > 0 and self.file_path_index.count() == 0) {
+            for (self.files[0..self.file_count], 0..) |*wf, idx| {
+                if (!wf.isSpecial() and std.mem.eql(u8, wf.path, rel_path)) {
+                    existing_opt = idx;
+                    break;
+                }
             }
         }
 
@@ -1267,8 +2107,7 @@ pub const EditorState = struct {
             const new_idx = self.file_count;
             const lang = detectLanguageForPath(rel_path);
             self.storeDynamicFileSlot(new_idx, rel_path, lang, false, false, "");
-            const buf = self.ensureBufferSlotInit(new_idx);
-            self.saved_versions[new_idx] = buf.edit_version;
+            self.saved_versions[new_idx] = 1;
             self.loaded_from_disk[new_idx] = false;
             self.disk_mtime_hashes[new_idx] = 0;
             self.git_file_statuses[new_idx] = .{};
@@ -1282,7 +2121,18 @@ pub const EditorState = struct {
     /// files (root files, `src/`, `examples/`, `scripts/`, `Testing/`) are always indexed first,
     /// growing `self.files_list` and `self.folder_list` dynamically on demand.
     pub fn refreshWorkspaceFiles(self: *EditorState, show_notice: bool) void {
-        self.syncWorkspaceRootFromCwd();
+        if (self.doc.workspace_root_len > 0) {
+            var ws_check_z: [256:0]u8 = @splat(0);
+            const wlen: usize = @min(@as(usize, self.doc.workspace_root_len), 255);
+            @memcpy(ws_check_z[0..wlen], self.doc.workspace_root_buf[0..wlen]);
+            ws_check_z[wlen] = 0;
+            self.has_opened_workspace = isDirectoryOnDisk(&ws_check_z);
+        } else if (!self.has_opened_workspace and !self.buffers_initialized) {
+            const start_empty = if (self.ui_ctx.platform_ctx) |pctx| pctx.start_empty_workspace else false;
+            if (!start_empty) {
+                self.syncWorkspaceRootFromCwd();
+            }
+        }
         if (!self.has_opened_workspace) {
             var dst: usize = 0;
             for (0..self.file_count) |src| {
@@ -1290,7 +2140,9 @@ pub const EditorState = struct {
                     if (dst != src) {
                         self.file_storage[dst] = self.file_storage[src];
                         self.files[dst] = self.files[src];
-                        self.buffers[dst] = self.buffers[src];
+                        if (self.buffer_initialized[src]) {
+                            self.buffers[dst] = self.buffers[src];
+                        }
                         self.buffer_initialized[dst] = self.buffer_initialized[src];
                         self.saved_versions[dst] = self.saved_versions[src];
                         self.loaded_from_disk[dst] = self.loaded_from_disk[src];
@@ -1307,13 +2159,28 @@ pub const EditorState = struct {
             }
             self.file_count = dst;
             self.rebindDynamicFileSlices();
+            self.rebuildFilePathIndex();
             self.folder_count = 0;
-            self.git_commit_count = 0;
+            self.folder_path_index.clearRetainingCapacity();
+            self.git_poller.deinit();
+            self.git_log_page_poller.deinit();
+            self.git_commit_files_poller.deinit();
+            self.git_diff_poller.deinit();
+            self.git_action_poller.deinit();
+            self.vcs_graph_poller.deinit();
+            self.git_branch.clear();
+            self.clearGitCommits();
+            self.ws_scan_active = false;
+            self.ws_scan_cursor = 0;
+            self.ws_scan_is_initial_open = false;
+            self.ws_scan_ui_epoch +%= 1;
             return;
         }
+        const allow_touch_seeds = if (self.ui_ctx.platform_ctx) |pctx| pctx.is_touch_mode else false;
+        const ws_root = self.workspaceRoot();
         if (self.file_count == 0) {
             for (WORKSPACE_FILES) |seed| {
-                if (!seed.isSpecial() and !fileExistsOnDisk(seed.path)) continue;
+                if (!seed.isSpecial() and !allow_touch_seeds and !fileExistsInWorkspace(ws_root, seed.path)) continue;
                 const idx = self.file_count;
                 self.storeDynamicFileSlot(idx, seed.path, seed.language, seed.is_markdown_preview, seed.is_waveform_preview, seed.initial_source);
                 if (seed.is_pdf_preview) {
@@ -1325,6 +2192,12 @@ pub const EditorState = struct {
                 if (seed.is_git_diff_preview) {
                     self.files[idx].is_git_diff_preview = true;
                     self.files[idx].name = "*Git Diff*";
+                    self.file_storage[idx].folder.set("*special*");
+                    self.files[idx].folder = self.file_storage[idx].folder.slice();
+                }
+                if (seed.is_vcs_graph_preview) {
+                    self.files[idx].is_vcs_graph_preview = true;
+                    self.files[idx].name = "*VCS Graph*";
                     self.file_storage[idx].folder.set("*special*");
                     self.files[idx].folder = self.file_storage[idx].folder.slice();
                 }
@@ -1347,50 +2220,21 @@ pub const EditorState = struct {
 
         // Walk the workspace directory tree on disk in breadth-first sorted order so both empty
         // directories and source files up to depth 16 are discovered deterministically.
-        self.scanWorkspaceDirectories(true);
-
-        // Remove any workspace files that were deleted from disk
-        var any_seen = false;
-        for (0..self.file_count) |i| {
-            if (self.file_storage[i].seen_on_disk) {
-                any_seen = true;
-                break;
-            }
-        }
-        if (any_seen) {
-            var idx: usize = self.file_count;
-            while (idx > 0) {
-                idx -= 1;
-                const wf = self.files[idx];
-                if (wf.isSpecial()) continue;
-                if (!self.file_storage[idx].seen_on_disk and !fileExistsOnDisk(wf.path)) {
-                    self.removeWorkspaceFileSlot(idx);
-                }
-            }
+        self.beginWorkspaceScan(true, true, show_notice);
+        if (@import("builtin").is_test or self.ui_ctx.platform_ctx == null) {
+            _ = self.advanceWorkspaceScan(std.math.maxInt(u64));
+            self.finishWorkspaceScan();
         } else {
-            var idx: usize = self.file_count;
-            while (idx > 0) {
-                idx -= 1;
-                const wf = self.files[idx];
-                if (wf.isSpecial()) continue;
-                if (!fileExistsOnDisk(wf.path)) {
-                    self.removeWorkspaceFileSlot(idx);
+            if (self.advanceWorkspaceScan(2_500_000)) {
+                self.finishWorkspaceScan();
+            } else {
+                self.ws_scan_active = true;
+                self.ws_scan_ui_epoch +%= 1;
+                self.ws_scan_last_ui_sync_ms = @intCast(platform.profiler.nowNs() / std.time.ns_per_ms);
+                if (self.ui_ctx.platform_ctx) |pctx| {
+                    pctx.needs_continuous_redraw = true;
                 }
             }
-        }
-
-        _ = self.reloadModifiedOpenFiles();
-        self.refreshGitStatus();
-        self.last_watch_sig = self.computeWorkspaceWatchSignature();
-
-        if (show_notice) {
-            var msg_buf: [96]u8 = undefined;
-            const msg = std.fmt.bufPrint(
-                &msg_buf,
-                "Refreshed workspace ({d} files)",
-                .{self.nonSpecialFileCount()},
-            ) catch "Refreshed workspace files";
-            self.setStatusNotice(msg);
         }
     }
 
@@ -1407,17 +2251,10 @@ pub const EditorState = struct {
     ) void {
         if (depth > 16) return;
 
-        var dir_z: [256:0]u8 = @splat(0);
-        if (rel_dir.len == 0) {
-            dir_z[0] = '.';
-            dir_z[1] = 0;
-        } else {
-            if (rel_dir.len >= 254) return;
-            @memcpy(dir_z[0..rel_dir.len], rel_dir);
-            dir_z[rel_dir.len] = 0;
-        }
+        var dir_z: [512:0]u8 = @splat(0);
+        const resolved_dir = self.resolveWorkspacePathZ(rel_dir, &dir_z) orelse return;
 
-        const dirp = posix_dir.opendir(&dir_z) orelse return;
+        const dirp = posix_dir.opendir(resolved_dir.ptr) orelse return;
         defer _ = posix_dir.closedir(dirp);
 
         const alloc = std.heap.c_allocator;
@@ -1445,10 +2282,11 @@ pub const EditorState = struct {
 
             const is_dir = if (ent.d_type == posix_dir.DT_DIR)
                 true
-            else if (ent.d_type == 0)
-                isDirectoryOnDisk(&child_buf)
-            else
-                false;
+            else if (ent.d_type == 0) blk: {
+                var full_child_z: [512:0]u8 = @splat(0);
+                const fc = self.resolveWorkspacePathZ(child_slice, &full_child_z) orelse break :blk false;
+                break :blk isDirectoryOnDisk(fc.ptr);
+            } else false;
 
             if (is_dir) {
                 if (shouldIgnoreDirectoryName(name)) continue;
@@ -1509,11 +2347,26 @@ pub const EditorState = struct {
                 else
                     std.fmt.bufPrint(child_buf[0..254], "{s}/{s}", .{ rel_dir, dn_entry.slice() }) catch continue;
 
+                const child_hash = hashWorkspaceRelPath(child_slice);
                 var exists = false;
-                for (self.folder_storage[0..self.folder_count]) |*existing| {
-                    if (existing.eql(child_slice)) {
+                if (self.folder_path_index.get(child_hash)) |cached_u32| {
+                    const cached_idx: usize = @intCast(cached_u32);
+                    if (cached_idx < self.folder_count and self.folder_storage[cached_idx].eql(child_slice)) {
                         exists = true;
-                        break;
+                    } else {
+                        for (self.folder_storage[0..self.folder_count]) |*existing| {
+                            if (existing.eql(child_slice)) {
+                                exists = true;
+                                break;
+                            }
+                        }
+                    }
+                } else if (self.folder_count > self.folder_path_index.count()) {
+                    for (self.folder_storage[0..self.folder_count]) |*existing| {
+                        if (existing.eql(child_slice)) {
+                            exists = true;
+                            break;
+                        }
                     }
                 }
                 if (!exists) {
@@ -1522,19 +2375,35 @@ pub const EditorState = struct {
                     if (f_idx < self.folder_storage.len) {
                         self.folder_storage[f_idx].set(child_slice);
                         self.folder_count = f_idx + 1;
+                        _ = self.folder_path_index.getOrPutValue(alloc, child_hash, @intCast(f_idx)) catch {};
                     }
                 }
             }
         }
     }
 
-    pub fn scanWorkspaceDirectories(self: *EditorState, collect_files: bool) void {
+    /// Starts a breadth-first workspace directory scan, immediately scanning the root level.
+    pub fn beginWorkspaceScan(self: *EditorState, collect_files: bool, prune_unseen: bool, show_notice: bool) void {
         self.folder_count = 0;
+        self.folder_path_index.clearRetainingCapacity();
         self.scanned_files_in_pass = 0;
+        self.ws_scan_cursor = 0;
+        self.ws_scan_collect_files = collect_files;
+        self.ws_scan_prune_unseen = prune_unseen;
+        self.ws_scan_show_notice = show_notice;
         self.workspace_tree_gen +%= 1;
+        self.ws_scan_ui_epoch +%= 1;
         self.scanSingleDirectoryLevel("", 0, collect_files);
-        var q_idx: usize = 0;
-        while (q_idx < self.folder_count) : (q_idx += 1) {
+    }
+
+    /// Advances the active breadth-first directory queue within `budget_ns` (`maxInt(u64)` runs synchronously).
+    /// Returns `true` when all queued directories have been scanned.
+    pub fn advanceWorkspaceScan(self: *EditorState, budget_ns: u64) bool {
+        const infinite = (budget_ns == std.math.maxInt(u64));
+        const t0: u64 = if (infinite) 0 else platform.profiler.nowNs();
+        while (self.ws_scan_cursor < self.folder_count) {
+            const q_idx = self.ws_scan_cursor;
+            self.ws_scan_cursor += 1;
             var dir_buf: [256]u8 = undefined;
             const dslice = self.folder_storage[q_idx].slice();
             const dlen = @min(dslice.len, dir_buf.len);
@@ -1543,27 +2412,115 @@ pub const EditorState = struct {
             // Always scan expanded directories, shallow directories (depth <= 1), and all project
             // directories while total indexed files < 4096; unexpanded deep vendor/archive folders
             // in massive workspaces (e.g. Desktop) are scanned lazily on expand (`setFolderExpanded`).
-            if (collect_files and self.scanned_files_in_pass >= 4096 and depth > 1 and !self.isFolderExpanded(dir_buf[0..dlen])) {
-                continue;
+            if (!(self.ws_scan_collect_files and self.scanned_files_in_pass >= 4096 and depth > 1 and !self.isFolderExpanded(dir_buf[0..dlen]))) {
+                self.scanSingleDirectoryLevel(dir_buf[0..dlen], depth, self.ws_scan_collect_files);
             }
-            self.scanSingleDirectoryLevel(dir_buf[0..dlen], depth, collect_files);
+            if (!infinite and (platform.profiler.nowNs() - t0) >= budget_ns) {
+                break;
+            }
         }
+        return self.ws_scan_cursor >= self.folder_count;
+    }
+
+    /// Finalizes a workspace scan: prunes deleted files, syncs git/watch signatures, and updates initial file/notice.
+    pub fn finishWorkspaceScan(self: *EditorState) void {
+        self.ws_scan_active = false;
+        self.ws_scan_ui_epoch +%= 1;
+        self.workspace_tree_gen +%= 1;
+
+        const ws_root = self.workspaceRoot();
+        const allow_touch_seeds = if (self.ui_ctx.platform_ctx) |pctx| pctx.is_touch_mode else false;
+
+        if (self.ws_scan_prune_unseen and self.has_opened_workspace) {
+            var any_seen = false;
+            for (0..self.file_count) |i| {
+                if (self.file_storage[i].seen_on_disk) {
+                    any_seen = true;
+                    break;
+                }
+            }
+            if (any_seen) {
+                var idx: usize = self.file_count;
+                while (idx > 0) {
+                    idx -= 1;
+                    const wf = self.files[idx];
+                    if (wf.isSpecial()) continue;
+                    if (!self.file_storage[idx].seen_on_disk and !fileExistsInWorkspace(ws_root, wf.path)) {
+                        self.removeWorkspaceFileSlot(idx);
+                    }
+                }
+            } else if (!allow_touch_seeds) {
+                var idx: usize = self.file_count;
+                while (idx > 0) {
+                    idx -= 1;
+                    const wf = self.files[idx];
+                    if (wf.isSpecial()) continue;
+                    if (!fileExistsInWorkspace(ws_root, wf.path)) {
+                        self.removeWorkspaceFileSlot(idx);
+                    }
+                }
+            }
+            _ = self.reloadModifiedOpenFiles();
+            self.refreshGitStatus();
+            self.syncWatchSignatures();
+        }
+
+        if (self.ws_scan_is_initial_open) {
+            self.ws_scan_is_initial_open = false;
+            if (self.has_opened_workspace and self.openBufferCount() == 0 and !self.isScratchDirty()) {
+                var opened_initial = false;
+                for (self.workspaceFiles(), 0..) |wf, idx| {
+                    if (!wf.isSpecial() and !isBinaryExtension(wf.path)) {
+                        self.openFile(idx);
+                        opened_initial = true;
+                        break;
+                    }
+                }
+                if (!opened_initial) {
+                    for (self.workspaceFiles(), 0..) |wf, idx| {
+                        if (!wf.isSpecial()) {
+                            self.openFile(idx);
+                            break;
+                        }
+                    }
+                }
+            }
+            var msg_buf: [96]u8 = undefined;
+            const msg = std.fmt.bufPrint(
+                &msg_buf,
+                "Opened workspace '{s}' ({d} files)",
+                .{ self.workspaceName(), self.nonSpecialFileCount() },
+            ) catch "Opened workspace";
+            self.setStatusNotice(msg);
+        } else if (self.ws_scan_show_notice) {
+            self.ws_scan_show_notice = false;
+            var msg_buf: [96]u8 = undefined;
+            const msg = std.fmt.bufPrint(
+                &msg_buf,
+                "Refreshed workspace ({d} files)",
+                .{self.nonSpecialFileCount()},
+            ) catch "Refreshed workspace files";
+            self.setStatusNotice(msg);
+        }
+    }
+
+    pub fn scanWorkspaceDirectories(self: *EditorState, collect_files: bool) void {
+        self.ws_scan_active = false;
+        self.beginWorkspaceScan(collect_files, false, false);
+        _ = self.advanceWorkspaceScan(std.math.maxInt(u64));
     }
 
     pub const statMtimeHash = workspace_fs.statMtimeHash;
 
-    pub fn computeWorkspaceWatchSignature(self: *const EditorState) u64 {
-        const base_watched_paths = [_][*:0]const u8{
+    pub fn computeWorkspaceTreeWatchSignature(self: *const EditorState) u64 {
+        const base_watched_paths = [_][]const u8{
             ".",
             ".gitignore",
-            ".git/index",
-            ".git/HEAD",
-            ".git/logs/HEAD",
-            ".git/COMMIT_EDITMSG",
         };
         var sig: u64 = 0x9E37_79B9_7F4A_7C15;
         for (base_watched_paths, 0..) |wp, idx| {
-            const h = statMtimeHash(wp);
+            var wp_z: [512:0]u8 = @splat(0);
+            const h = if (self.resolveWorkspacePathZ(wp, &wp_z)) |rz| statMtimeHash(rz.ptr) else 0;
             sig = (sig ^ (h +% (@as(u64, @intCast(idx)) *% 0x517C_C1B7_2722_0A95))) *% 0xBF58_476D_1CE4_E5B9;
         }
         // Stat up to 16 expanded workspace directories so newly created or deleted files in visible folders trigger a refresh without heavy syscall overhead on external volumes
@@ -1572,11 +2529,9 @@ pub const EditorState = struct {
             if (watched_dirs >= 16) break;
             const dslice = dir_entry.slice();
             if (!self.isFolderExpanded(dslice)) continue;
-            if (dslice.len > 0 and dslice.len < 127) {
-                var dir_z: [128:0]u8 = @splat(0);
-                @memcpy(dir_z[0..dslice.len], dslice);
-                dir_z[dslice.len] = 0;
-                const dh = statMtimeHash(&dir_z);
+            if (dslice.len > 0 and dslice.len < 254) {
+                var dir_z: [512:0]u8 = @splat(0);
+                const dh = if (self.resolveWorkspacePathZ(dslice, &dir_z)) |rz| statMtimeHash(rz.ptr) else 0;
                 sig = (sig ^ (dh +% (@as(u64, @intCast(idx + 8)) *% 0x517C_C1B7_2722_0A95))) *% 0xBF58_476D_1CE4_E5B9;
                 watched_dirs += 1;
             }
@@ -1584,14 +2539,44 @@ pub const EditorState = struct {
         // Stat any open buffer files so external edits/deletions of open files are detected immediately
         var watched_files_buf: [256]usize = undefined;
         const watched_files = self.collectWatchedOpenFileIndices(&watched_files_buf);
+        const ws_root = self.workspaceRoot();
         for (watched_files) |f_idx| {
-            var fh = statMtimeHash(self.files[f_idx].path.ptr);
-            if (fh == 0 and fileExistsOnDisk(self.files[f_idx].path)) {
+            var file_z: [512:0]u8 = @splat(0);
+            var fh: u64 = if (self.resolveWorkspacePathZ(self.files[f_idx].path, &file_z)) |rz|
+                statMtimeHash(rz.ptr)
+            else
+                0;
+            if (fh == 0 and fileExistsInWorkspace(ws_root, self.files[f_idx].path)) {
                 fh = 0xA5A5_5A5A_F0F0_0F0F;
             }
             sig = (sig ^ (fh +% (@as(u64, @intCast(f_idx + 192)) *% 0x94D0_49BB_1331_11EB))) *% 0xBF58_476D_1CE4_E5B9;
         }
         return sig;
+    }
+
+    pub fn computeGitMetadataWatchSignature(self: *const EditorState) u64 {
+        const git_watched_paths = [_][]const u8{
+            ".git/index",
+            ".git/HEAD",
+            ".git/logs/HEAD",
+            ".git/COMMIT_EDITMSG",
+        };
+        var sig: u64 = 0xD1B5_4A32_D192_ED03;
+        for (git_watched_paths, 0..) |wp, idx| {
+            var wp_z: [512:0]u8 = @splat(0);
+            const h = if (self.resolveWorkspacePathZ(wp, &wp_z)) |rz| statMtimeHash(rz.ptr) else 0;
+            sig = (sig ^ (h +% (@as(u64, @intCast(idx + 2)) *% 0x517C_C1B7_2722_0A95))) *% 0xBF58_476D_1CE4_E5B9;
+        }
+        return sig;
+    }
+
+    pub fn computeWorkspaceWatchSignature(self: *const EditorState) u64 {
+        return self.computeWorkspaceTreeWatchSignature();
+    }
+
+    pub fn syncWatchSignatures(self: *EditorState) void {
+        self.last_watch_sig = self.computeWorkspaceTreeWatchSignature();
+        self.last_git_watch_sig = self.computeGitMetadataWatchSignature();
     }
 
     /// Collects all unique non-special file indices that are currently open in `open_buffers`,
@@ -1649,26 +2634,164 @@ pub const EditorState = struct {
         return out_buf[0..count];
     }
 
+    pub fn isAnyGitPollerBusy(self: *const EditorState) bool {
+        return self.git_poller.isBusy() or
+            self.git_log_page_poller.isBusy() or
+            self.git_commit_files_poller.isBusy() or
+            self.git_diff_poller.isBusy() or
+            self.git_action_poller.isBusy() or
+            self.vcs_graph_poller.isBusy() or
+            self.plugins.plugin_poller_busy;
+    }
+
+    pub fn isGitDiffPreviewOpen(self: *const EditorState) bool {
+        for (self.workspaceFiles(), 0..) |wf, i| {
+            if (wf.is_git_diff_preview and (self.isBufferOpen(i) or self.bufferVisibleInPane(i) != null)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn isVcsGraphPreviewOpen(self: *const EditorState) bool {
+        for (self.workspaceFiles(), 0..) |wf, i| {
+            if (wf.is_vcs_graph_preview and (self.isBufferOpen(i) or self.bufferVisibleInPane(i) != null)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    fn pollGitSubsystems(self: *EditorState) bool {
+        var git_updated = false;
+        while (self.git_action_poller.poll()) |done| {
+            if (done.reload_disk_after) {
+                _ = self.reloadModifiedOpenFiles();
+            }
+            if (done.kind == .commit) {
+                if (done.succeeded) {
+                    _ = git_client.readBranchHeadFast(self.workspaceRoot(), &self.git_branch);
+                    const br = self.git_branch.slice();
+                    if (br.len > 0) {
+                        var msg_buf: [96]u8 = undefined;
+                        const msg = std.fmt.bufPrint(&msg_buf, "Committed changes on {s}", .{br}) catch "Committed changes";
+                        self.setStatusNotice(msg);
+                    } else {
+                        self.setStatusNotice("Committed changes");
+                    }
+                } else if (done.error_summary.len > 0) {
+                    var msg_buf: [144]u8 = undefined;
+                    const msg = std.fmt.bufPrint(&msg_buf, "Git commit failed: {s}", .{done.error_summary.slice()}) catch "Git commit failed";
+                    self.setStatusNotice(msg);
+                } else {
+                    self.setStatusNotice("Git commit failed");
+                }
+            } else if (!done.succeeded and done.error_summary.len > 0) {
+                self.setStatusNotice(done.error_summary.slice());
+            }
+            if (!self.git_action_poller.isBusy()) {
+                self.refreshGitStatus();
+                if (self.isGitDiffPreviewOpen()) self.refreshActiveGitDiffContent();
+                if (self.isVcsGraphPreviewOpen()) self.refreshActiveVcsGraphContent();
+            }
+            git_updated = true;
+        }
+        if (self.git_diff_poller.poll()) |payload| {
+            self.git_diff_custom_text.set(payload);
+            self.ui_ctx.last_diff_data = null;
+            self.ui_ctx.last_diff_source_ptr = null;
+            self.ui_ctx.last_diff_source_len = 0;
+            git_updated = true;
+        }
+        if (self.vcs_graph_poller.poll()) |payload| {
+            const sep = "---ZVCS_SEP---";
+            var active_br: []const u8 = "main";
+            var json_part = payload;
+            if (std.mem.indexOf(u8, payload, sep)) |sep_idx| {
+                const st_slice = payload[0..sep_idx];
+                json_part = std.mem.trim(u8, payload[sep_idx + sep.len ..], " \t\r\n");
+                if (std.mem.indexOf(u8, st_slice, "branch: ")) |br_pos| {
+                    const rest = st_slice[br_pos + 8 ..];
+                    const end_nl = std.mem.indexOfAny(u8, rest, " \r\n(") orelse rest.len;
+                    const br = std.mem.trim(u8, rest[0..end_nl], " \t\r\n");
+                    if (br.len > 0) active_br = br;
+                }
+            }
+            if (json_part.len > 0) {
+                ui.parseZigVcsJsonLog(json_part, active_br, &self.vcs_graph_data);
+            } else {
+                self.buildVcsGraphFromGitCommits();
+            }
+            git_updated = true;
+        }
+        {
+            var refreshed_commits: std.ArrayListUnmanaged(GitCommitEntry) = .empty;
+            var refreshed_has_more = false;
+            if (self.git_poller.poll(
+                std.heap.c_allocator,
+                self.workspaceFiles(),
+                &self.git_branch,
+                self.git_file_statuses[0..self.file_count],
+                &refreshed_commits,
+                &refreshed_has_more,
+            )) {
+                self.mergeRefreshedGitCommits(&refreshed_commits, refreshed_has_more);
+                // Re-snapshot watch signature after `git status` finishes so `.git/index` stat-cache updates
+                // from our own git status poller do not trigger a redundant `refreshWorkspaceFiles` loop.
+                self.syncWatchSignatures();
+                git_updated = true;
+            }
+        }
+        {
+            var page_commits: std.ArrayListUnmanaged(GitCommitEntry) = .empty;
+            var page_has_more = false;
+            if (self.git_log_page_poller.poll(std.heap.c_allocator, &page_commits, &page_has_more)) {
+                self.appendGitCommitPage(&page_commits, page_has_more);
+                git_updated = true;
+            }
+        }
+        if (self.git_commit_files_poller.poll(std.heap.c_allocator, self.git_commits_list.items)) {
+            git_updated = true;
+        }
+        return git_updated;
+    }
+
     /// Lightweight filesystem watcher polled during input frames (~800ms interval).
     /// Uses fast `stat` and file-existence checks on workspace directories, `.gitignore`, and tracked
     /// files, triggering `refreshWorkspaceFiles(false)` automatically when files are added, deleted, or ignored.
     pub fn pollWorkspaceWatch(self: *EditorState) void {
-        if (self.ui_ctx.pass != .input) return;
+        if (self.ui_ctx.platform_ctx) |pctx| pctx.setWatchdogSubphase("poll:native_dialog");
+        defer if (self.ui_ctx.platform_ctx) |pctx| pctx.setWatchdogSubphase("");
+        if (self.ui_ctx.pass != .input or self.ui_ctx.in_settle_pass) return;
         if (self.pending_native_folder_pick) {
             self.pending_native_folder_pick = false;
-            if (self.ui_ctx.platform_ctx) |pctx| {
-                // Consume any in-flight shortcut key events before and after the modal dialog
-                // so a single Cmd+O or menu click can never re-trigger the dialog a second time.
-                pctx.clearFrameInput();
-                self.ui_ctx.key_events = &.{};
+            var picked_buf: [512]u8 = undefined;
+            if (self.ui_ctx.pickFolderDialog(&picked_buf)) |picked| {
+                _ = self.openWorkspaceDirectory(picked);
+            }
+        }
+        if (self.pending_native_new_window_folder_pick) {
+            self.pending_native_new_window_folder_pick = false;
+            var picked_buf: [512]u8 = undefined;
+            if (self.ui_ctx.pickFolderDialog(&picked_buf)) |picked| {
+                _ = self.createNewWindow(picked);
+            }
+        }
+        if (self.pending_native_image_pick) {
+            self.pending_native_image_pick = false;
+            const target_slot = self.pending_native_image_slot;
+            self.pending_native_image_slot = null;
+            const target_sess: *agy_client.AgySession = if (target_slot) |slot|
+                (if (slot < self.agent_sessions.len) &self.agent_sessions[slot] else &self.agy)
+            else
+                &self.agy;
+            if (self.ui_ctx.platform_ctx != null) {
                 var picked_buf: [512]u8 = undefined;
-                if (pctx.pickFolderDialog(&picked_buf)) |picked| {
-                    _ = self.openWorkspaceDirectory(picked);
+                if (self.ui_ctx.pickFileDialog(&picked_buf)) |picked| {
+                    _ = self.attachImageFileToAgySession(target_sess, picked);
+                } else {
+                    self.setStatusNotice("Image attachment cancelled");
                 }
-                pctx.clearFrameInput();
-                self.ui_ctx.key_events = &.{};
-                pctx.force_full_redraw = true;
-                self.ui_ctx.invalidateWindow();
             }
         }
         if (self.file_count > 0 and self.files[0].path.ptr != @as([*:0]const u8, @ptrCast(&self.file_storage[0].path_buf))) {
@@ -1678,14 +2801,90 @@ pub const EditorState = struct {
         const now_ms: i64 = @intCast(platform.profiler.nowNs() / std.time.ns_per_ms);
         const is_scrolling = (self.ui_ctx.scroll_dy != 0 or self.ui_ctx.scroll_dx != 0);
 
-        // Poll Antigravity (`agy`) local socket stream every input frame across the side panel and all active `*agent-N*` buffers
-        self.syncAgyHubState();
-        if (!@import("builtin").is_test and !self.anyAgyModelsAttempted()) {
-            self.agy.ensureModelsLoaded();
+        // Poll active agent sessions (Antigravity local socket & Codex JSON-RPC stdio pipes) across the side panel and all active `*agent-N*` buffers
+        if (self.ui_ctx.platform_ctx) |pctx| pctx.setWatchdogSubphase("poll:agy");
+        var any_agy_changed = false;
+        var any_agy_provider = (self.agy.provider == .antigravity) or (self.supercomplete.pending_trigger_ms > 0);
+        for (0..self.agent_slot_used.len) |a_i| {
+            if (self.agent_slot_used[a_i] and self.agent_sessions[a_i].provider == .antigravity) {
+                any_agy_provider = true;
+                break;
+            }
         }
-        var any_agy_changed = self.agy.pollWithHint(now_ms, is_scrolling);
-        var any_agy_active = (self.agy.is_running_turn and !self.agy.pending_question.active) or
-            self.agy.sock_fd >= 0 or
+        if (self.agent_pkg_installer.poll()) |inst_res| {
+            self.setStatusNotice(inst_res.summary.slice());
+            if (inst_res.ok) {
+                self.agy.last_connect_attempt_ms = 0;
+                self.agy.hub_spawn_attempted = false;
+                for (0..self.agent_slot_used.len) |a_i| {
+                    if (!self.agent_slot_used[a_i]) continue;
+                    self.agent_sessions[a_i].last_connect_attempt_ms = 0;
+                    self.agent_sessions[a_i].hub_spawn_attempted = false;
+                }
+            }
+            any_agy_changed = true;
+        }
+        if (self.agent_pkg_installer.isBusy()) {
+            if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+        }
+
+        if (self.hub_poller.poll()) |res| {
+            if (res.found) {
+                if (self.agy.provider == .antigravity) {
+                    self.agy.ls_port = res.ls_port;
+                    self.agy.alt_port = res.alt_port;
+                    self.agy.csrf_buf = res.csrf_buf;
+                    self.agy.csrf_len = res.csrf_len;
+                    self.agy.last_connect_attempt_ms = 0;
+                    self.agy.setStatus("Connected to Hub");
+                }
+                self.supercomplete.ls_port = res.ls_port;
+                self.supercomplete.alt_port = res.alt_port;
+                self.supercomplete.csrf_buf = res.csrf_buf;
+                self.supercomplete.csrf_len = res.csrf_len;
+                for (0..self.agent_slot_used.len) |a_i| {
+                    if (self.agent_slot_used[a_i] and self.agent_sessions[a_i].provider == .antigravity) {
+                        self.agent_sessions[a_i].ls_port = res.ls_port;
+                        self.agent_sessions[a_i].alt_port = res.alt_port;
+                        self.agent_sessions[a_i].csrf_buf = res.csrf_buf;
+                        self.agent_sessions[a_i].csrf_len = res.csrf_len;
+                        self.agent_sessions[a_i].last_connect_attempt_ms = 0;
+                        self.agent_sessions[a_i].setStatus("Connected to Hub");
+                    }
+                }
+                self.syncAgyHubState();
+                any_agy_changed = true;
+            } else if (res.spawned_hub) {
+                if (self.agy.provider == .antigravity) {
+                    self.agy.hub_spawn_attempted = true;
+                    self.agy.active_poll_frames = @max(self.agy.active_poll_frames, 240);
+                    self.agy.setStatus("Starting Antigravity Hub...");
+                }
+                any_agy_changed = true;
+            }
+        }
+        self.syncAgyHubState();
+        const any_agent_ui_active = self.isAnyAgentUiActive();
+        if (!@import("builtin").is_test and
+            any_agy_provider and
+            !self.supercomplete.isConnected() and
+            (!(self.agy.provider == .antigravity and self.agy.isProcessAlive())) and
+            (any_agent_ui_active or self.supercomplete.pending_trigger_ms > 0 or self.agy.active_poll_frames > 0) and
+            self.hub_poller.canRequest(now_ms, self.agy.hub_spawn_attempted))
+        {
+            _ = self.hub_poller.request(now_ms, !self.agy.hub_spawn_attempted);
+        }
+        if (!@import("builtin").is_test and any_agent_ui_active and !self.anyModelsAttemptedFor(self.agy.provider)) {
+            if (self.agy.provider == .antigravity) {
+                self.agy.ensureModelsLoaded();
+            }
+        }
+        if (self.agy.pollWithHint(now_ms, is_scrolling)) {
+            any_agy_changed = true;
+        }
+        var any_agy_active = self.hub_poller.isBusy() or
+            (self.agy.is_running_turn and !self.agy.pending_question.active) or
+            self.agy.hasInFlightIo() or
             self.agy.active_poll_frames > 0 or
             self.agy.scroll_to_bottom_frames > 0;
         var any_turn_completed = self.agy.turn_completed_flag;
@@ -1698,7 +2897,7 @@ pub const EditorState = struct {
                 any_agy_changed = true;
             }
             if ((sess.is_running_turn and !sess.pending_question.active) or
-                sess.sock_fd >= 0 or
+                sess.hasInFlightIo() or
                 sess.active_poll_frames > 0 or
                 sess.scroll_to_bottom_frames > 0)
             {
@@ -1712,7 +2911,7 @@ pub const EditorState = struct {
         self.syncAgyHubState();
 
         if (any_agy_changed) {
-            self.ui_ctx.invalidateWindow();
+            if (self.ui_ctx.reconciler != null) self.ui_ctx.notifyStateChanged() else self.ui_ctx.invalidateWindow();
         }
         if (any_agy_active) {
             if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
@@ -1723,41 +2922,93 @@ pub const EditorState = struct {
                 self.agy.syncWorkspaceRoot(self.workspaceRoot());
                 self.syncAgyHubState();
             }
-            self.ui_ctx.invalidateWindow();
+            if (self.ui_ctx.reconciler != null) self.ui_ctx.notifyStateChanged() else self.ui_ctx.invalidateWindow();
         }
 
         // Poll active task execution context incrementally
+        if (self.ui_ctx.platform_ctx) |pctx| pctx.setWatchdogSubphase("poll:tasks");
         self.task_runner.poll(self);
         if (self.task_runner.is_running) {
             if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
         }
 
-        // When no workspace directory is opened, do not watch or poll filesystem/git
-        if (!self.has_opened_workspace) return;
-
-        // Poll non-blocking Git status / commit log pipe every input frame
-        if (self.git_poller.poll(
-            self.workspaceFiles(),
-            &self.git_branch,
-            self.git_file_statuses[0..self.file_count],
-            &self.git_commits,
-            &self.git_commit_count,
-        )) {
-            // Re-snapshot watch signature after `git status` finishes so `.git/index` stat-cache updates
-            // from our own git status poller do not trigger a redundant `refreshWorkspaceFiles` loop.
-            self.last_watch_sig = self.computeWorkspaceWatchSignature();
-            self.ui_ctx.invalidateWindow();
+        // Poll background WasmShell & embedded Zsh workers (hidden bottom terminal & background *terminal-N* tabs)
+        var any_wasm_job_done = false;
+        if (self.vterm.wasm_shell_active or self.vterm.native_zsh != null) {
+            const bottom_term_hidden = !self.doc.show_bottom_panel or self.doc.bottom_panel_tab != 0;
+            if (bottom_term_hidden) {
+                _ = self.vterm.poll();
+            }
+            if ((self.vterm.wasm_shell_active and self.vterm.wasm_shell.isBusy()) or
+                (self.vterm.native_zsh != null and self.vterm.native_zsh.?.hasActiveJob()))
+            {
+                if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            }
+            if (self.vterm.wasm_shell_active and self.vterm.wasm_shell.takeCompletedFlag()) {
+                any_wasm_job_done = true;
+            }
         }
-        if (self.git_poller.isBusy()) {
-            if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+        const wfs_terms = self.workspaceFiles();
+        const p_count_terms = self.paneCount();
+        for (self.term_vterms, 0..) |*tvt, ti| {
+            if (ti >= self.term_slot_used.len or !self.term_slot_used[ti]) continue;
+            if (!tvt.wasm_shell_active and tvt.native_zsh == null) continue;
+            var is_visible = false;
+            for (0..p_count_terms) |p_idx| {
+                if (self.paneActiveFile(p_idx)) |pf_idx| {
+                    if (pf_idx < wfs_terms.len and wfs_terms[pf_idx].is_terminal and wfs_terms[pf_idx].terminal_slot == ti) {
+                        is_visible = true;
+                        break;
+                    }
+                }
+            }
+            if (!is_visible) {
+                _ = tvt.poll();
+            }
+            if ((tvt.wasm_shell_active and tvt.wasm_shell.isBusy()) or
+                (tvt.native_zsh != null and tvt.native_zsh.?.hasActiveJob()))
+            {
+                if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            }
+            if (tvt.wasm_shell_active and tvt.wasm_shell.takeCompletedFlag()) {
+                any_wasm_job_done = true;
+            }
+        }
+        if (any_wasm_job_done) {
+            if (self.has_opened_workspace) {
+                self.refreshWorkspaceFiles(false);
+            }
+            if (self.ui_ctx.reconciler != null) self.ui_ctx.notifyStateChanged() else self.ui_ctx.invalidateWindow();
+        }
+
+        // Poll non-blocking Git status / commit log / diff / action pipes every input frame
+        // (including when !has_opened_workspace if a poller was started explicitly in tests).
+        if (self.has_opened_workspace or self.isAnyGitPollerBusy()) {
+            if (self.ui_ctx.platform_ctx) |pctx| pctx.setWatchdogSubphase("poll:git");
+            if (self.pollGitSubsystems()) {
+                if (self.ui_ctx.reconciler != null) self.ui_ctx.notifyStateChanged() else self.ui_ctx.invalidateWindow();
+            }
+            if (self.isAnyGitPollerBusy()) {
+                if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            }
+        }
+
+        // When no workspace directory is opened, do not watch or poll filesystem/git
+        if (!self.has_opened_workspace) {
+            if (self.plugins.plugin_poller_busy) {
+                self.plugins.pollPluginsInputPass(self);
+            }
+            return;
         }
 
         // Poll Antigravity Supercomplete only when a debounced trigger or active socket stream is in flight
+        if (self.ui_ctx.platform_ctx) |pctx| pctx.setWatchdogSubphase("poll:supercomplete");
         self.supercomplete.enabled = self.doc.supercomplete_enabled;
         if (self.supercomplete.enabled and (self.supercomplete.pending_trigger_ms > 0 or self.supercomplete.sock_fd >= 0 or self.supercomplete.active_poll_frames > 0)) {
             if (self.activeFileIndex()) |f_idx| {
                 const wf = self.workspaceFiles()[f_idx];
                 if (!wf.isSpecial()) {
+                    self.ensureFileLoaded(f_idx);
                     const buf = &self.buffers[f_idx];
                     const lc = buf.offsetToLineCol(buf.cursor);
                     var uri_buf: [384]u8 = undefined;
@@ -1792,7 +3043,7 @@ pub const EditorState = struct {
                         lc.col,
                         buf.edit_version,
                     )) {
-                        self.ui_ctx.invalidateWindow();
+                        if (self.ui_ctx.reconciler != null) self.ui_ctx.notifyStateChanged() else self.ui_ctx.invalidateWindow();
                     }
                 }
             } else {
@@ -1813,7 +3064,7 @@ pub const EditorState = struct {
                     lc.col,
                     buf.edit_version,
                 )) {
-                    self.ui_ctx.invalidateWindow();
+                    if (self.ui_ctx.reconciler != null) self.ui_ctx.notifyStateChanged() else self.ui_ctx.invalidateWindow();
                 }
             }
             if (self.supercomplete.sock_fd >= 0 or self.supercomplete.pending_trigger_ms > 0 or self.supercomplete.active_poll_frames > 0) {
@@ -1822,7 +3073,35 @@ pub const EditorState = struct {
         }
 
         // Poll dynamically loaded `.dylib` plugins (hot-reload check + non-blocking I/O pollers)
+        if (self.ui_ctx.platform_ctx) |pctx| pctx.setWatchdogSubphase("poll:plugins");
         self.plugins.pollPluginsInputPass(self);
+
+        // Advance active incremental workspace indexing in ~1.2ms slices without blocking frames
+        if (self.ws_scan_active) {
+            if (!is_scrolling) {
+                if (self.advanceWorkspaceScan(1_200_000)) {
+                    self.finishWorkspaceScan();
+                    if (self.ui_ctx.reconciler != null) self.ui_ctx.notifyStateChanged() else self.ui_ctx.invalidateWindow();
+                } else if (now_ms - self.ws_scan_last_ui_sync_ms >= 180 or self.ws_scan_last_ui_sync_ms == 0) {
+                    self.ws_scan_last_ui_sync_ms = now_ms;
+                    self.ws_scan_ui_epoch +%= 1;
+                    if (self.ws_scan_is_initial_open or self.ws_scan_show_notice) {
+                        var prog_buf: [96]u8 = undefined;
+                        const pmsg = std.fmt.bufPrint(
+                            &prog_buf,
+                            "Indexing '{s}'... ({d} files)",
+                            .{ self.workspaceName(), self.nonSpecialFileCount() },
+                        ) catch "Indexing workspace...";
+                        self.setStatusNotice(pmsg);
+                    }
+                    if (self.ui_ctx.reconciler != null) self.ui_ctx.notifyStateChanged() else self.ui_ctx.invalidateWindow();
+                }
+            }
+            if (self.ws_scan_active) {
+                if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            }
+            return;
+        }
 
         // Defer synchronous filesystem/directory sweeps while the user is actively scrolling a buffer
         if (is_scrolling) return;
@@ -1831,46 +3110,218 @@ pub const EditorState = struct {
         if (self.last_watch_poll_ms != 0 and now_ms - self.last_watch_poll_ms < watch_interval_ms) return;
         self.last_watch_poll_ms = now_ms;
 
+        if (self.ui_ctx.platform_ctx) |pctx| pctx.setWatchdogSubphase("poll:fs_watch");
         const reloaded = self.reloadModifiedOpenFiles();
         const sig = self.computeWorkspaceWatchSignature();
+        const git_sig = self.computeGitMetadataWatchSignature();
         if (self.last_watch_sig == 0) {
             self.last_watch_sig = sig;
+            self.last_git_watch_sig = git_sig;
             if (reloaded > 0) {
                 self.refreshGitStatus();
-                self.ui_ctx.invalidateWindow();
+                if (self.ui_ctx.reconciler != null) self.ui_ctx.notifyStateChanged() else self.ui_ctx.invalidateWindow();
             }
             return;
         }
         if (sig != self.last_watch_sig) {
             self.last_watch_sig = sig;
+            self.last_git_watch_sig = git_sig;
             self.refreshWorkspaceFiles(false);
             self.agy.syncWorkspaceRoot(self.workspaceRoot());
-            self.ui_ctx.invalidateWindow();
-        } else if (reloaded > 0) {
-            self.refreshGitStatus();
-            self.ui_ctx.invalidateWindow();
+            if (self.ui_ctx.reconciler != null) self.ui_ctx.notifyStateChanged() else self.ui_ctx.invalidateWindow();
+        } else {
+            const git_changed = (self.last_git_watch_sig != 0 and git_sig != self.last_git_watch_sig);
+            self.last_git_watch_sig = git_sig;
+            if (git_changed or reloaded > 0) {
+                self.refreshGitStatus();
+                if (self.ui_ctx.reconciler != null) self.ui_ctx.notifyStateChanged() else self.ui_ctx.invalidateWindow();
+            }
         }
+    }
+
+    /// Populates `ctx.breadcrumbs` with a zero-allocation snapshot of active file, buffer metrics,
+    /// split-pane topology, and UI flags for post-mortem stall & crash analysis.
+    pub fn syncCrashBreadcrumbs(self: *const EditorState, ctx: *PlatformContext) void {
+        const bc = &ctx.breadcrumbs;
+        if (self.activeFileIndex()) |idx| {
+            if (idx < self.fileCount() and idx < self.buffers.len) {
+                ctx.setBreadcrumbActiveFile(self.files[idx].path);
+                if (idx < self.buffer_initialized.len and self.buffer_initialized[idx]) {
+                    const buf = &self.buffers[idx];
+                    bc.active_buffer_bytes = @intCast(@min(buf.len, std.math.maxInt(u32)));
+                    bc.active_buffer_lines = @intCast(@min(buf.lineCount(), std.math.maxInt(u32)));
+                    bc.active_cursor_offset = @intCast(@min(buf.cursor, std.math.maxInt(u32)));
+                } else {
+                    bc.active_buffer_bytes = 0;
+                    bc.active_buffer_lines = 0;
+                    bc.active_cursor_offset = 0;
+                }
+            }
+        } else {
+            ctx.setBreadcrumbActiveFile("*scratch*");
+            bc.active_buffer_bytes = @intCast(@min(self.scratch_buf.len, std.math.maxInt(u32)));
+            bc.active_buffer_lines = @intCast(@min(self.scratch_buf.lineCount(), std.math.maxInt(u32)));
+            bc.active_cursor_offset = @intCast(@min(self.scratch_buf.cursor, std.math.maxInt(u32)));
+        }
+
+        var dirty_count: u16 = if (self.isScratchDirty()) 1 else 0;
+        const limit = @min(self.fileCount(), self.buffers.len);
+        for (0..limit) |idx| {
+            if (self.isFileDirty(idx)) dirty_count +|= 1;
+        }
+        bc.dirty_buffer_count = dirty_count;
+        bc.open_file_count = self.doc.open_buffer_count;
+        bc.workspace_file_count = @intCast(@min(self.fileCount(), std.math.maxInt(u32)));
+        bc.active_pane = @intCast(@min(self.doc.split_tree.activePaneIndex(), std.math.maxInt(u8)));
+        bc.pane_count = self.doc.split_tree.pane_count;
+        bc.active_sidebar_view = self.doc.active_sidebar_view;
+
+        var flags: u16 = 0;
+        if (self.doc.show_sidebar) flags |= platform.app_api.CrashBreadcrumbs.FlagShowSidebar;
+        if (self.doc.show_bottom_panel) flags |= platform.app_api.CrashBreadcrumbs.FlagShowBottomPanel;
+        if (self.doc.show_agent_panel) flags |= platform.app_api.CrashBreadcrumbs.FlagShowAgentPanel;
+        if (self.doc.show_minimap) flags |= platform.app_api.CrashBreadcrumbs.FlagShowMinimap;
+        if (self.doc.show_command_palette) flags |= platform.app_api.CrashBreadcrumbs.FlagShowCommandPalette;
+        if (self.context_menu.open) flags |= platform.app_api.CrashBreadcrumbs.FlagContextMenuOpen;
+        if (self.agy.is_running_turn or self.agy.sock_fd >= 0) flags |= platform.app_api.CrashBreadcrumbs.FlagAgyActive;
+        if (self.isAnyGitPollerBusy()) flags |= platform.app_api.CrashBreadcrumbs.FlagGitBusy;
+        if (self.task_runner.is_running) flags |= platform.app_api.CrashBreadcrumbs.FlagTaskRunning;
+        if (self.supercomplete.sock_fd >= 0 or self.supercomplete.pending_trigger_ms > 0) {
+            flags |= platform.app_api.CrashBreadcrumbs.FlagSupercompleteActive;
+        }
+        bc.app_flags = flags;
+    }
+
+    /// Writes unsaved dirty buffers into `recovery_dir` using zero heap allocations
+    /// so it can run safely from the watchdog `SIGUSR1` handler on a stalled frame.
+    pub fn dumpCrashRecovery(self: *const EditorState, recovery_dir: []const u8) usize {
+        if (recovery_dir.len == 0 or recovery_dir.len >= 320) return 0;
+        var dir_z: [512:0]u8 = @splat(0);
+        @memcpy(dir_z[0..recovery_dir.len], recovery_dir);
+        dir_z[recovery_dir.len] = 0;
+        _ = platform.fs_util.mkdir(&dir_z, 0o755);
+
+        var written: usize = 0;
+        const clean_dir = std.mem.trimEnd(u8, recovery_dir, "/\\");
+        const max_files = @min(@min(self.fileCount(), self.buffers.len), 4096);
+        for (0..max_files) |idx| {
+            if (!self.isFileDirty(idx)) continue;
+            if (self.files[idx].isSpecial()) continue;
+
+            var name_buf: [256]u8 = undefined;
+            var name_len: usize = 0;
+            for (self.files[idx].path) |ch| {
+                if (ch == '/' or ch == '\\') {
+                    if (name_len + 2 > name_buf.len) break;
+                    name_buf[name_len] = '_';
+                    name_buf[name_len + 1] = '_';
+                    name_len += 2;
+                } else {
+                    if (name_len + 1 > name_buf.len) break;
+                    name_buf[name_len] = if (ch == ':') '_' else ch;
+                    name_len += 1;
+                }
+            }
+            if (name_len == 0) continue;
+
+            var path_z: [640:0]u8 = @splat(0);
+            const full_path = std.fmt.bufPrint(
+                path_z[0 .. path_z.len - 1],
+                "{s}/{s}",
+                .{ clean_dir, name_buf[0..name_len] },
+            ) catch continue;
+            path_z[full_path.len] = 0;
+            if (platform.fs_util.writeRawFileZ(&path_z, self.buffers[idx].slice())) {
+                written += 1;
+            }
+        }
+
+        if (self.isScratchDirty()) {
+            var scratch_z: [640:0]u8 = @splat(0);
+            if (std.fmt.bufPrint(scratch_z[0 .. scratch_z.len - 1], "{s}/__scratch__.md", .{clean_dir})) |sp| {
+                scratch_z[sp.len] = 0;
+                if (platform.fs_util.writeRawFileZ(&scratch_z, self.scratch_buf.slice())) {
+                    written += 1;
+                }
+            } else |_| {}
+        }
+        return written;
     }
 
     // ========================================================================
     // Multi-Tab & Recursive Binary Split Tree Management
     // ========================================================================
 
+    pub fn isRightPaneSlot(pane_slot: usize) bool {
+        return pane_slot >= MaxEditorPanes and pane_slot < MaxTotalPanes;
+    }
+
     pub fn paneCount(self: *const EditorState) usize {
         return std.math.clamp(@as(usize, self.doc.split_tree.pane_count), 1, MaxEditorPanes);
+    }
+
+    pub fn rightPaneCount(self: *const EditorState) usize {
+        return std.math.clamp(@as(usize, self.doc.right_split_tree.pane_count), 1, MaxRightPanes);
     }
 
     pub fn activePaneIndex(self: *const EditorState) usize {
         return self.doc.split_tree.activePaneIndex();
     }
 
+    pub fn activeRightPaneSlot(self: *const EditorState) usize {
+        return MaxEditorPanes + self.doc.right_split_tree.activePaneIndex();
+    }
+
+    pub fn effectiveActivePaneSlot(self: *const EditorState) usize {
+        if (self.doc.show_agent_panel and self.doc.right_panel_active) {
+            return self.activeRightPaneSlot();
+        }
+        return self.activePaneIndex();
+    }
+
+    pub fn setActivePaneSlot(self: *EditorState, pane_slot: usize) void {
+        const prev_slot = self.effectiveActivePaneSlot();
+        if (isRightPaneSlot(pane_slot)) {
+            const rel = @min(pane_slot - MaxEditorPanes, self.rightPaneCount() - 1);
+            self.doc.right_panel_active = true;
+            self.doc.right_split_tree.active_pane = @intCast(rel);
+        } else {
+            const clamped = @min(pane_slot, self.paneCount() - 1);
+            self.doc.right_panel_active = false;
+            self.doc.split_tree.active_pane = @intCast(clamped);
+        }
+        if (self.effectiveActivePaneSlot() != prev_slot) {
+            self.ui_ctx.requestNextFrame();
+        }
+    }
+
+    pub fn paneGroupPtr(self: *EditorState, pane_slot: usize) ?*EditorPaneGroup {
+        if (isRightPaneSlot(pane_slot)) {
+            return &self.doc.right_panes[pane_slot - MaxEditorPanes];
+        }
+        if (pane_slot < MaxEditorPanes) {
+            return &self.doc.panes[pane_slot];
+        }
+        return null;
+    }
+
+    pub fn paneGroupConst(self: *const EditorState, pane_slot: usize) ?*const EditorPaneGroup {
+        if (isRightPaneSlot(pane_slot)) {
+            return &self.doc.right_panes[pane_slot - MaxEditorPanes];
+        }
+        if (pane_slot < MaxEditorPanes) {
+            return &self.doc.panes[pane_slot];
+        }
+        return null;
+    }
+
     pub fn editorWidgetIdForPane(pane_idx: usize) ui.WidgetId {
-        const clamped = @min(pane_idx, MaxEditorPanes - 1);
+        const clamped = @min(pane_idx, MaxTotalPanes - 1);
         return ui.id(PANE_EDITOR_IDS[clamped]);
     }
 
     pub fn activeEditorWidgetId(self: *const EditorState) ui.WidgetId {
-        return editorWidgetIdForPane(self.activePaneIndex());
+        return editorWidgetIdForPane(self.effectiveActivePaneSlot());
     }
 
     /// Returns `true` when keyboard focus is inside the bottom-panel `VTerm` (`workbench_vterm`)
@@ -1887,20 +3338,32 @@ pub const EditorState = struct {
                 }
             }
         }
+        if (self.doc.show_agent_panel) {
+            const rp_count = self.rightPaneCount();
+            for (0..rp_count) |r_idx| {
+                const slot = MaxEditorPanes + r_idx;
+                if (fid == editorWidgetIdForPane(slot)) {
+                    if (self.paneActiveFile(slot)) |f_idx| {
+                        if (f_idx < wfs.len and wfs[f_idx].is_terminal) return true;
+                    }
+                }
+            }
+        }
         return false;
     }
 
     pub fn ensureValidSplitTree(self: *EditorState) void {
         self.doc.split_tree.ensureValid();
+        self.doc.right_split_tree.ensureValid();
     }
 
     pub fn paneActiveFile(self: *const EditorState, pane_idx: usize) ?usize {
-        if (pane_idx >= MaxEditorPanes) return null;
-        return self.doc.panes[pane_idx].activeItem(self.fileCount());
+        const pg = self.paneGroupConst(pane_idx) orelse return null;
+        return pg.activeItem(self.fileCount());
     }
 
     pub fn activeFileIndex(self: *const EditorState) ?usize {
-        return self.paneActiveFile(self.activePaneIndex());
+        return self.paneActiveFile(self.effectiveActivePaneSlot());
     }
 
     pub fn isBufferWordWrap(self: *const EditorState, file_idx_opt: ?usize) bool {
@@ -2028,21 +3491,25 @@ pub const EditorState = struct {
             self.syncCursorTelemetry(f_idx);
         }
         self.ui_ctx.focused_id = self.activeEditorWidgetId();
+        self.ui_ctx.requestNextFrame();
     }
 
     /// Switches the buffer shown in the currently focused split window (`openFile`).
     pub fn openFile(self: *EditorState, file_idx: usize) void {
-        self.openFileInPane(self.activePaneIndex(), file_idx);
+        self.openFileInPane(self.effectiveActivePaneSlot(), file_idx);
     }
 
-    /// Switches `pane_idx` to display `file_idx` (and adds `file_idx` to the open buffers list if needed).
+    /// Switches `pane_idx_raw` (center or right-panel slot) to display `file_idx_raw`.
     pub fn openFileInPane(self: *EditorState, pane_idx_raw: usize, file_idx_raw: usize) void {
         self.ensureValidSplitTree();
         const total = self.fileCount();
         if (total == 0) return;
-        const pane_idx = @min(pane_idx_raw, self.paneCount() - 1);
+        const pane_idx: usize = if (isRightPaneSlot(pane_idx_raw))
+            MaxEditorPanes + @min(pane_idx_raw - MaxEditorPanes, self.rightPaneCount() - 1)
+        else
+            @min(pane_idx_raw, self.paneCount() - 1);
         const file_idx: u16 = @intCast(file_idx_raw % total);
-        self.doc.split_tree.active_pane = @intCast(pane_idx);
+        self.setActivePaneSlot(pane_idx);
 
         const wf = self.workspaceFiles()[file_idx];
         if (wf.language == .markdown and !wf.is_markdown_preview) {
@@ -2063,7 +3530,9 @@ pub const EditorState = struct {
         const was_open = self.isBufferOpen(file_idx) or self.bufferVisibleInPane(file_idx) != null;
         self.ensureBufferInOpenList(file_idx);
 
-        self.doc.panes[pane_idx].setSingleItem(file_idx);
+        if (self.paneGroupPtr(pane_idx)) |pg| {
+            pg.setSingleItem(file_idx);
+        }
         if (!was_open and self.loaded_from_disk[file_idx] and !self.isFileDirty(file_idx)) {
             _ = self.reloadFileFromDiskIfChanged(file_idx);
         }
@@ -2071,7 +3540,7 @@ pub const EditorState = struct {
         self.syncCursorTelemetry(file_idx);
         self.plugins.notifyBufferOpen(self, file_idx);
         self.ui_ctx.focused_id = self.activeEditorWidgetId();
-        self.ui_ctx.invalidateWindow();
+        self.ui_ctx.requestNextFrame();
     }
 
     /// Creates a new interactive PTY-backed `*terminal-N*` buffer either in the active split window
@@ -2079,13 +3548,13 @@ pub const EditorState = struct {
     pub fn createTerminalBuffer(self: *EditorState, split_to_side: bool) void {
         if (self.file_count == 0) {
             self.refreshWorkspaceFiles(false);
-            self.agy.syncWorkspaceRoot(self.workspaceRoot());
+            self.agy.syncWorkspaceRoot(if (self.has_opened_workspace) self.workspaceRoot() else "");
         }
 
         const new_idx = self.ensureFreeDynamicFileSlot() orelse return;
         const t_slot = self.allocTerminalSlot();
-        self.term_vterms[t_slot].deinit();
-        self.term_vterms[t_slot] = ui.VTerm.init();
+        self.term_vterms[t_slot].resetInPlace();
+        self.term_vterms[t_slot].setWorkingDir(if (self.has_opened_workspace) self.workspaceRoot() else "");
         self.term_slot_used[t_slot] = true;
 
         var name_buf: [32]u8 = undefined;
@@ -2108,7 +3577,7 @@ pub const EditorState = struct {
 
         self.ensureBufferInOpenList(new_idx);
         if (split_to_side) {
-            self.splitPaneDirection(self.activePaneIndex(), false, false, new_idx, null);
+            self.splitPaneDirection(self.effectiveActivePaneSlot(), false, false, new_idx, null);
         } else {
             self.openFile(new_idx);
         }
@@ -2118,24 +3587,35 @@ pub const EditorState = struct {
         self.setStatusNotice(msg);
     }
 
-    /// Creates a new interactive Antigravity `*agent-N*` buffer sharing the same `agy` process hub
+    /// Creates a new interactive `*agent-N*` buffer using `self.doc.default_agent_provider`
     /// either in the active split window (`split_to_side == false`) or in a new horizontal split window
     /// to the right (`split_to_side == true`).
     pub fn createAgentBuffer(self: *EditorState, split_to_side: bool) void {
+        self.createAgentBufferWithProvider(split_to_side, null);
+    }
+
+    pub fn createAgentBufferWithProvider(
+        self: *EditorState,
+        split_to_side: bool,
+        provider_opt: ?agy_client.AgentProvider,
+    ) void {
         if (self.file_count == 0) {
             self.refreshWorkspaceFiles(false);
-            self.agy.syncWorkspaceRoot(self.workspaceRoot());
+            self.agy.syncWorkspaceRoot(if (self.has_opened_workspace) self.workspaceRoot() else "");
             self.syncAgyHubState();
         }
 
+        const target_provider = provider_opt orelse self.doc.default_agent_provider;
         const new_idx = self.ensureFreeDynamicFileSlot() orelse return;
         const a_slot = self.allocAgentSlot();
-        self.agent_sessions[a_slot].deinit();
-        self.agent_sessions[a_slot] = agy_client.AgySession.init();
+        self.agent_sessions[a_slot].resetInPlace(target_provider);
+        self.agent_sessions[a_slot].async_hub_managed = true;
         self.agent_sessions[a_slot].mode = self.agy.mode;
-        self.agent_sessions[a_slot].effort = self.agy.effort;
-        self.agent_sessions[a_slot].selected_model_idx = self.agy.selected_model_idx;
-        self.agent_sessions[a_slot].shareHubStateFrom(&self.agy);
+        if (self.agy.provider == target_provider) {
+            self.agent_sessions[a_slot].effort = self.agy.effort;
+            self.agent_sessions[a_slot].selected_model_idx = self.agy.selected_model_idx;
+            self.agent_sessions[a_slot].shareHubStateFrom(&self.agy);
+        }
         self.agent_prompts[a_slot].clear();
         self.agent_slot_used[a_slot] = true;
         self.syncAgyHubState();
@@ -2160,7 +3640,7 @@ pub const EditorState = struct {
 
         self.ensureBufferInOpenList(new_idx);
         if (split_to_side) {
-            self.splitPaneDirection(self.activePaneIndex(), false, false, new_idx, null);
+            self.splitPaneDirection(self.effectiveActivePaneSlot(), false, false, new_idx, null);
         } else {
             self.openFile(new_idx);
         }
@@ -2168,6 +3648,128 @@ pub const EditorState = struct {
         var msg_buf: [64]u8 = undefined;
         const msg = std.fmt.bufPrint(&msg_buf, "Created {s}", .{agent_name}) catch "Created agent buffer";
         self.setStatusNotice(msg);
+    }
+
+    /// Finds an existing open `*agent-N*` buffer pane slot (preferring active pane, then right panel, then center).
+    pub fn findAgentPaneSlot(self: *const EditorState) ?usize {
+        const wfs = self.workspaceFiles();
+        const eff = self.effectiveActivePaneSlot();
+        if (self.paneActiveFile(eff)) |f_idx| {
+            if (f_idx < wfs.len and wfs[f_idx].is_agent) return eff;
+        }
+        if (self.doc.show_agent_panel) {
+            const rp_count = self.rightPaneCount();
+            for (0..rp_count) |r_idx| {
+                const slot = MaxEditorPanes + r_idx;
+                if (self.paneActiveFile(slot)) |f_idx| {
+                    if (f_idx < wfs.len and wfs[f_idx].is_agent) return slot;
+                }
+            }
+        }
+        const p_count = self.paneCount();
+        for (0..p_count) |p_idx| {
+            if (self.paneActiveFile(p_idx)) |f_idx| {
+                if (f_idx < wfs.len and wfs[f_idx].is_agent) return p_idx;
+            }
+        }
+        return null;
+    }
+
+    /// Toggles the agent buffer in the current split: if currently viewing an agent buffer,
+    /// switches back to the previously open non-agent buffer in that split (or first non-agent tab);
+    /// otherwise records the current buffer and opens/creates the agent buffer in the current split.
+    pub fn toggleAgentInCurrentSplit(self: *EditorState) void {
+        const cur_pane = self.effectiveActivePaneSlot();
+        const wfs = self.workspaceFiles();
+        if (self.paneActiveFile(cur_pane)) |f_idx| {
+            if (f_idx < wfs.len and wfs[f_idx].is_agent) {
+                if (self.last_non_agent_file_by_pane[cur_pane]) |prev_idx| {
+                    if (prev_idx < wfs.len and !wfs[prev_idx].is_agent) {
+                        self.openFileInPane(prev_idx, cur_pane);
+                        self.ui_ctx.focused_id = editorWidgetIdForPane(cur_pane);
+                        return;
+                    }
+                }
+                if (self.paneGroupConst(cur_pane)) |pg| {
+                    for (pg.tabs[0..pg.count()]) |tab_idx| {
+                        if (tab_idx < wfs.len and !wfs[tab_idx].is_agent) {
+                            self.openFileInPane(tab_idx, cur_pane);
+                            self.ui_ctx.focused_id = editorWidgetIdForPane(cur_pane);
+                            return;
+                        }
+                    }
+                }
+                if (self.paneGroupPtr(cur_pane)) |pg_mut| {
+                    pg_mut.tab_count = 0;
+                    pg_mut.active_tab = 0;
+                }
+                self.ui_ctx.focused_id = editorWidgetIdForPane(cur_pane);
+                return;
+            }
+            self.last_non_agent_file_by_pane[cur_pane] = f_idx;
+        } else {
+            self.last_non_agent_file_by_pane[cur_pane] = null;
+        }
+        _ = self.openOrCreateAgentInCurrentSplit();
+    }
+
+    /// Opens an existing `*agent-N*` buffer in the current split (or creates `*agent-1*` if none exists),
+    /// without opening or modifying the right side panel.
+    pub fn openOrCreateAgentInCurrentSplit(self: *EditorState) struct { file_idx: usize, slot: usize, pane_slot: usize } {
+        const cur_pane = self.effectiveActivePaneSlot();
+        const wfs = self.workspaceFiles();
+        if (self.paneActiveFile(cur_pane)) |f_idx| {
+            if (f_idx < wfs.len and wfs[f_idx].is_agent) {
+                const a_slot = self.ensureAgentSlot(wfs[f_idx].agent_slot);
+                self.ui_ctx.focused_id = editorWidgetIdForPane(cur_pane);
+                return .{ .file_idx = f_idx, .slot = a_slot, .pane_slot = cur_pane };
+            }
+        }
+        for (wfs, 0..) |wf, f_idx| {
+            if (wf.is_agent) {
+                const a_slot = self.ensureAgentSlot(wf.agent_slot);
+                self.openFile(f_idx);
+                const p_slot = self.effectiveActivePaneSlot();
+                self.ui_ctx.focused_id = editorWidgetIdForPane(p_slot);
+                return .{ .file_idx = f_idx, .slot = a_slot, .pane_slot = p_slot };
+            }
+        }
+        self.createAgentBuffer(false);
+        const p_slot = self.effectiveActivePaneSlot();
+        const f_idx = self.paneActiveFile(p_slot) orelse self.activeFileIndex() orelse 0;
+        const a_slot = if (f_idx < self.workspaceFiles().len and self.workspaceFiles()[f_idx].is_agent)
+            self.ensureAgentSlot(self.workspaceFiles()[f_idx].agent_slot)
+        else
+            0;
+        return .{ .file_idx = f_idx, .slot = a_slot, .pane_slot = p_slot };
+    }
+
+    /// Shows the right side panel and ensures an `*agent-N*` buffer is open and focused in it.
+    /// Returns the `file_idx` and `agent_slot` of that buffer.
+    pub fn ensureAgentBufferInRightPanel(self: *EditorState) struct { file_idx: usize, slot: usize, pane_slot: usize } {
+        self.doc.show_agent_panel = true;
+        self.doc.right_panel_active = true;
+        const wfs = self.workspaceFiles();
+        const rp_count = self.rightPaneCount();
+        for (0..rp_count) |r_idx| {
+            const p_slot = MaxEditorPanes + r_idx;
+            if (self.paneActiveFile(p_slot)) |f_idx| {
+                if (f_idx < wfs.len and wfs[f_idx].is_agent) {
+                    const a_slot = self.ensureAgentSlot(wfs[f_idx].agent_slot);
+                    self.setActivePaneSlot(p_slot);
+                    self.ui_ctx.focused_id = editorWidgetIdForPane(p_slot);
+                    return .{ .file_idx = f_idx, .slot = a_slot, .pane_slot = p_slot };
+                }
+            }
+        }
+        const target_slot = self.activeRightPaneSlot();
+        self.createAgentBuffer(false);
+        const f_idx = self.paneActiveFile(target_slot) orelse self.activeFileIndex() orelse 0;
+        const a_slot = if (f_idx < self.workspaceFiles().len and self.workspaceFiles()[f_idx].is_agent)
+            self.ensureAgentSlot(self.workspaceFiles()[f_idx].agent_slot)
+        else
+            0;
+        return .{ .file_idx = f_idx, .slot = a_slot, .pane_slot = self.effectiveActivePaneSlot() };
     }
 
     /// Creates/opens the `*Markdown Preview*` buffer either in the active split window (`split_to_side == false`)
@@ -2194,7 +3796,7 @@ pub const EditorState = struct {
     pub fn createBoundMarkdownPreviewBuffer(self: *EditorState, split_to_side: bool) void {
         if (self.file_count == 0) {
             self.refreshWorkspaceFiles(false);
-            self.agy.syncWorkspaceRoot(self.workspaceRoot());
+            self.agy.syncWorkspaceRoot(if (self.has_opened_workspace) self.workspaceRoot() else "");
         }
 
         const wfs = self.workspaceFiles();
@@ -2584,7 +4186,7 @@ pub const EditorState = struct {
 
         const custom_path = self.pdf_custom_path.slice();
         const custom_bytes = self.pdf_custom_bytes.slice();
-        const eff_path = if (is_direct_pdf)
+        const raw_eff_path = if (is_direct_pdf)
             active_file.path
         else if (custom_path.len > 0)
             custom_path
@@ -2592,11 +4194,12 @@ pub const EditorState = struct {
             src_wf.path
         else
             "";
+        const eff_path = if (raw_eff_path.len > 0) self.resolveWorkspacePathArena(raw_eff_path) else "";
         const eff_bytes = if (is_direct_pdf)
             src_slice
         else if (custom_bytes.len > 0)
             custom_bytes
-        else if (eff_path.len > 0)
+        else if (raw_eff_path.len > 0)
             src_slice
         else
             ui.SAMPLE_PDF_DOC;
@@ -2655,48 +4258,6 @@ pub const EditorState = struct {
         else
             "";
 
-        const err_null = if (@import("builtin").os.tag == .windows) "2>NUL" else "2>/dev/null";
-        var cmd_buf: [512]u8 = undefined;
-        const cmd_slice = if (commit_sha.len > 0 and rel_path.len > 0)
-            std.fmt.bufPrint(&cmd_buf, "git show --format=short -U4 \"{s}\" -- \"{s}\" " ++ err_null ++ "\x00", .{ commit_sha, rel_path }) catch return
-        else if (commit_sha.len > 0)
-            std.fmt.bufPrint(&cmd_buf, "git show --format=short -U4 \"{s}\" " ++ err_null ++ "\x00", .{commit_sha}) catch return
-        else if (self.doc.git_diff_staged and rel_path.len > 0)
-            std.fmt.bufPrint(&cmd_buf, "git diff --cached -U4 -- \"{s}\" " ++ err_null ++ "\x00", .{rel_path}) catch return
-        else if (rel_path.len > 0)
-            std.fmt.bufPrint(&cmd_buf, "git diff -U4 -- \"{s}\" " ++ err_null ++ "\x00", .{rel_path}) catch return
-        else
-            std.fmt.bufPrint(&cmd_buf, "git diff -U4 " ++ err_null ++ "\x00", .{}) catch return;
-
-        var out_buf: [16384]u8 = undefined;
-        var total_read: usize = 0;
-        const cmd_z: [*:0]const u8 = @ptrCast(cmd_slice.ptr);
-        if (popen(cmd_z, "r")) |fp| {
-            defer _ = pclose(fp);
-            while (total_read < out_buf.len) {
-                const n = std.c.fread(out_buf[total_read..].ptr, 1, out_buf.len - total_read, fp);
-                if (n == 0) break;
-                total_read += n;
-            }
-        }
-
-        // If working-tree diff is empty and we are not viewing a commit, also check `git diff HEAD`
-        if (total_read == 0 and commit_sha.len == 0 and rel_path.len > 0) {
-            if (std.fmt.bufPrint(&cmd_buf, "git diff HEAD -U4 -- \"{s}\" " ++ err_null ++ "\x00", .{rel_path})) |head_cmd| {
-                const head_z: [*:0]const u8 = @ptrCast(head_cmd.ptr);
-                if (popen(head_z, "r")) |fp| {
-                    defer _ = pclose(fp);
-                    while (total_read < out_buf.len) {
-                        const n = std.c.fread(out_buf[total_read..].ptr, 1, out_buf.len - total_read, fp);
-                        if (n == 0) break;
-                        total_read += n;
-                    }
-                }
-            } else |_| {}
-        }
-
-        self.git_diff_custom_text.set(out_buf[0..total_read]);
-
         var title_buf: [128]u8 = undefined;
         const title_str = if (commit_sha.len > 0 and rel_path.len > 0)
             std.fmt.bufPrint(&title_buf, "{s} @ {s}", .{ rel_path, commit_sha }) catch rel_path
@@ -2706,12 +4267,71 @@ pub const EditorState = struct {
             rel_path
         else
             "Workspace Diff";
+        const target_changed = !std.mem.eql(u8, self.git_diff_title.slice(), title_str);
         self.git_diff_title.set(title_str);
-        for (&self.git_diff_views) |*dv| {
-            dv.scroll_y = 0;
-            dv.scroll_x = 0;
-            dv.current_hunk = 0;
-            dv.selected_row = 0;
+        if (target_changed) {
+            self.git_diff_custom_text.clear();
+            for (&self.git_diff_views) |*dv| {
+                dv.scroll_y = 0;
+                dv.scroll_x = 0;
+                dv.current_hunk = 0;
+                dv.selected_row = 0;
+            }
+        }
+        self.ui_ctx.last_diff_data = null;
+        self.ui_ctx.last_diff_source_ptr = null;
+        self.ui_ctx.last_diff_source_len = 0;
+
+        var is_untracked = false;
+        if (rel_path.len > 0) {
+            if (self.findWorkspaceFileIndexByPath(rel_path)) |f_idx| {
+                if (f_idx < self.git_file_statuses.len) {
+                    is_untracked = self.git_file_statuses[f_idx].untracked and !self.git_file_statuses[f_idx].staged;
+                }
+            }
+        }
+
+        const ws_root = self.workspaceRoot();
+        const eff_ws = if (self.has_opened_workspace) ws_root else "";
+        const has_zvcs_db = fileExistsInWorkspace(ws_root, ".vcs/db.vcs");
+        self.git_diff_poller.requestDiff(
+            eff_ws,
+            rel_path,
+            commit_sha,
+            self.doc.git_diff_staged,
+            is_untracked,
+            has_zvcs_db,
+        );
+        if (self.git_diff_poller.isBusy()) {
+            if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+        }
+    }
+
+    pub fn findPaneWithBuffer(self: *const EditorState, target_file_idx: usize) ?usize {
+        const p_cnt = self.paneCount();
+        for (0..p_cnt) |p_i| {
+            if (self.paneActiveFile(p_i)) |f_i| {
+                if (f_i == target_file_idx) return p_i;
+            }
+        }
+        return null;
+    }
+
+    pub fn selectCommitInVcsGraph(self: *EditorState, commit_sha: []const u8) void {
+        if (commit_sha.len < 2 or commit_sha[0] != 'c') return;
+        const cid = std.fmt.parseInt(u32, commit_sha[1..], 10) catch return;
+        for (self.vcs_graph_data.commits[0..self.vcs_graph_data.commit_count], 0..) |cm, idx| {
+            if (cm.id == cid) {
+                for (&self.vcs_graph_views) |*gv| {
+                    gv.selected_idx = idx;
+                    gv.setExpanded(idx, true);
+                }
+                self.ui_ctx.invalidateWindow();
+                if (self.ui_ctx.platform_ctx) |pctx| {
+                    pctx.needs_continuous_redraw = true;
+                }
+                break;
+            }
         }
     }
 
@@ -2728,14 +4348,28 @@ pub const EditorState = struct {
             }
         }
         self.refreshActiveGitDiffContent();
+        for (&self.git_diff_views) |*dv| {
+            dv.mode = if (split_to_side) .split else .unified;
+        }
         const preview_idx = self.gitDiffPreviewBufferIndex();
         self.ensureBufferInOpenList(preview_idx);
-        if (split_to_side) {
-            self.splitPaneDirection(self.activePaneIndex(), false, false, preview_idx, null);
-        } else {
-            self.openFile(preview_idx);
+        if (self.findPaneWithBuffer(preview_idx) == null) {
+            if (split_to_side) {
+                if (self.paneCount() > 1) {
+                    const target_pane = (self.activePaneIndex() + 1) % self.paneCount();
+                    self.openFileInPane(target_pane, preview_idx);
+                } else {
+                    self.splitPaneDirection(self.activePaneIndex(), false, false, preview_idx, null);
+                }
+            } else {
+                self.openFile(preview_idx);
+            }
         }
-        self.setStatusNotice("Opened *Git Diff* buffer");
+        self.setStatusNotice(if (split_to_side) "Opened *Git Diff* (Split View)" else "Opened *Git Diff* buffer");
+        self.ui_ctx.invalidateWindow();
+        if (self.ui_ctx.platform_ctx) |pctx| {
+            pctx.needs_continuous_redraw = true;
+        }
     }
 
     /// Opens `*Git Diff*` for a specific workspace path, staged/unstaged state, or commit SHA.
@@ -2760,16 +4394,99 @@ pub const EditorState = struct {
         }
         self.doc.git_diff_staged = staged;
         self.git_diff_commit.set(commit_sha);
+        if (commit_sha.len > 0) {
+            self.selectCommitInVcsGraph(commit_sha);
+        }
         self.refreshActiveGitDiffContent();
+        for (&self.git_diff_views) |*dv| {
+            dv.mode = if (split_to_side) .split else .unified;
+        }
 
         const preview_idx = self.gitDiffPreviewBufferIndex();
+        self.ensureBufferInOpenList(preview_idx);
+        if (self.findPaneWithBuffer(preview_idx) == null) {
+            if (split_to_side) {
+                if (self.paneCount() > 1) {
+                    const target_pane = (self.activePaneIndex() + 1) % self.paneCount();
+                    self.openFileInPane(target_pane, preview_idx);
+                } else {
+                    self.splitPaneDirection(self.activePaneIndex(), false, false, preview_idx, null);
+                }
+            } else {
+                self.openFile(preview_idx);
+            }
+        }
+        self.setStatusNotice(if (split_to_side) "Opened *Git Diff* (Split View)" else "Opened *Git Diff* buffer");
+        self.ui_ctx.invalidateWindow();
+        if (self.ui_ctx.platform_ctx) |pctx| {
+            pctx.needs_continuous_redraw = true;
+        }
+    }
+
+    fn buildVcsGraphFromGitCommits(self: *EditorState) void {
+        self.vcs_graph_data = .{};
+        self.vcs_graph_data.is_zvcs = false;
+        const br = self.git_branch.slice();
+        self.vcs_graph_data.setBranch(if (br.len > 0) br else "main");
+
+        const max_git = @min(self.git_commit_count, ui.vcs_graph_viewer_mod.MaxGraphCommits);
+        for (0..max_git) |i| {
+            const gc = &self.git_commits[i];
+            var entry: ui.VcsGraphCommit = .{};
+            entry.id = @intCast(max_git - i);
+            entry.parent1 = if (i + 1 < max_git) @intCast(max_git - (i + 1)) else null;
+            entry.is_head = (i == 0);
+            entry.setHash(gc.hash());
+            entry.setAuthor(gc.rel_time_str.slice());
+            entry.setSubject(gc.subject());
+            if (i == 0 and br.len > 0) {
+                entry.setBranch(br);
+            }
+            const f_cnt = @min(gc.fileCount(), ui.vcs_graph_viewer_mod.MaxCommitFiles);
+            for (0..f_cnt) |f_i| {
+                const cf = gc.files_list.items[f_i];
+                entry.files[f_i] = .{ .status = cf.status };
+                entry.files[f_i].setPath(cf.path.slice());
+            }
+            entry.file_count = @intCast(f_cnt);
+            self.vcs_graph_data.commits[i] = entry;
+            self.vcs_graph_data.commit_count += 1;
+        }
+        ui.vcs_graph_viewer_mod.assignSwimlanes(&self.vcs_graph_data);
+    }
+
+    pub fn refreshActiveVcsGraphContent(self: *EditorState) void {
+        const ws_root = self.workspaceRoot();
+        const has_zvcs_db = fileExistsInWorkspace(ws_root, ".vcs/db.vcs");
+        if (!has_zvcs_db) {
+            self.buildVcsGraphFromGitCommits();
+            return;
+        }
+
+        const eff_ws = if (self.has_opened_workspace) ws_root else "";
+        self.vcs_graph_poller.setWorkingDir(eff_ws);
+        const cmd = if (@import("builtin").os.tag == .windows)
+            "(zig-out\\bin\\zig_vcs status -s || zig_vcs status -s) 2>NUL & echo ---ZVCS_SEP--- & (zig-out\\bin\\zig_vcs log --json -n 128 || zig_vcs log --json -n 128) 2>NUL"
+        else
+            "(./zig-out/bin/zig_vcs status -s || zig_vcs status -s) 2>/dev/null; printf '\\n---ZVCS_SEP---\\n'; (./zig-out/bin/zig_vcs log --json -n 128 || zig_vcs log --json -n 128) 2>/dev/null";
+        self.vcs_graph_poller.request(cmd);
+        if (self.vcs_graph_poller.isBusy()) {
+            if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+        }
+    }
+
+    /// Creates/opens the hardware-accelerated Skia vector `*VCS Graph*` buffer either in the active
+    /// split window (`split_to_side == false`) or in a new horizontal split window to the right (`split_to_side == true`).
+    pub fn openVcsGraphPreviewBuffer(self: *EditorState, split_to_side: bool) void {
+        self.refreshActiveVcsGraphContent();
+        const preview_idx = self.vcsGraphPreviewBufferIndex();
         self.ensureBufferInOpenList(preview_idx);
         if (split_to_side) {
             self.splitPaneDirection(self.activePaneIndex(), false, false, preview_idx, null);
         } else {
             self.openFile(preview_idx);
         }
-        self.setStatusNotice("Opened *Git Diff* buffer");
+        self.setStatusNotice("Opened *VCS Graph* vector buffer");
         self.ui_ctx.invalidateWindow();
     }
 
@@ -2819,14 +4536,18 @@ pub const EditorState = struct {
     /// through the open buffers list (like Emacs mode-line left-click / right-click on the buffer name).
     pub fn cyclePaneBuffer(self: *EditorState, pane_idx_raw: usize, delta: isize) void {
         self.ensureValidSplitTree();
-        const pane_idx = @min(pane_idx_raw, self.paneCount() - 1);
-        self.doc.split_tree.active_pane = @intCast(pane_idx);
+        const pane_idx: usize = if (isRightPaneSlot(pane_idx_raw))
+            MaxEditorPanes + @min(pane_idx_raw - MaxEditorPanes, self.rightPaneCount() - 1)
+        else
+            @min(pane_idx_raw, self.paneCount() - 1);
+        self.setActivePaneSlot(pane_idx);
 
         const open_count = self.openBufferCount();
         if (open_count == 0) return;
 
         const cur_file = self.paneActiveFile(pane_idx) orelse self.doc.open_buffers[0];
         const total = self.fileCount();
+        const pg = self.paneGroupPtr(pane_idx) orelse return;
 
         if (open_count > 1 and self.paneActiveFile(pane_idx) != null) {
             var cur_slot: usize = 0;
@@ -2841,24 +4562,31 @@ pub const EditorState = struct {
             else
                 (cur_slot + open_count - 1) % open_count;
             const next_file: u16 = self.doc.open_buffers[next_slot] % @as(u16, @intCast(total));
-            self.doc.panes[pane_idx].setSingleItem(next_file);
+            pg.setSingleItem(next_file);
             self.syncCursorTelemetry(next_file);
         } else {
             const next_file: u16 = self.doc.open_buffers[0] % @as(u16, @intCast(total));
-            self.doc.panes[pane_idx].setSingleItem(next_file);
+            pg.setSingleItem(next_file);
             self.syncCursorTelemetry(next_file);
         }
         self.ui_ctx.focused_id = self.activeEditorWidgetId();
+        self.ui_ctx.requestNextFrame();
     }
 
-    /// Closes tab `tab_idx` in `pane_idx`. Collapses the split pane automatically if it becomes empty and `pane_count > 1`.
+    /// Closes tab `tab_idx` in `pane_idx` (center or right panel). Collapses the split pane automatically if empty and >1 pane in its dock.
     pub fn closeTabInPane(self: *EditorState, pane_idx: usize, tab_idx: usize) void {
         self.ensureValidSplitTree();
-        if (pane_idx >= self.paneCount()) return;
-        const pane = &self.doc.panes[pane_idx];
+        const is_right = isRightPaneSlot(pane_idx);
+        if (is_right) {
+            if (pane_idx - MaxEditorPanes >= self.rightPaneCount()) return;
+        } else {
+            if (pane_idx >= self.paneCount()) return;
+        }
+        const pane = self.paneGroupPtr(pane_idx) orelse return;
         if (!pane.removeTabSlot(tab_idx)) return;
 
-        if (pane.tab_count == 0 and self.paneCount() > 1) {
+        const dock_panes = if (is_right) self.rightPaneCount() else self.paneCount();
+        if (pane.tab_count == 0 and dock_panes > 1) {
             self.closeSplitPane(pane_idx);
             return;
         }
@@ -2867,19 +4595,30 @@ pub const EditorState = struct {
             self.syncCursorTelemetry(f_idx);
         }
         self.ui_ctx.focused_id = self.activeEditorWidgetId();
+        self.ui_ctx.requestNextFrame();
     }
 
-    /// Closes the active split window if `pane_count > 1` (`C-x 0`), or kills the active buffer (`Cmd+W`).
+    /// Closes the active split window if >1 pane in its dock (`C-x 0`), or kills the active buffer (`Cmd+W`).
     pub fn closeActiveTab(self: *EditorState) void {
-        const p_idx = self.activePaneIndex();
-        if (self.paneCount() > 1) {
+        const p_idx = self.effectiveActivePaneSlot();
+        const is_right = isRightPaneSlot(p_idx);
+        const dock_panes = if (is_right) self.rightPaneCount() else self.paneCount();
+        if (dock_panes > 1) {
             self.closeSplitPane(p_idx);
         } else if (self.paneActiveFile(p_idx)) |f_idx| {
-            self.killBuffer(f_idx);
+            if (is_right) {
+                self.closeTabInPane(p_idx, self.paneGroupConst(p_idx).?.activeSlot() orelse 0);
+            } else {
+                self.killBuffer(f_idx);
+            }
+        } else if (is_right) {
+            self.doc.show_agent_panel = false;
+            self.doc.right_panel_active = false;
+            self.ui_ctx.focused_id = self.activeEditorWidgetId();
         }
     }
 
-    /// Splits `target_pane_raw` either horizontally (`vertical == false`, left/right) or vertically (`vertical == true`, top/bottom)
+    /// Splits `target_pane_raw` (center or right panel) either horizontally (`vertical == false`) or vertically (`vertical == true`)
     /// via `ui.SplitTree.splitLeaf`.
     pub fn splitPaneDirection(
         self: *EditorState,
@@ -2890,8 +4629,13 @@ pub const EditorState = struct {
         remove_tab_from_target: ?usize,
     ) void {
         self.ensureValidSplitTree();
-        const target_pane = @min(target_pane_raw, self.paneCount() - 1);
-        const src_pane_ptr = &self.doc.panes[target_pane];
+        const is_right = isRightPaneSlot(target_pane_raw);
+        const rel_target = if (is_right)
+            @min(target_pane_raw - MaxEditorPanes, self.rightPaneCount() - 1)
+        else
+            @min(target_pane_raw, self.paneCount() - 1);
+        const target_pane = if (is_right) MaxEditorPanes + rel_target else rel_target;
+        const src_pane_ptr = self.paneGroupPtr(target_pane) orelse return;
         const default_tab_slot: ?usize = if (explicit_file == null and src_pane_ptr.tab_count > 1)
             @min(@as(usize, src_pane_ptr.active_tab), @as(usize, src_pane_ptr.tab_count - 1))
         else
@@ -2899,12 +4643,17 @@ pub const EditorState = struct {
 
         const opt_file = explicit_file orelse self.paneActiveFile(target_pane);
 
-        const new_pane_idx = self.doc.split_tree.splitLeaf(target_pane, vertical, place_new_first) orelse {
+        const new_rel_opt = if (is_right)
+            self.doc.right_split_tree.splitLeaf(rel_target, vertical, place_new_first)
+        else
+            self.doc.split_tree.splitLeaf(rel_target, vertical, place_new_first);
+        const new_rel = new_rel_opt orelse {
             if (opt_file) |raw_file| {
                 self.openFileInPane(target_pane, raw_file);
             }
             return;
         };
+        const new_pane_idx = if (is_right) MaxEditorPanes + new_rel else new_rel;
 
         if (default_tab_slot) |rem_slot| {
             if (src_pane_ptr.tab_count > 1) {
@@ -2912,23 +4661,25 @@ pub const EditorState = struct {
             }
         }
 
+        const dst_pane_ptr = self.paneGroupPtr(new_pane_idx) orelse return;
         if (opt_file) |raw_file| {
             if (self.fileCount() > 0) {
                 const file_idx: u16 = @intCast(raw_file % self.fileCount());
-                self.doc.panes[new_pane_idx] = .{};
-                self.doc.panes[new_pane_idx].setSingleItem(file_idx);
+                dst_pane_ptr.* = .{};
+                dst_pane_ptr.setSingleItem(file_idx);
                 if (self.buffer_initialized[file_idx] and explicit_file == null) {
                     self.buffers[file_idx].copyScrollStateBetweenPanes(target_pane, new_pane_idx);
                 }
                 self.syncCursorTelemetry(file_idx);
             } else {
-                self.doc.panes[new_pane_idx] = .{};
+                dst_pane_ptr.* = .{};
             }
         } else {
-            self.doc.panes[new_pane_idx] = .{};
+            dst_pane_ptr.* = .{};
             self.scratch_buf.copyScrollStateBetweenPanes(target_pane, new_pane_idx);
         }
 
+        self.setActivePaneSlot(new_pane_idx);
         self.ui_ctx.focused_id = self.activeEditorWidgetId();
     }
 
@@ -2944,44 +4695,80 @@ pub const EditorState = struct {
 
     /// Splits the currently active editor pane horizontally (`Cmd+\`).
     pub fn splitEditorRight(self: *EditorState) void {
-        self.splitPaneHorizontal(self.activePaneIndex());
+        self.splitPaneHorizontal(self.effectiveActivePaneSlot());
     }
 
     /// Splits the currently active editor pane vertically (`Shift+Cmd+\`).
     pub fn splitEditorDown(self: *EditorState) void {
-        self.splitPaneVertical(self.activePaneIndex());
+        self.splitPaneVertical(self.effectiveActivePaneSlot());
     }
 
-    /// Closes split pane `close_pane_idx` via `ui.SplitTree.removeLeaf` and shifts `doc.panes`.
+    /// Closes split pane `close_pane_idx` (center or right panel) via `ui.SplitTree.removeLeaf` and shifts panes.
     pub fn closeSplitPane(self: *EditorState, close_pane_idx: usize) void {
-        const old_pane_count = self.paneCount();
-        if (!self.doc.split_tree.removeLeaf(close_pane_idx)) return;
+        const is_right = isRightPaneSlot(close_pane_idx);
+        if (is_right) {
+            const old_count = self.rightPaneCount();
+            const rel = close_pane_idx - MaxEditorPanes;
+            if (!self.doc.right_split_tree.removeLeaf(rel)) return;
 
-        var i: usize = close_pane_idx;
-        while (i + 1 < old_pane_count) : (i += 1) {
-            self.doc.panes[i] = self.doc.panes[i + 1];
-            self.git_diff_views[i] = self.git_diff_views[i + 1];
-            self.pdf_views[i] = self.pdf_views[i + 1];
-            self.image_views[i] = self.image_views[i + 1];
-            self.audio_views[i] = self.audio_views[i + 1];
-            self.video_views[i] = self.video_views[i + 1];
-            self.scratch_buf.copyScrollStateBetweenPanes(i + 1, i);
-            for (0..self.file_count) |f_i| {
-                if (self.buffer_initialized[f_i]) {
-                    self.buffers[f_i].copyScrollStateBetweenPanes(i + 1, i);
+            var r_i: usize = rel;
+            while (r_i + 1 < old_count) : (r_i += 1) {
+                const dst_slot = MaxEditorPanes + r_i;
+                const src_slot = dst_slot + 1;
+                self.doc.right_panes[r_i] = self.doc.right_panes[r_i + 1];
+                self.git_diff_views[dst_slot] = self.git_diff_views[src_slot];
+                self.pdf_views[dst_slot] = self.pdf_views[src_slot];
+                self.image_views[dst_slot] = self.image_views[src_slot];
+                self.audio_views[dst_slot] = self.audio_views[src_slot];
+                self.video_views[dst_slot] = self.video_views[src_slot];
+                self.scratch_buf.copyScrollStateBetweenPanes(src_slot, dst_slot);
+                for (0..self.file_count) |f_i| {
+                    if (self.buffer_initialized[f_i]) {
+                        self.buffers[f_i].copyScrollStateBetweenPanes(src_slot, dst_slot);
+                    }
                 }
             }
+            self.doc.right_panel_active = true;
+        } else {
+            const old_pane_count = self.paneCount();
+            if (!self.doc.split_tree.removeLeaf(close_pane_idx)) return;
+
+            var i: usize = close_pane_idx;
+            while (i + 1 < old_pane_count) : (i += 1) {
+                self.doc.panes[i] = self.doc.panes[i + 1];
+                self.git_diff_views[i] = self.git_diff_views[i + 1];
+                self.pdf_views[i] = self.pdf_views[i + 1];
+                self.image_views[i] = self.image_views[i + 1];
+                self.audio_views[i] = self.audio_views[i + 1];
+                self.video_views[i] = self.video_views[i + 1];
+                self.scratch_buf.copyScrollStateBetweenPanes(i + 1, i);
+                for (0..self.file_count) |f_i| {
+                    if (self.buffer_initialized[f_i]) {
+                        self.buffers[f_i].copyScrollStateBetweenPanes(i + 1, i);
+                    }
+                }
+            }
+            self.doc.right_panel_active = false;
         }
 
         if (self.activeFileIndex()) |f_idx| {
             self.syncCursorTelemetry(f_idx);
         }
         self.ui_ctx.focused_id = self.activeEditorWidgetId();
+        self.ui_ctx.requestNextFrame();
     }
 
     pub fn focusPane(self: *EditorState, pane_idx: usize) void {
-        if (pane_idx < self.paneCount()) {
-            self.doc.split_tree.active_pane = @intCast(pane_idx);
+        if (isRightPaneSlot(pane_idx)) {
+            if (pane_idx - MaxEditorPanes < self.rightPaneCount()) {
+                self.setActivePaneSlot(pane_idx);
+                if (self.activeFileIndex()) |f_idx| {
+                    self.syncCursorTelemetry(f_idx);
+                }
+                self.ui_ctx.focused_id = self.activeEditorWidgetId();
+            }
+        } else if (pane_idx < self.paneCount()) {
+            self.setActivePaneSlot(pane_idx);
             if (self.activeFileIndex()) |f_idx| {
                 self.syncCursorTelemetry(f_idx);
             }
@@ -3093,8 +4880,11 @@ pub const EditorState = struct {
         if (idx >= self.file_count) return;
         _ = self.ensureBufferSlotInit(idx);
         if (!self.loaded_from_disk[idx] and !self.isFileDirty(idx) and !self.files[idx].isSpecial()) {
-            if (self.disk_mtime_hashes[idx] != 0 and isDatalessFileOnDisk(self.files[idx].path.ptr)) {
-                return;
+            if (self.disk_mtime_hashes[idx] != 0) {
+                var p_buf: [512:0]u8 = @splat(0);
+                if (self.resolveWorkspacePathZ(self.files[idx].path, &p_buf)) |pz| {
+                    if (isDatalessFileOnDisk(pz.ptr)) return;
+                }
             }
             self.loadFileFromDiskOrFallback(idx);
         }
@@ -3103,7 +4893,7 @@ pub const EditorState = struct {
     pub fn loadFileFromDiskOrFallback(self: *EditorState, idx: usize) void {
         const buf = self.ensureBufferSlotInit(idx);
         const file = self.workspaceFiles()[idx];
-        if (file.is_markdown_preview or file.is_waveform_preview or file.is_pdf_preview or file.is_git_diff_preview) {
+        if (file.is_markdown_preview or file.is_waveform_preview or file.is_pdf_preview or file.is_git_diff_preview or file.is_vcs_graph_preview) {
             buf.resetWithSlice(file.initial_source);
             self.saved_versions[idx] = buf.edit_version;
             self.loaded_from_disk[idx] = false;
@@ -3126,32 +4916,37 @@ pub const EditorState = struct {
         const prev_len = buf.len;
         const prev_content_hash: u64 = if (was_loaded) std.hash.Wyhash.hash(0, buf.slice()) else 0;
 
-        if (regularFileSizeOnDisk(file.path.ptr)) |disk_size| {
+        var disk_path_buf: [512:0]u8 = @splat(0);
+        const disk_path_opt = self.resolveWorkspacePathZ(file.path, &disk_path_buf);
+        const disk_path_slice: []const u8 = disk_path_opt orelse file.path;
+        const disk_path_z: [*:0]const u8 = if (disk_path_opt) |dp| dp.ptr else file.path.ptr;
+
+        if (regularFileSizeOnDisk(disk_path_z)) |disk_size| {
             // Guard against macOS FileProvider / iCloud Drive `SF_DATALESS` files so synchronous
             // `fopen`/`fread` never stalls the 120 FPS UI thread waiting on network download.
-            if (isDatalessFileOnDisk(file.path.ptr)) {
+            if (isDatalessFileOnDisk(disk_path_z)) {
                 if (was_loaded) {
-                    self.disk_mtime_hashes[idx] = statMtimeHash(file.path.ptr);
+                    self.disk_mtime_hashes[idx] = statMtimeHash(disk_path_z);
                     return;
                 }
-                triggerAsyncICloudDownload(file.path.ptr);
+                triggerAsyncICloudDownload(disk_path_z);
                 buf.resetWithSlice(file.initial_source);
                 self.saved_versions[idx] = buf.edit_version;
                 self.loaded_from_disk[idx] = false;
-                self.disk_mtime_hashes[idx] = statMtimeHash(file.path.ptr);
+                self.disk_mtime_hashes[idx] = statMtimeHash(disk_path_z);
                 self.setStatusNotice("Downloading file from iCloud Drive in background...");
                 return;
             }
             // For `.pdf`, raster image, audio, and video files larger than 32 KB on disk, native viewers stream directly
-            // from `file.path`, avoiding reading megabytes of binary bytes into a text `CodeEditorBuffer`.
+            // from `disk_path_slice`, avoiding reading megabytes of binary bytes into a text `CodeEditorBuffer`.
             if ((isPdfCandidatePath(file.path) or isImageCandidatePath(file.path) or isAudioCandidatePath(file.path) or isVideoCandidatePath(file.path)) and disk_size > 32 * 1024) {
                 buf.resetWithSlice("");
                 self.saved_versions[idx] = buf.edit_version;
                 self.loaded_from_disk[idx] = true;
-                self.disk_mtime_hashes[idx] = statMtimeHash(file.path.ptr);
+                self.disk_mtime_hashes[idx] = statMtimeHash(disk_path_z);
                 return;
             }
-            if (std.c.fopen(file.path.ptr, "rb")) |fp| {
+            if (std.c.fopen(disk_path_z, "rb")) |fp| {
                 defer _ = std.c.fclose(fp);
                 const file_size: usize = @min(disk_size, MaxDiskFileBytes);
                 _ = buf.ensureCapacity(file_size);
@@ -3163,7 +4958,7 @@ pub const EditorState = struct {
                     if (n == 0) break;
                     total_read += n;
                 }
-                const new_mtime_hash = statMtimeHash(file.path.ptr);
+                const new_mtime_hash = statMtimeHash(disk_path_z);
                 if (was_loaded and total_read == prev_len and std.hash.Wyhash.hash(0, dst[0..total_read]) == prev_content_hash) {
                     buf.len = total_read;
                     self.disk_mtime_hashes[idx] = new_mtime_hash;
@@ -3201,7 +4996,7 @@ pub const EditorState = struct {
             } else {
                 // Direct open failed; check if this was an evicted iCloud placeholder
                 var ph_buf: [512:0]u8 = @splat(0);
-                if (getICloudPlaceholderPath(file.path, &ph_buf)) |ph_z| {
+                if (getICloudPlaceholderPath(disk_path_slice, &ph_buf)) |ph_z| {
                     if (platform.fs_util.pathExistsOnDisk(ph_z)) {
                         self.setStatusNotice("File is stored in iCloud Drive. Download in Finder to edit.");
                     }
@@ -3225,24 +5020,27 @@ pub const EditorState = struct {
         const file = self.workspaceFiles()[idx];
         if (file.isSpecial() or self.isFileDirty(idx)) return false;
 
-        if (isDatalessFileOnDisk(file.path.ptr)) {
+        var disk_path_buf: [512:0]u8 = @splat(0);
+        const disk_path_z = (self.resolveWorkspacePathZ(file.path, &disk_path_buf) orelse return false).ptr;
+
+        if (isDatalessFileOnDisk(disk_path_z)) {
             if (self.loaded_from_disk[idx]) {
-                self.disk_mtime_hashes[idx] = statMtimeHash(file.path.ptr);
+                self.disk_mtime_hashes[idx] = statMtimeHash(disk_path_z);
             }
             return false;
         }
 
         if (!self.loaded_from_disk[idx]) {
             if (self.bufferVisibleInPane(idx) == null) return false;
-            if (!fileExistsOnDisk(file.path)) return false;
+            if (!fileExistsInWorkspace(self.workspaceRoot(), file.path)) return false;
             self.loadFileFromDiskOrFallback(idx);
             return self.loaded_from_disk[idx];
         }
 
-        const cur_hash = statMtimeHash(file.path.ptr);
+        const cur_hash = statMtimeHash(disk_path_z);
         if (cur_hash == 0 or cur_hash == self.disk_mtime_hashes[idx]) return false;
 
-        const disk_size = regularFileSizeOnDisk(file.path.ptr) orelse return false;
+        const disk_size = regularFileSizeOnDisk(disk_path_z) orelse return false;
         if ((isPdfCandidatePath(file.path) or isImageCandidatePath(file.path) or isAudioCandidatePath(file.path) or isVideoCandidatePath(file.path)) and disk_size > 32 * 1024) {
             const buf = self.ensureBufferSlotInit(idx);
             buf.edit_version +%= 1;
@@ -3319,25 +5117,34 @@ pub const EditorState = struct {
             self.setStatusNotice("Video files are read-only in Video Player");
             return false;
         }
-        if (isBinaryExtension(file.path) or isBinaryFileOnDisk(file.path)) {
+        if (isBinaryExtension(file.path) or isBinaryFileInWorkspace(self.workspaceRoot(), file.path)) {
             self.setStatusNotice("Binary files are read-only");
             return false;
         }
         if (file.is_git_diff_preview) {
             return self.saveFileToDisk(self.gitDiffPreviewSourceIndex());
         }
+        if (file.is_vcs_graph_preview) {
+            self.setStatusNotice("VCS Graph buffer is read-only");
+            return false;
+        }
+        var disk_path_buf: [512:0]u8 = @splat(0);
+        const disk_path_z = (self.resolveWorkspacePathZ(file.path, &disk_path_buf) orelse {
+            self.setStatusNotice("Save failed: invalid file path");
+            return false;
+        }).ptr;
         const buf = self.ensureBufferSlotInit(idx);
         const slice = buf.slice();
-        if (!writeSliceToDiskAtomic(file.path.ptr, slice)) {
+        if (!writeSliceToDiskAtomic(disk_path_z, slice)) {
             self.setStatusNotice("Save failed: could not write file");
             return false;
         }
         self.saved_versions[idx] = buf.edit_version;
         self.loaded_from_disk[idx] = true;
-        self.disk_mtime_hashes[idx] = statMtimeHash(file.path.ptr);
+        self.disk_mtime_hashes[idx] = statMtimeHash(disk_path_z);
         self.refreshGitStatus();
-        self.last_watch_sig = self.computeWorkspaceWatchSignature();
-        if (self.git_diff_commit.len == 0 and self.gitDiffPreviewSourceIndex() == idx) {
+        self.syncWatchSignatures();
+        if (self.git_diff_commit.len == 0 and self.isGitDiffPreviewOpen() and self.gitDiffPreviewSourceIndex() == idx) {
             self.refreshActiveGitDiffContent();
         }
         self.plugins.notifyBufferSave(self, idx);
@@ -3403,7 +5210,7 @@ pub const EditorState = struct {
         self.doc.cursor_line = @intCast(lc.line);
         self.doc.cursor_col = @intCast(lc.col);
         self.ui_ctx.focused_id = self.activeEditorWidgetId();
-        self.ui_ctx.invalidateWindow();
+        self.ui_ctx.requestNextFrame();
     }
 
     pub fn saveActiveOrScratchToNewFile(self: *EditorState) bool {
@@ -3420,28 +5227,30 @@ pub const EditorState = struct {
         if (std.mem.lastIndexOfScalar(u8, rel_path, '/')) |slash_idx| {
             const dir_part = rel_path[0..slash_idx];
             if (dir_part.len > 0 and dir_part.len < 254) {
-                _ = mkdirRecursive(dir_part);
+                _ = mkdirRecursiveInWorkspace(self.workspaceRoot(), dir_part);
                 self.expandFolderAndAncestors(dir_part);
             }
         }
 
-        var path_z_buf: [256:0]u8 = @splat(0);
-        @memcpy(path_z_buf[0..rel_path.len], rel_path);
-        path_z_buf[rel_path.len] = 0;
+        var path_z_buf: [512:0]u8 = @splat(0);
+        const full_slice = self.resolveWorkspacePathZ(rel_path, &path_z_buf) orelse {
+            self.setStatusNotice("Save failed: invalid file path");
+            return false;
+        };
 
         const create_empty = self.save_as_create_empty;
         const src_buf = if (self.activeFileIndex()) |f_idx| &self.buffers[f_idx] else &self.scratch_buf;
         const slice: []const u8 = if (create_empty) "" else src_buf.slice();
         const saved_cursor: usize = if (create_empty) 0 else src_buf.cursor;
 
-        if (!writeSliceToDiskAtomic(&path_z_buf, slice)) {
+        if (!writeSliceToDiskAtomic(full_slice.ptr, slice)) {
             self.setStatusNotice("Save failed: could not open path for writing");
             return false;
         }
 
         if (self.file_count == 0) {
             self.refreshWorkspaceFiles(false);
-        self.agy.syncWorkspaceRoot(self.workspaceRoot());
+            self.agy.syncWorkspaceRoot(if (self.has_opened_workspace) self.workspaceRoot() else "");
         }
         var target_idx_opt: ?usize = null;
         for (self.files[0..self.file_count], 0..) |wf, idx| {
@@ -3459,7 +5268,7 @@ pub const EditorState = struct {
                 target_idx_opt = new_idx;
             } else {
                 self.refreshWorkspaceFiles(false);
-        self.agy.syncWorkspaceRoot(self.workspaceRoot());
+                self.agy.syncWorkspaceRoot(if (self.has_opened_workspace) self.workspaceRoot() else "");
                 for (self.files[0..self.file_count], 0..) |wf, idx| {
                     if (!wf.isSpecial() and std.mem.eql(u8, wf.path, rel_path)) {
                         target_idx_opt = idx;
@@ -3477,7 +5286,7 @@ pub const EditorState = struct {
             target_buf.selection_anchor = target_buf.cursor;
             self.saved_versions[target_idx] = target_buf.edit_version;
             self.loaded_from_disk[target_idx] = true;
-            self.disk_mtime_hashes[target_idx] = statMtimeHash(self.files[target_idx].path.ptr);
+            self.disk_mtime_hashes[target_idx] = statMtimeHash(full_slice.ptr);
             if (was_scratch) {
                 self.scratch_buf.resetWithSlice("");
                 self.scratch_saved_version = self.scratch_buf.edit_version;
@@ -3491,7 +5300,7 @@ pub const EditorState = struct {
         self.scanWorkspaceDirectories(false);
         _ = self.reloadModifiedOpenFiles();
         self.refreshGitStatus();
-        self.last_watch_sig = self.computeWorkspaceWatchSignature();
+        self.syncWatchSignatures();
 
         var msg_buf: [96]u8 = undefined;
         const msg = if (create_empty)
@@ -3516,7 +5325,7 @@ pub const EditorState = struct {
                 path_part = path_part[1..];
             }
         } else if (std.mem.startsWith(u8, path_part, "http://") or std.mem.startsWith(u8, path_part, "https://")) {
-            return false;
+            return platform.http_fetch.openExternalUrl(path_part);
         }
 
         var target_line: ?usize = null;
@@ -3565,8 +5374,8 @@ pub const EditorState = struct {
         // 3. Expand leading `~/` and strip leading `./` or workspace cwd prefix if absolute path
         var home_exp_buf: [512]u8 = undefined;
         if (std.mem.startsWith(u8, path_part, "~/") or std.mem.eql(u8, path_part, "~")) {
-            if (getenv("HOME")) |home_z| {
-                const home = std.mem.sliceTo(home_z, 0);
+            const home = platform.bundle.getUserHomeOrDocumentsRoot();
+            if (home.len > 0) {
                 const rest = if (path_part.len > 1) path_part[1..] else "";
                 if (std.fmt.bufPrint(&home_exp_buf, "{s}{s}", .{ home, rest })) |s| {
                     path_part = s;
@@ -3579,28 +5388,33 @@ pub const EditorState = struct {
 
         // If `path_part` points directly to a directory on disk, switch the active workspace to it
         if (path_part.len > 0 and path_part.len < 250 and !std.mem.eql(u8, path_part, ".")) {
-            var dir_check_z: [256:0]u8 = @splat(0);
-            @memcpy(dir_check_z[0..path_part.len], path_part);
-            dir_check_z[path_part.len] = 0;
-            if (isDirectoryOnDisk(&dir_check_z)) {
-                return self.openWorkspaceDirectory(path_part);
+            var dir_check_z: [512:0]u8 = @splat(0);
+            if (self.resolveWorkspacePathZ(path_part, &dir_check_z)) |dcz| {
+                if (isDirectoryOnDisk(dcz.ptr)) {
+                    return self.openWorkspaceDirectory(dcz);
+                }
             }
         }
 
         var cwd_buf: [512]u8 = undefined;
         var rel_candidate = path_part;
-        const is_abs = std.mem.startsWith(u8, path_part, "/") or
-            (path_part.len >= 3 and std.ascii.isAlphabetic(path_part[0]) and path_part[1] == ':' and path_part[2] == '/');
+        const is_abs = workspace_fs.isAbsolutePath(path_part);
         if (is_abs) {
-            if (getcwd(&cwd_buf, cwd_buf.len) != null) {
-                var cwd_norm_buf: [512]u8 = undefined;
-                const cwd_raw = std.mem.sliceTo(cwd_buf[0..], 0);
-                for (cwd_raw, 0..) |c, i| {
-                    cwd_norm_buf[i] = if (c == '\\') '/' else c;
+            const ws_raw_opt: ?[]const u8 = if (self.doc.workspace_root_len > 0)
+                self.workspaceRoot()
+            else if (getcwd(&cwd_buf, cwd_buf.len)) |cz|
+                std.mem.sliceTo(cz, 0)
+            else
+                null;
+            if (ws_raw_opt) |ws_raw| {
+                var ws_norm_buf: [512]u8 = undefined;
+                const wlen = @min(ws_raw.len, ws_norm_buf.len);
+                for (ws_raw[0..wlen], 0..) |c, i| {
+                    ws_norm_buf[i] = if (c == '\\') '/' else c;
                 }
-                const cwd_slice = cwd_norm_buf[0..cwd_raw.len];
-                if (std.mem.startsWith(u8, path_part, cwd_slice)) {
-                    var rem = path_part[cwd_slice.len..];
+                const ws_slice = ws_norm_buf[0..wlen];
+                if (std.mem.startsWith(u8, path_part, ws_slice)) {
+                    var rem = path_part[ws_slice.len..];
                     while (std.mem.startsWith(u8, rem, "/")) {
                         rem = rem[1..];
                     }
@@ -3613,7 +5427,7 @@ pub const EditorState = struct {
 
         if (self.file_count == 0) {
             self.refreshWorkspaceFiles(false);
-        self.agy.syncWorkspaceRoot(self.workspaceRoot());
+            self.agy.syncWorkspaceRoot(if (self.has_opened_workspace) self.workspaceRoot() else "");
         }
 
         const wfs = self.workspaceFiles();
@@ -3690,7 +5504,7 @@ pub const EditorState = struct {
             const disk_candidates = [_][]const u8{ joined_rel, rel_candidate };
             for (disk_candidates) |cand| {
                 if (cand.len == 0 or cand.len >= 254) continue;
-                if (fileExistsOnDisk(cand)) {
+                if (fileExistsInWorkspace(self.workspaceRoot(), cand)) {
                     if (self.ensureFreeDynamicFileSlot()) |new_idx| {
                         const lang = detectLanguageForPath(cand);
                         self.storeDynamicFileSlot(new_idx, cand, lang, false, false, "");
@@ -3769,46 +5583,215 @@ pub const EditorState = struct {
         return count;
     }
 
-    pub fn stageFile(self: *EditorState, idx: usize) void {
-        if (idx >= self.fileCount()) return;
-        if (self.isFileDirty(idx)) {
-            _ = self.saveFileToDisk(idx);
+    fn applyOptimisticStagePath(self: *EditorState, rel_path: []const u8, staged: bool) void {
+        if (self.findWorkspaceFileIndexByPath(rel_path)) |idx| {
+            if (idx < self.git_file_statuses.len) {
+                var st = &self.git_file_statuses[idx];
+                if (staged) {
+                    st.staged = true;
+                    if (st.staged_char == ' ' or st.staged_char == 0) {
+                        st.staged_char = if (st.untracked) 'A' else if (st.unstaged_char != ' ' and st.unstaged_char != 0) st.unstaged_char else 'M';
+                    }
+                    st.unstaged = false;
+                    st.untracked = false;
+                    st.unstaged_char = ' ';
+                } else {
+                    if (st.staged_char == 'A') {
+                        st.untracked = true;
+                        st.unstaged = false;
+                        st.unstaged_char = '?';
+                    } else if (st.staged) {
+                        st.unstaged = true;
+                        st.unstaged_char = if (st.staged_char != ' ' and st.staged_char != 0) st.staged_char else 'M';
+                    }
+                    st.staged = false;
+                    st.staged_char = ' ';
+                }
+            }
         }
-        git_client.stagePath(self.workspaceFiles()[idx].path);
-        self.refreshGitStatusSync();
-        self.setStatusNotice("Staged file for commit");
     }
 
-    pub fn unstageFile(self: *EditorState, idx: usize) void {
-        if (idx >= self.fileCount()) return;
-        git_client.unstagePath(self.workspaceFiles()[idx].path);
-        self.refreshGitStatusSync();
-        self.setStatusNotice("Unstaged file");
+    pub fn enqueueGitStagePath(self: *EditorState, rel_path: []const u8) bool {
+        if (rel_path.len == 0) return false;
+        if (self.findWorkspaceFileIndexByPath(rel_path)) |idx| {
+            if (self.isFileDirty(idx)) {
+                _ = self.saveFileToDisk(idx);
+            }
+        }
+        const eff_ws = if (self.has_opened_workspace) self.workspaceRoot() else "";
+        self.git_action_poller.setWorkingDir(eff_ws);
+        var item = git_client.QueuedGitAction{ .kind = .stage_path };
+        item.arg.set(rel_path);
+        const ok = self.git_action_poller.enqueue(item);
+        if (ok) {
+            self.applyOptimisticStagePath(rel_path, true);
+            if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            self.ui_ctx.invalidateWindow();
+        }
+        return ok;
     }
 
-    pub fn stageAllChanges(self: *EditorState) void {
+    pub fn enqueueGitUnstagePath(self: *EditorState, rel_path: []const u8) bool {
+        if (rel_path.len == 0) return false;
+        const eff_ws = if (self.has_opened_workspace) self.workspaceRoot() else "";
+        self.git_action_poller.setWorkingDir(eff_ws);
+        var item = git_client.QueuedGitAction{ .kind = .unstage_path };
+        item.arg.set(rel_path);
+        const ok = self.git_action_poller.enqueue(item);
+        if (ok) {
+            self.applyOptimisticStagePath(rel_path, false);
+            if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            self.ui_ctx.invalidateWindow();
+        }
+        return ok;
+    }
+
+    pub fn enqueueGitStageAll(self: *EditorState) bool {
         for (0..self.fileCount()) |idx| {
             if (self.isFileDirty(idx)) {
                 _ = self.saveFileToDisk(idx);
             }
         }
-        git_client.stageAll();
-        self.refreshGitStatusSync();
-        self.setStatusNotice("Staged all modified files");
+        const eff_ws = if (self.has_opened_workspace) self.workspaceRoot() else "";
+        self.git_action_poller.setWorkingDir(eff_ws);
+        const ok = self.git_action_poller.enqueue(.{ .kind = .stage_all });
+        if (ok) {
+            for (0..self.fileCount()) |idx| {
+                if (idx < self.git_file_statuses.len) {
+                    var st = &self.git_file_statuses[idx];
+                    if (st.unstaged or st.untracked) {
+                        st.staged = true;
+                        if (st.staged_char == ' ' or st.staged_char == 0) {
+                            st.staged_char = if (st.untracked) 'A' else if (st.unstaged_char != ' ' and st.unstaged_char != 0) st.unstaged_char else 'M';
+                        }
+                        st.unstaged = false;
+                        st.untracked = false;
+                        st.unstaged_char = ' ';
+                    }
+                }
+            }
+            if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            self.ui_ctx.invalidateWindow();
+        }
+        return ok;
+    }
+
+    pub fn enqueueGitUnstageAll(self: *EditorState) bool {
+        const eff_ws = if (self.has_opened_workspace) self.workspaceRoot() else "";
+        self.git_action_poller.setWorkingDir(eff_ws);
+        const ok = self.git_action_poller.enqueue(.{ .kind = .unstage_all });
+        if (ok) {
+            for (0..self.fileCount()) |idx| {
+                if (idx < self.git_file_statuses.len) {
+                    var st = &self.git_file_statuses[idx];
+                    if (st.staged) {
+                        if (st.staged_char == 'A') {
+                            st.untracked = true;
+                            st.unstaged = false;
+                            st.unstaged_char = '?';
+                        } else {
+                            st.unstaged = true;
+                            st.unstaged_char = if (st.staged_char != ' ' and st.staged_char != 0) st.staged_char else 'M';
+                        }
+                        st.staged = false;
+                        st.staged_char = ' ';
+                    }
+                }
+            }
+            if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            self.ui_ctx.invalidateWindow();
+        }
+        return ok;
+    }
+
+    pub fn enqueueGitDiscardPath(self: *EditorState, rel_path: []const u8) bool {
+        if (rel_path.len == 0) return false;
+        const eff_ws = if (self.has_opened_workspace) self.workspaceRoot() else "";
+        self.git_action_poller.setWorkingDir(eff_ws);
+        var item = git_client.QueuedGitAction{
+            .kind = .discard_path,
+            .reload_disk_after = true,
+        };
+        item.arg.set(rel_path);
+        const ok = self.git_action_poller.enqueue(item);
+        if (ok) {
+            if (self.findWorkspaceFileIndexByPath(rel_path)) |idx| {
+                if (idx < self.git_file_statuses.len) {
+                    self.git_file_statuses[idx].unstaged = false;
+                    self.git_file_statuses[idx].unstaged_char = ' ';
+                }
+            }
+            if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            self.ui_ctx.invalidateWindow();
+        }
+        return ok;
+    }
+
+    pub fn enqueueGitCommit(self: *EditorState, msg: []const u8, stage_all_first: bool) bool {
+        const trimmed = std.mem.trim(u8, msg, " \t\r\n");
+        if (trimmed.len == 0) return false;
+        for (0..self.fileCount()) |idx| {
+            if ((stage_all_first or self.isFileStaged(idx)) and self.isFileDirty(idx)) {
+                _ = self.saveFileToDisk(idx);
+            }
+        }
+        const eff_ws = if (self.has_opened_workspace) self.workspaceRoot() else "";
+        self.git_action_poller.setWorkingDir(eff_ws);
+        var item = git_client.QueuedGitAction{
+            .kind = .commit,
+            .stage_all_first = stage_all_first,
+        };
+        item.arg.set(trimmed);
+        const ok = self.git_action_poller.enqueue(item);
+        if (ok) {
+            for (0..self.fileCount()) |idx| {
+                if (idx < self.git_file_statuses.len) {
+                    if (stage_all_first) {
+                        self.git_file_statuses[idx] = .{};
+                    } else {
+                        self.git_file_statuses[idx].staged = false;
+                        self.git_file_statuses[idx].staged_char = ' ';
+                    }
+                }
+            }
+            self.setStatusNotice("Committing changes...");
+            if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            self.ui_ctx.invalidateWindow();
+        }
+        return ok;
+    }
+
+    pub fn stageFile(self: *EditorState, idx: usize) void {
+        if (idx >= self.fileCount()) return;
+        if (self.enqueueGitStagePath(self.workspaceFiles()[idx].path)) {
+            self.setStatusNotice("Staging file for commit...");
+        }
+    }
+
+    pub fn unstageFile(self: *EditorState, idx: usize) void {
+        if (idx >= self.fileCount()) return;
+        if (self.enqueueGitUnstagePath(self.workspaceFiles()[idx].path)) {
+            self.setStatusNotice("Unstaging file...");
+        }
+    }
+
+    pub fn stageAllChanges(self: *EditorState) void {
+        if (self.enqueueGitStageAll()) {
+            self.setStatusNotice("Staging all modified files...");
+        }
     }
 
     pub fn unstageAllChanges(self: *EditorState) void {
-        git_client.unstageAll();
-        self.refreshGitStatusSync();
-        self.setStatusNotice("Unstaged all files");
+        if (self.enqueueGitUnstageAll()) {
+            self.setStatusNotice("Unstaging all files...");
+        }
     }
 
     pub fn discardFileChanges(self: *EditorState, idx: usize) void {
         if (idx >= self.fileCount()) return;
-        git_client.discardPath(self.workspaceFiles()[idx].path);
-        self.loadFileFromDiskOrFallback(idx);
-        self.refreshGitStatusSync();
-        self.setStatusNotice("Discarded changes");
+        if (self.enqueueGitDiscardPath(self.workspaceFiles()[idx].path)) {
+            self.setStatusNotice("Discarding changes...");
+        }
     }
 
     pub fn commitMessage(self: *const EditorState) []const u8 {
@@ -3828,60 +5811,39 @@ pub const EditorState = struct {
     }
 
     pub fn commitStagedChanges(self: *EditorState) bool {
-        // Save any open editor buffers that are staged before running `git commit`
-        for (0..self.fileCount()) |idx| {
-            if (self.isFileStaged(idx) and self.isFileDirty(idx)) {
-                _ = self.saveFileToDisk(idx);
-                git_client.stagePath(self.workspaceFiles()[idx].path);
-            }
-        }
-
-        if (self.stagedFileCount() == 0) {
-            self.stageAllChanges();
-        }
-        if (self.stagedFileCount() == 0) {
+        const has_staged = self.stagedFileCount() > 0;
+        if (!has_staged and self.unstagedChangeCount() == 0) {
             self.setStatusNotice("No changes to commit");
             return false;
         }
-
         const msg_raw = std.mem.trim(u8, self.commitMessage(), " \t\r\n");
         const full_msg = if (msg_raw.len > 0) msg_raw else "Update workspace files";
-
-        git_client.commitWithMessage(full_msg) catch |err| {
-            self.refreshGitStatusSync();
-            self.setStatusNotice(switch (err) {
-                error.WriteMessageFailed => "Failed to write commit message",
-                error.GitCommitFailed => "Git commit failed",
-            });
+        if (!self.enqueueGitCommit(full_msg, !has_staged)) {
+            self.setStatusNotice("Git commit failed");
             return false;
-        };
-
+        }
         self.commit_msg.clear();
-        self.refreshGitStatusSync();
-        self.refreshActiveGitDiffContent();
         self.doc.commit_expanded[0] = true;
-        var notice_buf: [96]u8 = undefined;
-        const branch_name = self.git_branch.slice();
-        const notice = if (branch_name.len > 0)
-            std.fmt.bufPrint(&notice_buf, "Committed staged changes to {s}", .{branch_name}) catch "Committed staged changes"
-        else
-            "Committed staged changes";
-        self.setStatusNotice(notice);
         return true;
     }
 
     pub fn refreshGitStatus(self: *EditorState) void {
+        const eff_ws = if (self.has_opened_workspace) self.workspaceRoot() else "";
+        _ = git_client.readBranchHeadFast(eff_ws, &self.git_branch);
+        self.git_poller.setWorkingDir(eff_ws);
+        self.git_log_page_poller.setWorkingDir(eff_ws);
+        self.git_commit_files_poller.setWorkingDir(eff_ws);
+        self.git_diff_poller.setWorkingDir(eff_ws);
+        self.git_action_poller.setWorkingDir(eff_ws);
+        self.vcs_graph_poller.setWorkingDir(eff_ws);
         self.git_poller.requestRefresh();
+        if (self.git_poller.isBusy()) {
+            if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+        }
     }
 
     pub fn refreshGitStatusSync(self: *EditorState) void {
-        self.git_poller.deinit();
-        _ = git_client.queryBranch(&self.git_branch);
-        _ = git_client.queryStatus(self.workspaceFiles(), self.git_file_statuses[0..self.file_count]);
-        if (git_client.queryRecentCommits(self.workspaceFiles(), &self.git_commits)) |c_count| {
-            self.git_commit_count = c_count;
-        }
-        self.git_poller.requestRefresh();
+        self.refreshGitStatus();
     }
 
     pub fn findQuery(self: *const EditorState) []const u8 {
@@ -3953,71 +5915,217 @@ pub const EditorState = struct {
         workspace_search.openWorkspaceSearch(self);
     }
 
+    /// Opens the Debugger plugin sidebar (`lldb_debug.debugger` / `builtin.lldb_debug`) when available.
+    pub fn openDebugSidebar(self: *EditorState) void {
+        plugin_manager.PluginManager.openDebugSidebar(self);
+    }
+
+    /// Opens the bottom panel switched to the `Debug Console` plugin tab (`3`).
+    pub fn openDebugConsole(self: *EditorState) void {
+        plugin_manager.PluginManager.openDebugConsole(self);
+    }
+
     // ========================================================================
     // Antigravity (`agy`) Contextual Prompts (§6) & TUI Handoff (§5.4)
     // ========================================================================
 
-    /// Synchronizes shared `agy` process hub connection credentials (`ls_port`, `alt_port`, `csrf_buf`),
-    /// synced workspace root, model catalog, and conversation history list across `self.agy` and all
-    /// `*agent-N*` buffer sessions (`self.agent_sessions`) so every agent buffer communicates with the
-    /// same `agy` process without redundant process scans or duplicate catalog RPCs.
+    /// Synchronizes shared provider catalogs (`antigravity` hub ports/CSRF/models/conversations and
+    /// `codex` models/conversations) and active workspace root across `self.agy` and all active
+    /// `*agent-N*` buffer sessions without cross-contaminating different providers.
     pub fn syncAgyHubState(self: *EditorState) void {
-        var hub_src: *const agy_client.AgySession = &self.agy;
-        if (hub_src.ls_port == 0 or hub_src.csrf_len == 0) {
+        self.agy.async_hub_managed = true;
+        self.supercomplete.async_hub_managed = true;
+        if (self.agy.provider == .antigravity and
+            (self.agy.ls_port == 0 or self.agy.csrf_len == 0) and
+            self.supercomplete.isConnected())
+        {
+            self.agy.ls_port = self.supercomplete.ls_port;
+            self.agy.alt_port = self.supercomplete.alt_port;
+            self.agy.csrf_buf = self.supercomplete.csrf_buf;
+            self.agy.csrf_len = self.supercomplete.csrf_len;
+            if (std.mem.eql(u8, self.agy.statusText(), "Idle · Local Socket") or
+                std.mem.eql(u8, self.agy.statusText(), "Waiting for Antigravity Hub...") or
+                std.mem.eql(u8, self.agy.statusText(), "Starting Antigravity Hub..."))
+            {
+                self.agy.setStatus("Connected to Hub");
+            }
+        }
+
+        const eff_ws = if (self.has_opened_workspace) self.workspaceRoot() else "";
+        self.agy.syncWorkspaceRoot(eff_ws);
+
+        // Partition synchronization strictly by `AgentProvider`
+        const providers = [_]agy_client.AgentProvider{ .antigravity, .codex };
+        for (providers) |prov| {
+            var hub_src: ?*const agy_client.AgySession = if (self.agy.provider == prov and self.agy.ls_port != 0 and self.agy.csrf_len > 0)
+                &self.agy
+            else
+                null;
+            var model_src: ?*const agy_client.AgySession = if (self.agy.provider == prov and self.agy.models_fetched)
+                &self.agy
+            else
+                null;
+            var conv_src: ?*const agy_client.AgySession = if (self.agy.provider == prov and self.agy.conversations_fetched)
+                &self.agy
+            else
+                null;
+            var any_models_att = (self.agy.provider == prov and self.agy.models_attempted);
+            var any_convs_att = (self.agy.provider == prov and self.agy.conversations_attempted);
+
             for (0..self.agent_slot_used.len) |i| {
-                if (self.agent_slot_used[i] and self.agent_sessions[i].ls_port != 0 and self.agent_sessions[i].csrf_len > 0) {
-                    hub_src = &self.agent_sessions[i];
-                    break;
-                }
-            }
-        }
-        var model_src: *const agy_client.AgySession = &self.agy;
-        for (0..self.agent_slot_used.len) |i| {
-            if (self.agent_slot_used[i] and self.agent_sessions[i].model_count > model_src.model_count) {
-                model_src = &self.agent_sessions[i];
-            }
-        }
-        var conv_src: *const agy_client.AgySession = &self.agy;
-        for (0..self.agent_slot_used.len) |i| {
-            if (self.agent_slot_used[i] and self.agent_sessions[i].conversation_count > conv_src.conversation_count) {
-                conv_src = &self.agent_sessions[i];
-            }
-        }
-
-        if (hub_src != &self.agy) self.agy.shareHubStateFrom(hub_src);
-        if (model_src != &self.agy) self.agy.shareHubStateFrom(model_src);
-        if (conv_src != &self.agy) self.agy.shareHubStateFrom(conv_src);
-        for (0..self.agent_slot_used.len) |i| {
-            if (self.agent_slot_used[i]) {
+                if (!self.agent_slot_used[i]) continue;
                 const sess = &self.agent_sessions[i];
-                if (sess.models_fetched or sess.active_rpc == .get_models) {
-                    self.agy.models_attempted = true;
+                if (sess.provider != prov) continue;
+                if (prov == .antigravity and hub_src == null and sess.ls_port != 0 and sess.csrf_len > 0) {
+                    hub_src = sess;
                 }
-                if (sess.conversations_fetched or sess.active_rpc == .list_conversations or sess.active_rpc == .search_conversations) {
-                    self.agy.conversations_attempted = true;
+                if (sess.models_fetched) {
+                    if (model_src == null or sess.model_count > model_src.?.model_count) {
+                        model_src = sess;
+                    }
+                }
+                if (sess.conversations_fetched) {
+                    if (conv_src == null or sess.conversation_count > conv_src.?.conversation_count) {
+                        conv_src = sess;
+                    }
+                }
+                if (sess.models_attempted) any_models_att = true;
+                if (sess.conversations_attempted) any_convs_att = true;
+            }
+
+            if (prov == .antigravity) {
+                if (hub_src == null and self.supercomplete.isConnected()) {
+                    for (0..self.agent_slot_used.len) |i| {
+                        if (!self.agent_slot_used[i]) continue;
+                        const sess = &self.agent_sessions[i];
+                        if (sess.provider == .antigravity and (sess.ls_port == 0 or sess.csrf_len == 0)) {
+                            sess.ls_port = self.supercomplete.ls_port;
+                            sess.alt_port = self.supercomplete.alt_port;
+                            sess.csrf_buf = self.supercomplete.csrf_buf;
+                            sess.csrf_len = self.supercomplete.csrf_len;
+                        }
+                    }
+                } else if (hub_src) |hs| {
+                    if (!self.supercomplete.isConnected() or self.supercomplete.ls_port != hs.ls_port or self.supercomplete.alt_port != hs.alt_port) {
+                        self.supercomplete.ls_port = hs.ls_port;
+                        self.supercomplete.alt_port = hs.alt_port;
+                        self.supercomplete.csrf_buf = hs.csrf_buf;
+                        self.supercomplete.csrf_len = hs.csrf_len;
+                    }
                 }
             }
-        }
 
-        for (0..self.agent_sessions.len) |i| {
-            self.agent_sessions[i].shareHubStateFrom(&self.agy);
+            if (self.agy.provider == prov) {
+                if (hub_src) |hs| {
+                    if (hs != &self.agy) self.agy.shareHubStateFrom(hs);
+                }
+                if (model_src) |ms| {
+                    if (ms != &self.agy) self.agy.shareHubStateFrom(ms);
+                }
+                if (conv_src) |cs| {
+                    if (cs != &self.agy) self.agy.shareHubStateFrom(cs);
+                }
+                if (any_models_att) self.agy.models_attempted = true;
+                if (any_convs_att) self.agy.conversations_attempted = true;
+            }
+
+            for (0..self.agent_sessions.len) |i| {
+                self.agent_sessions[i].async_hub_managed = true;
+                self.agent_sessions[i].syncWorkspaceRoot(eff_ws);
+                if (self.agent_sessions[i].provider != prov) continue;
+                if (hub_src) |hs| {
+                    if (hs != &self.agent_sessions[i]) self.agent_sessions[i].shareHubStateFrom(hs);
+                }
+                if (model_src) |ms| {
+                    if (ms != &self.agent_sessions[i]) self.agent_sessions[i].shareHubStateFrom(ms);
+                }
+                if (conv_src) |cs| {
+                    if (cs != &self.agent_sessions[i]) self.agent_sessions[i].shareHubStateFrom(cs);
+                }
+                if (any_models_att) self.agent_sessions[i].models_attempted = true;
+                if (any_convs_att) self.agent_sessions[i].conversations_attempted = true;
+            }
         }
+    }
+
+    pub fn anyModelsAttemptedFor(self: *const EditorState, provider: agy_client.AgentProvider) bool {
+        if (self.agy.provider == provider and self.agy.models_attempted) return true;
+        for (0..self.agent_slot_used.len) |i| {
+            if (self.agent_slot_used[i] and self.agent_sessions[i].provider == provider and self.agent_sessions[i].models_attempted) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn anyConversationsAttemptedFor(self: *const EditorState, provider: agy_client.AgentProvider) bool {
+        if (self.agy.provider == provider and self.agy.conversations_attempted) return true;
+        for (0..self.agent_slot_used.len) |i| {
+            if (self.agent_slot_used[i] and self.agent_sessions[i].provider == provider and self.agent_sessions[i].conversations_attempted) {
+                return true;
+            }
+        }
+        return false;
     }
 
     pub fn anyAgyModelsAttempted(self: *const EditorState) bool {
-        if (self.agy.models_attempted) return true;
+        return self.anyModelsAttemptedFor(.antigravity);
+    }
+
+    pub fn anyAgyConversationsAttempted(self: *const EditorState) bool {
+        return self.anyConversationsAttemptedFor(.antigravity);
+    }
+
+    /// Returns `true` when the Agent panel or an `*agent-N*` buffer/turn is active in the UI.
+    pub fn isAnyAgentUiActive(self: *const EditorState) bool {
+        if (self.doc.show_agent_panel) return true;
+        if (self.agy.is_running_turn or self.agy.queued_prompt_len > 0 or self.agy.queued_attachment_count > 0) return true;
         for (0..self.agent_slot_used.len) |i| {
-            if (self.agent_slot_used[i] and self.agent_sessions[i].models_attempted) return true;
+            if (!self.agent_slot_used[i]) continue;
+            const sess = &self.agent_sessions[i];
+            if (sess.is_running_turn or sess.queued_prompt_len > 0 or sess.queued_attachment_count > 0) return true;
+        }
+        const total = self.fileCount();
+        if (total == 0) return false;
+        const open_n = self.openBufferCount();
+        for (0..open_n) |ob_i| {
+            const f_idx = @as(usize, self.doc.open_buffers[ob_i]) % total;
+            if (self.files[f_idx].is_agent) return true;
+        }
+        const p_count = self.paneCount();
+        for (0..p_count) |p_idx| {
+            if (self.paneActiveFile(p_idx)) |f_idx| {
+                if (f_idx < self.files.len and self.files[f_idx].is_agent) return true;
+            }
         }
         return false;
     }
 
-    pub fn anyAgyConversationsAttempted(self: *const EditorState) bool {
-        if (self.agy.conversations_attempted) return true;
-        for (0..self.agent_slot_used.len) |i| {
-            if (self.agent_slot_used[i] and self.agent_sessions[i].conversations_attempted) return true;
+    pub fn switchAgentSessionProvider(
+        self: *EditorState,
+        session: *agy_client.AgySession,
+        new_provider: agy_client.AgentProvider,
+    ) void {
+        session.setProvider(new_provider);
+        self.doc.default_agent_provider = new_provider;
+        if (self.has_opened_workspace) {
+            session.syncWorkspaceRoot(self.workspaceRoot());
         }
-        return false;
+        self.syncAgyHubState();
+        if (!self.anyModelsAttemptedFor(new_provider)) {
+            session.ensureModelsLoaded();
+        }
+        if (!self.anyConversationsAttemptedFor(new_provider)) {
+            session.ensureConversationsLoaded();
+        }
+        self.syncAgyHubState();
+        var msg_buf: [64]u8 = undefined;
+        const msg = std.fmt.bufPrint(&msg_buf, "Agent provider: {s}", .{new_provider.displayName()}) catch "Switched agent provider";
+        self.setStatusNotice(msg);
+        if (self.ui_ctx.platform_ctx) |pctx| {
+            if (session.hasInFlightIo()) pctx.needs_continuous_redraw = true;
+        }
+        self.ui_ctx.invalidateWindow();
     }
 
     pub fn refreshAllAgyConversations(self: *EditorState) void {
@@ -4123,15 +6231,259 @@ pub const EditorState = struct {
         };
     }
 
-    fn formatContextualPrompt(self: *EditorState, instruction: []const u8, include_context: bool) []const u8 {
-        if (!include_context) return instruction;
+    const MentionedFileSpec = struct {
+        file_idx: usize,
+        start_line: ?usize = null,
+        end_line: ?usize = null,
+    };
+
+    fn isMentionBoundaryBefore(s: []const u8, idx: usize) bool {
+        if (idx == 0) return true;
+        return switch (s[idx - 1]) {
+            ' ', '\t', '\n', '\r', '(', '[', '{', ',', '"', '\'' => true,
+            else => false,
+        };
+    }
+
+    fn parseMentionLineRange(tok: []const u8) struct { file_part: []const u8, start_line: ?usize, end_line: ?usize } {
+        const search_start: usize = if (tok.len >= 2 and std.ascii.isAlphabetic(tok[0]) and tok[1] == ':') 2 else 0;
+        const colon_idx = std.mem.lastIndexOfScalar(u8, tok, ':') orelse return .{
+            .file_part = tok,
+            .start_line = null,
+            .end_line = null,
+        };
+        if (colon_idx <= search_start) {
+            return .{ .file_part = tok, .start_line = null, .end_line = null };
+        }
+        const range_str = tok[colon_idx + 1 ..];
+        if (range_str.len == 0) {
+            return .{ .file_part = tok, .start_line = null, .end_line = null };
+        }
+        if (std.mem.indexOfScalar(u8, range_str, '-')) |dash_idx| {
+            const s_str = range_str[0..dash_idx];
+            const e_str = range_str[dash_idx + 1 ..];
+            const s_ln = std.fmt.parseInt(usize, s_str, 10) catch return .{ .file_part = tok, .start_line = null, .end_line = null };
+            const e_ln = std.fmt.parseInt(usize, e_str, 10) catch return .{ .file_part = tok, .start_line = null, .end_line = null };
+            if (s_ln > 0 and e_ln > 0) {
+                return .{
+                    .file_part = tok[0..colon_idx],
+                    .start_line = @min(s_ln, e_ln),
+                    .end_line = @max(s_ln, e_ln),
+                };
+            }
+        } else {
+            const single_ln = std.fmt.parseInt(usize, range_str, 10) catch return .{ .file_part = tok, .start_line = null, .end_line = null };
+            if (single_ln > 0) {
+                return .{
+                    .file_part = tok[0..colon_idx],
+                    .start_line = single_ln,
+                    .end_line = single_ln,
+                };
+            }
+        }
+        return .{ .file_part = tok, .start_line = null, .end_line = null };
+    }
+
+    fn matchWorkspaceFileForMention(self: *const EditorState, raw_file: []const u8) ?usize {
+        var clean = std.mem.trim(u8, raw_file, " \t\r\n\"'");
+        var norm_buf: [256]u8 = undefined;
+        if (std.mem.indexOfScalar(u8, clean, '\\') != null and clean.len <= norm_buf.len) {
+            for (clean, 0..) |c, i| {
+                norm_buf[i] = if (c == '\\') '/' else c;
+            }
+            clean = norm_buf[0..clean.len];
+        }
+        while (std.mem.startsWith(u8, clean, "./")) {
+            clean = clean[2..];
+        }
+        if (clean.len == 0) return null;
+
+        const wfs = self.workspaceFiles();
+        for (wfs, 0..) |wf, idx| {
+            if (wf.isSpecial()) continue;
+            if (std.mem.eql(u8, wf.path, clean)) return idx;
+        }
+
+        if (std.mem.indexOfScalar(u8, clean, '/') != null) {
+            var suffix_matches: usize = 0;
+            var suffix_idx: ?usize = null;
+            for (wfs, 0..) |wf, idx| {
+                if (wf.isSpecial()) continue;
+                if (wf.path.len > clean.len and
+                    std.mem.endsWith(u8, wf.path, clean) and
+                    wf.path[wf.path.len - clean.len - 1] == '/')
+                {
+                    suffix_matches += 1;
+                    suffix_idx = idx;
+                }
+            }
+            if (suffix_matches == 1) return suffix_idx;
+            return null;
+        }
+
+        var base_matches: usize = 0;
+        var base_idx: ?usize = null;
+        for (wfs, 0..) |wf, idx| {
+            if (wf.isSpecial()) continue;
+            if (std.mem.eql(u8, wf.name, clean)) {
+                base_matches += 1;
+                base_idx = idx;
+            }
+        }
+        if (base_matches == 1) return base_idx;
+        return null;
+    }
+
+    fn formatDiagnosticsMentionSection(self: *EditorState, arena: std.mem.Allocator) []const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        var total_diags: usize = 0;
+
+        if (self.contextFileIndexForAgent()) |f_idx| {
+            const wf = self.workspaceFiles()[f_idx];
+            if (!wf.isSpecial()) {
+                self.ensureFileLoaded(f_idx);
+                var diags_buf: [16]DiagnosticItem = undefined;
+                const d_count = scanDiagnostics(self, f_idx, &diags_buf);
+                if (d_count > 0) {
+                    const hdr = std.fmt.allocPrint(arena, "Diagnostics (`{s}`):\n", .{wf.path}) catch "";
+                    out.appendSlice(arena, hdr) catch {};
+                    for (diags_buf[0..d_count]) |d| {
+                        const sev = switch (d.severity) {
+                            .err => "error",
+                            .warn => "warning",
+                            .info => "note",
+                        };
+                        const entry = std.fmt.allocPrint(arena, "- Line {d} [{s}]: {s}\n", .{ d.line, sev, d.message }) catch continue;
+                        out.appendSlice(arena, entry) catch continue;
+                        total_diags += 1;
+                    }
+                }
+            }
+        }
+
+        if (total_diags == 0) {
+            const open_n = self.openBufferCount();
+            const wfs = self.workspaceFiles();
+            for (0..open_n) |i| {
+                const f_idx: usize = self.doc.open_buffers[i];
+                if (f_idx >= wfs.len or wfs[f_idx].isSpecial()) continue;
+                self.ensureFileLoaded(f_idx);
+                var diags_buf: [16]DiagnosticItem = undefined;
+                const d_count = scanDiagnostics(self, f_idx, &diags_buf);
+                if (d_count > 0) {
+                    const hdr = std.fmt.allocPrint(arena, "Diagnostics (`{s}`):\n", .{wfs[f_idx].path}) catch "";
+                    out.appendSlice(arena, hdr) catch {};
+                    for (diags_buf[0..d_count]) |d| {
+                        const sev = switch (d.severity) {
+                            .err => "error",
+                            .warn => "warning",
+                            .info => "note",
+                        };
+                        const entry = std.fmt.allocPrint(arena, "- Line {d} [{s}]: {s}\n", .{ d.line, sev, d.message }) catch continue;
+                        out.appendSlice(arena, entry) catch continue;
+                        total_diags += 1;
+                    }
+                    break;
+                }
+            }
+        }
+
+        if (total_diags == 0) {
+            if (self.contextFileIndexForAgent()) |f_idx| {
+                const wf = self.workspaceFiles()[f_idx];
+                if (!wf.isSpecial()) {
+                    return std.fmt.allocPrint(arena, "Diagnostics (`{s}`): none", .{wf.path}) catch "Diagnostics: none";
+                }
+            }
+            return "Diagnostics: none";
+        }
+        return std.mem.trimEnd(u8, out.items, "\n");
+    }
+
+    fn formatTerminalMentionSection(self: *EditorState, arena: std.mem.Allocator) struct { section: []const u8, used_selection: bool } {
+        var target_vt: *const ui.VTerm = &self.vterm;
+        var term_label: []const u8 = "*terminal*";
+
+        if (self.activeFileIndex()) |active_idx| {
+            const active_wf = self.workspaceFiles()[active_idx];
+            if (active_wf.is_terminal) {
+                const t_slot = self.ensureTerminalSlot(active_wf.terminal_slot);
+                target_vt = &self.term_vterms[t_slot];
+                term_label = active_wf.name;
+            }
+        } else if (self.ui_ctx.focused_id != ui.id("workbench_vterm") and !self.doc.show_bottom_panel) {
+            const p_count = self.paneCount();
+            const wfs = self.workspaceFiles();
+            for (0..p_count) |p_idx| {
+                if (self.paneActiveFile(p_idx)) |pf_idx| {
+                    if (pf_idx < wfs.len and wfs[pf_idx].is_terminal) {
+                        const t_slot = self.ensureTerminalSlot(wfs[pf_idx].terminal_slot);
+                        target_vt = &self.term_vterms[t_slot];
+                        term_label = wfs[pf_idx].name;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (target_vt.hasSelection()) {
+            if (target_vt.copySelectionAlloc(arena)) |term_sel| {
+                const clamped = term_sel[0..@min(term_sel.len, 12 * 1024)];
+                const sec = std.fmt.allocPrint(arena, "Terminal (`{s}`):\n```sh\n{s}\n```", .{ term_label, clamped }) catch "";
+                return .{ .section = sec, .used_selection = true };
+            }
+        }
+
+        const total_r = @max(@as(usize, 1), target_vt.totalVirtualRows());
+        const cols = @min(target_vt.cols, ui.vterm_mod.MaxCols);
+        var last_non_empty: ?usize = null;
+        var r_idx: usize = total_r;
+        while (r_idx > 0) {
+            r_idx -= 1;
+            const cells = target_vt.getVirtualRowCells(r_idx);
+            var end_col: usize = cols;
+            while (end_col > 0 and (cells[end_col - 1].ch == ' ' or cells[end_col - 1].ch == 0)) : (end_col -= 1) {}
+            if (end_col > 0) {
+                last_non_empty = r_idx;
+                break;
+            }
+        }
+
+        if (last_non_empty) |last_r| {
+            const start_r = (last_r + 1) -| 120;
+            var snippet: std.ArrayList(u8) = .empty;
+            const max_bytes: usize = 12 * 1024;
+            var vr = start_r;
+            while (vr <= last_r and snippet.items.len < max_bytes) : (vr += 1) {
+                const cells = target_vt.getVirtualRowCells(vr);
+                var end_col: usize = cols;
+                while (end_col > 0 and (cells[end_col - 1].ch == ' ' or cells[end_col - 1].ch == 0)) : (end_col -= 1) {}
+                if (vr > start_r) {
+                    snippet.append(arena, '\n') catch break;
+                }
+                for (0..end_col) |c| {
+                    if (snippet.items.len >= max_bytes) break;
+                    const ch = cells[c].ch;
+                    snippet.append(arena, if (ch == 0) ' ' else ch) catch break;
+                }
+            }
+            const trimmed_snip = std.mem.trim(u8, snippet.items, "\n");
+            if (trimmed_snip.len > 0) {
+                const sec = std.fmt.allocPrint(arena, "Terminal (`{s}`):\n```sh\n{s}\n```", .{ term_label, trimmed_snip }) catch "";
+                return .{ .section = sec, .used_selection = false };
+            }
+        }
+
+        const empty_sec = std.fmt.allocPrint(arena, "Terminal (`{s}`):\n```sh\n(empty)\n```", .{term_label}) catch "";
+        return .{ .section = empty_sec, .used_selection = false };
+    }
+
+    fn formatSelectionMentionSection(self: *EditorState, arena: std.mem.Allocator) ?struct { section: []const u8, file_idx: ?usize, is_terminal: bool } {
         if (self.ui_ctx.focused_id == ui.id("workbench_vterm") and self.vterm.hasSelection()) {
-            if (self.vterm.copySelectionAlloc(self.frame_arena.allocator())) |term_sel| {
-                return std.fmt.allocPrint(
-                    self.frame_arena.allocator(),
-                    "Terminal (`*terminal*`):\n```sh\n{s}\n```\n\n{s}",
-                    .{ term_sel, instruction },
-                ) catch instruction;
+            if (self.vterm.copySelectionAlloc(arena)) |term_sel| {
+                const clamped = term_sel[0..@min(term_sel.len, 12 * 1024)];
+                const sec = std.fmt.allocPrint(arena, "Terminal (`*terminal*`):\n```sh\n{s}\n```", .{clamped}) catch return null;
+                return .{ .section = sec, .file_idx = null, .is_terminal = true };
             }
         }
         if (self.activeFileIndex()) |active_idx| {
@@ -4140,15 +6492,12 @@ pub const EditorState = struct {
                 const t_slot = self.ensureTerminalSlot(active_wf.terminal_slot);
                 const vt = &self.term_vterms[t_slot];
                 if (vt.hasSelection()) {
-                    if (vt.copySelectionAlloc(self.frame_arena.allocator())) |term_sel| {
-                        return std.fmt.allocPrint(
-                            self.frame_arena.allocator(),
-                            "Terminal (`{s}`):\n```sh\n{s}\n```\n\n{s}",
-                            .{ active_wf.name, term_sel, instruction },
-                        ) catch instruction;
+                    if (vt.copySelectionAlloc(arena)) |term_sel| {
+                        const clamped = term_sel[0..@min(term_sel.len, 12 * 1024)];
+                        const sec = std.fmt.allocPrint(arena, "Terminal (`{s}`):\n```sh\n{s}\n```", .{ active_wf.name, clamped }) catch return null;
+                        return .{ .section = sec, .file_idx = null, .is_terminal = true };
                     }
                 }
-                return instruction;
             }
         }
         if (self.resolvePdfSourceForPane(self.activePaneIndex())) |pdf_src| {
@@ -4156,47 +6505,611 @@ pub const EditorState = struct {
             const pdf_view = self.pdfViewStateForPane(self.activePaneIndex(), pdf_src.file_idx, pdf_src.is_direct_pdf);
             const label = if (pdf_src.eff_path.len > 0) pdf_src.eff_path else pdf_doc.title.slice();
             if (pdf_view.hasSelection()) {
-                if (pdf_view.copySelectionWithSourceAlloc(pdf_doc, pdf_src.eff_bytes, pdf_src.eff_path, self.frame_arena.allocator())) |pdf_sel| {
+                if (pdf_view.copySelectionWithSourceAlloc(pdf_doc, pdf_src.eff_bytes, pdf_src.eff_path, arena)) |pdf_sel| {
                     const sel = pdf_view.normalizedSelection().?;
-                    return std.fmt.allocPrint(
-                        self.frame_arena.allocator(),
-                        "PDF (`{s}`, page {d}-{d}):\n```text\n{s}\n```\n\n{s}",
-                        .{ label, sel.start.page_idx + 1, sel.end.page_idx + 1, pdf_sel, instruction },
-                    ) catch instruction;
+                    const clamped = pdf_sel[0..@min(pdf_sel.len, 12 * 1024)];
+                    const sec = std.fmt.allocPrint(arena, "PDF (`{s}`, page {d}-{d}):\n```text\n{s}\n```", .{ label, sel.start.page_idx + 1, sel.end.page_idx + 1, clamped }) catch return null;
+                    return .{ .section = sec, .file_idx = null, .is_terminal = false };
                 }
             }
-            var page_tmp = pdf_view.*;
-            page_tmp.selectPageWithSource(pdf_doc, pdf_view.current_page, pdf_src.eff_bytes, pdf_src.eff_path);
-            if (page_tmp.copySelectionWithSourceAlloc(pdf_doc, pdf_src.eff_bytes, pdf_src.eff_path, self.frame_arena.allocator())) |page_txt| {
-                return std.fmt.allocPrint(
-                    self.frame_arena.allocator(),
-                    "PDF (`{s}`, page {d} of {d}):\n```text\n{s}\n```\n\n{s}",
-                    .{ label, pdf_view.current_page + 1, pdf_doc.page_count, page_txt, instruction },
-                ) catch instruction;
+        }
+        if (self.contextFileIndexForAgent()) |f_idx| {
+            const wf = self.workspaceFiles()[f_idx];
+            if (!wf.isSpecial()) {
+                self.ensureFileLoaded(f_idx);
+                const buf = &self.buffers[f_idx];
+                if (buf.hasSelection()) {
+                    const sel_range = buf.selectionRange();
+                    const start_lc = buf.offsetToLineCol(sel_range.start);
+                    const end_lc = buf.offsetToLineCol(sel_range.end);
+                    const sel_slice = buf.selectedSlice();
+                    const clamped = sel_slice[0..@min(sel_slice.len, 12 * 1024)];
+                    const fence = langFenceTag(wf.language);
+                    const sec = std.fmt.allocPrint(arena, "File: `{s}` (lines {d}-{d}):\n```{s}\n{s}\n```", .{ wf.path, start_lc.line + 1, end_lc.line + 1, fence, clamped }) catch return null;
+                    return .{ .section = sec, .file_idx = f_idx, .is_terminal = false };
+                }
             }
         }
-        const f_idx = self.contextFileIndexForAgent() orelse return instruction;
-        const wf = self.workspaceFiles()[f_idx];
-        if (wf.isSpecial()) return instruction;
+        return null;
+    }
 
-        const buf = &self.buffers[f_idx];
-        if (buf.hasSelection()) {
-            const sel_range = buf.selectionRange();
-            const start_lc = buf.offsetToLineCol(sel_range.start);
-            const end_lc = buf.offsetToLineCol(sel_range.end);
-            const sel_slice = buf.selectedSlice();
-            const fence = langFenceTag(wf.language);
-            return std.fmt.allocPrint(
-                self.frame_arena.allocator(),
-                "File: `{s}` (lines {d}-{d}):\n```{s}\n{s}\n```\n\n{s}",
-                .{ wf.path, start_lc.line + 1, end_lc.line + 1, fence, sel_slice, instruction },
-            ) catch instruction;
+    pub fn formatContextualPrompt(self: *EditorState, instruction: []const u8, include_context: bool) []const u8 {
+        const arena = self.frame_arena.allocator();
+        var sections: std.ArrayList([]const u8) = .empty;
+
+        var added_diags = false;
+        var added_terminal = false;
+        var added_selection = false;
+        var selection_file_idx: ?usize = null;
+        var selection_is_terminal = false;
+
+        var mentioned: [16]MentionedFileSpec = undefined;
+        var mentioned_count: usize = 0;
+
+        var pos: usize = 0;
+        while (pos < instruction.len) {
+            if (instruction[pos] != '@' or !isMentionBoundaryBefore(instruction, pos)) {
+                pos += 1;
+                continue;
+            }
+            var end_pos: usize = pos + 1;
+            while (end_pos < instruction.len) : (end_pos += 1) {
+                const ch = instruction[end_pos];
+                if (ch == ' ' or ch == '\t' or ch == '\n' or ch == '\r' or
+                    ch == '(' or ch == ')' or ch == ']' or ch == '}' or
+                    ch == '"' or ch == '\'' or ch == '<' or ch == '>')
+                {
+                    break;
+                }
+            }
+            if (end_pos < instruction.len and instruction[end_pos] == '(') {
+                pos = end_pos + 1;
+                continue;
+            }
+            const raw_tok = instruction[pos + 1 .. end_pos];
+            const tok = std.mem.trimEnd(u8, raw_tok, ",.;:?!");
+            pos = end_pos;
+            if (tok.len == 0) continue;
+
+            if (std.ascii.eqlIgnoreCase(tok, "diagnostics")) {
+                if (!added_diags) {
+                    added_diags = true;
+                    const sec = self.formatDiagnosticsMentionSection(arena);
+                    if (sec.len > 0) sections.append(arena, sec) catch {};
+                }
+                continue;
+            }
+            if (std.ascii.eqlIgnoreCase(tok, "terminal")) {
+                if (!added_terminal) {
+                    added_terminal = true;
+                    const res = self.formatTerminalMentionSection(arena);
+                    if (res.used_selection) selection_is_terminal = true;
+                    if (res.section.len > 0) sections.append(arena, res.section) catch {};
+                }
+                continue;
+            }
+            if (std.ascii.eqlIgnoreCase(tok, "selection")) {
+                if (!added_selection) {
+                    if (self.formatSelectionMentionSection(arena)) |sel_res| {
+                        added_selection = true;
+                        selection_file_idx = sel_res.file_idx;
+                        selection_is_terminal = sel_res.is_terminal;
+                        sections.append(arena, sel_res.section) catch {};
+                    }
+                }
+                continue;
+            }
+
+            const parsed_ref = parseMentionLineRange(tok);
+            if (self.matchWorkspaceFileForMention(parsed_ref.file_part)) |f_idx| {
+                var dup = false;
+                for (mentioned[0..mentioned_count]) |m| {
+                    if (m.file_idx == f_idx and m.start_line == parsed_ref.start_line and m.end_line == parsed_ref.end_line) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) continue;
+                if (mentioned_count < mentioned.len) {
+                    mentioned[mentioned_count] = .{
+                        .file_idx = f_idx,
+                        .start_line = parsed_ref.start_line,
+                        .end_line = parsed_ref.end_line,
+                    };
+                    mentioned_count += 1;
+                }
+
+                self.ensureFileLoaded(f_idx);
+                const wf = self.workspaceFiles()[f_idx];
+                const buf = &self.buffers[f_idx];
+                const fence = langFenceTag(wf.language);
+                const max_snippet_bytes: usize = 12 * 1024;
+                const full_slice = buf.slice();
+
+                if (parsed_ref.start_line) |req_start| {
+                    const total_lines = @max(@as(usize, 1), buf.lineCount());
+                    const s_line = std.math.clamp(req_start, 1, total_lines);
+                    const e_line = std.math.clamp(parsed_ref.end_line orelse req_start, s_line, total_lines);
+                    const b_start = buf.lineRangeByIndex(s_line - 1).start;
+                    const b_end = @max(b_start, buf.lineRangeByIndex(e_line - 1).end);
+                    const raw_snip = full_slice[b_start..@min(b_end, full_slice.len)];
+                    const clamped = raw_snip[0..@min(raw_snip.len, max_snippet_bytes)];
+                    const sec = std.fmt.allocPrint(
+                        arena,
+                        "File: `{s}` (lines {d}-{d}):\n```{s}\n{s}\n```",
+                        .{ wf.path, s_line, e_line, fence, clamped },
+                    ) catch continue;
+                    sections.append(arena, sec) catch {};
+                } else {
+                    const clamped = full_slice[0..@min(full_slice.len, max_snippet_bytes)];
+                    const sec = std.fmt.allocPrint(
+                        arena,
+                        "File: `{s}`:\n```{s}\n{s}\n```",
+                        .{ wf.path, fence, clamped },
+                    ) catch continue;
+                    sections.append(arena, sec) catch {};
+                }
+            }
         }
-        return std.fmt.allocPrint(
-            self.frame_arena.allocator(),
-            "Target file: `{s}`\n\n{s}",
-            .{ wf.path, instruction },
-        ) catch instruction;
+
+        if (include_context) {
+            var handled_default = false;
+            if (self.ui_ctx.focused_id == ui.id("workbench_vterm") and self.vterm.hasSelection()) {
+                handled_default = true;
+                if (!added_terminal and !selection_is_terminal) {
+                    if (self.vterm.copySelectionAlloc(arena)) |term_sel| {
+                        const sec = std.fmt.allocPrint(arena, "Terminal (`*terminal*`):\n```sh\n{s}\n```", .{term_sel}) catch "";
+                        if (sec.len > 0) sections.append(arena, sec) catch {};
+                    }
+                }
+            } else if (self.activeFileIndex()) |active_idx| {
+                const active_wf = self.workspaceFiles()[active_idx];
+                if (active_wf.is_terminal) {
+                    handled_default = true;
+                    if (!added_terminal and !selection_is_terminal) {
+                        const t_slot = self.ensureTerminalSlot(active_wf.terminal_slot);
+                        const vt = &self.term_vterms[t_slot];
+                        if (vt.hasSelection()) {
+                            if (vt.copySelectionAlloc(arena)) |term_sel| {
+                                const sec = std.fmt.allocPrint(arena, "Terminal (`{s}`):\n```sh\n{s}\n```", .{ active_wf.name, term_sel }) catch "";
+                                if (sec.len > 0) sections.append(arena, sec) catch {};
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!handled_default) {
+                if (self.resolvePdfSourceForPane(self.activePaneIndex())) |pdf_src| {
+                    handled_default = true;
+                    const pdf_doc = self.ui_ctx.parsePdfCached(pdf_src.eff_bytes, pdf_src.eff_path);
+                    const pdf_view = self.pdfViewStateForPane(self.activePaneIndex(), pdf_src.file_idx, pdf_src.is_direct_pdf);
+                    const label = if (pdf_src.eff_path.len > 0) pdf_src.eff_path else pdf_doc.title.slice();
+                    if (pdf_view.hasSelection()) {
+                        if (!added_selection) {
+                            if (pdf_view.copySelectionWithSourceAlloc(pdf_doc, pdf_src.eff_bytes, pdf_src.eff_path, arena)) |pdf_sel| {
+                                const sel = pdf_view.normalizedSelection().?;
+                                const sec = std.fmt.allocPrint(arena, "PDF (`{s}`, page {d}-{d}):\n```text\n{s}\n```", .{ label, sel.start.page_idx + 1, sel.end.page_idx + 1, pdf_sel }) catch "";
+                                if (sec.len > 0) sections.append(arena, sec) catch {};
+                            }
+                        }
+                    } else {
+                        var page_tmp = pdf_view.*;
+                        page_tmp.selectPageWithSource(pdf_doc, pdf_view.current_page, pdf_src.eff_bytes, pdf_src.eff_path);
+                        if (page_tmp.copySelectionWithSourceAlloc(pdf_doc, pdf_src.eff_bytes, pdf_src.eff_path, arena)) |page_txt| {
+                            const sec = std.fmt.allocPrint(arena, "PDF (`{s}`, page {d} of {d}):\n```text\n{s}\n```", .{ label, pdf_view.current_page + 1, pdf_doc.page_count, page_txt }) catch "";
+                            if (sec.len > 0) sections.append(arena, sec) catch {};
+                        }
+                    }
+                }
+            }
+
+            if (!handled_default) {
+                if (self.contextFileIndexForAgent()) |f_idx| {
+                    const wf = self.workspaceFiles()[f_idx];
+                    if (!wf.isSpecial()) {
+                        var active_file_mentioned = false;
+                        for (mentioned[0..mentioned_count]) |m| {
+                            if (m.file_idx == f_idx) {
+                                active_file_mentioned = true;
+                                break;
+                            }
+                        }
+                        self.ensureFileLoaded(f_idx);
+                        const buf = &self.buffers[f_idx];
+                        if (buf.hasSelection()) {
+                            const already_has_sel = (added_selection and selection_file_idx == f_idx);
+                            if (!already_has_sel and !active_file_mentioned) {
+                                const sel_range = buf.selectionRange();
+                                const start_lc = buf.offsetToLineCol(sel_range.start);
+                                const end_lc = buf.offsetToLineCol(sel_range.end);
+                                const sel_slice = buf.selectedSlice();
+                                const fence = langFenceTag(wf.language);
+                                const sec = std.fmt.allocPrint(
+                                    arena,
+                                    "File: `{s}` (lines {d}-{d}):\n```{s}\n{s}\n```",
+                                    .{ wf.path, start_lc.line + 1, end_lc.line + 1, fence, sel_slice },
+                                ) catch "";
+                                if (sec.len > 0) sections.append(arena, sec) catch {};
+                            }
+                        } else if (!active_file_mentioned) {
+                            const sec = std.fmt.allocPrint(arena, "Target file: `{s}`", .{wf.path}) catch "";
+                            if (sec.len > 0) sections.append(arena, sec) catch {};
+                        }
+                    }
+                }
+            }
+        }
+
+        if (sections.items.len == 0) return instruction;
+
+        var combined: std.ArrayList(u8) = .empty;
+        for (sections.items, 0..) |sec, idx| {
+            if (idx > 0) combined.appendSlice(arena, "\n\n") catch return instruction;
+            combined.appendSlice(arena, sec) catch return instruction;
+        }
+        combined.appendSlice(arena, "\n\n") catch return instruction;
+        combined.appendSlice(arena, instruction) catch return instruction;
+        return combined.items;
+    }
+
+    pub fn attachImageFileToAgySession(
+        self: *EditorState,
+        session: *agy_client.AgySession,
+        file_path: []const u8,
+    ) bool {
+        var trimmed = std.mem.trim(u8, file_path, " \t\r\n\"'");
+        if (std.mem.startsWith(u8, trimmed, "file://")) {
+            trimmed = trimmed["file://".len..];
+            if (trimmed.len >= 3 and trimmed[0] == '/' and std.ascii.isAlphabetic(trimmed[1]) and trimmed[2] == ':') {
+                trimmed = trimmed[1..];
+            }
+        }
+        if (trimmed.len == 0 or trimmed.len >= 500) return false;
+
+        var exp_buf: [512]u8 = undefined;
+        var expanded = trimmed;
+        if (std.mem.startsWith(u8, trimmed, "~/") or std.mem.eql(u8, trimmed, "~")) {
+            const home = platform.bundle.getUserHomeOrDocumentsRoot();
+            if (home.len > 0) {
+                const rest = if (trimmed.len > 1) trimmed[1..] else "";
+                if (std.fmt.bufPrint(&exp_buf, "{s}{s}", .{ home, rest })) |s| {
+                    expanded = s;
+                } else |_| {}
+            }
+        }
+
+        var path_z_buf: [512:0]u8 = @splat(0);
+        const resolved_z = self.resolveWorkspacePathZ(expanded, &path_z_buf) orelse {
+            self.setStatusNotice("Image path is too long");
+            return false;
+        };
+        const resolved_path = resolved_z[0..resolved_z.len];
+        if (resolved_path.len > 256) {
+            self.setStatusNotice("Image path exceeds attachment limit");
+            return false;
+        }
+
+        const file_size = regularFileSizeOnDisk(resolved_z.ptr) orelse {
+            self.setStatusNotice("Image file not found on disk");
+            return false;
+        };
+        if (file_size == 0 or file_size > 20 * 1024 * 1024) {
+            self.setStatusNotice("Image file is empty or exceeds 20 MB");
+            return false;
+        }
+
+        const mime = platform.detectImageMimeFromPath(resolved_path) orelse
+            (if (std.ascii.endsWithIgnoreCase(resolved_path, ".svg")) "image/svg+xml" else {
+                self.setStatusNotice("Unsupported image format (use PNG, JPEG, WebP, GIF, BMP, or SVG)");
+                return false;
+            });
+
+        const dims = ui.queryImageDimensions(resolved_path, "") orelse ui.ImageDimensions{
+            .width = 0,
+            .height = 0,
+        };
+        const att_name = std.fs.path.basename(resolved_path);
+        if (!session.addImageAttachmentFromFile(
+            resolved_path,
+            att_name,
+            mime,
+            dims.width,
+            dims.height,
+            @intCast(@min(file_size, std.math.maxInt(u32))),
+        )) return false;
+
+        var msg_buf: [128]u8 = undefined;
+        const msg = if (dims.width > 0 and dims.height > 0)
+            std.fmt.bufPrint(&msg_buf, "Attached image {s} ({d}×{d} px)", .{ att_name, dims.width, dims.height }) catch "Attached image to chat"
+        else
+            std.fmt.bufPrint(&msg_buf, "Attached image {s}", .{att_name}) catch "Attached image to chat";
+        self.setStatusNotice(msg);
+        self.ui_ctx.invalidateWindow();
+        return true;
+    }
+
+    pub fn pickAndAttachImageToAgySession(self: *EditorState, session: *agy_client.AgySession) void {
+        const pctx = self.ui_ctx.platform_ctx orelse {
+            self.setStatusNotice("Use Cmd+V to paste an image");
+            return;
+        };
+        if (!@import("builtin").is_test and self.ui_ctx.stack_len > 0 and pctx.host_pick_file != null) {
+            var slot_opt: ?u16 = null;
+            if (session != &self.agy) {
+                for (self.agent_sessions, 0..) |*s, idx| {
+                    if (s == session) {
+                        slot_opt = @intCast(idx);
+                        break;
+                    }
+                }
+            }
+            self.pending_native_image_pick = true;
+            self.pending_native_image_slot = slot_opt;
+            pctx.needs_continuous_redraw = true;
+            self.ui_ctx.invalidateWindow();
+            return;
+        }
+        var picked_buf: [512]u8 = undefined;
+        if (pctx.pickFileDialog(&picked_buf)) |picked| {
+            _ = self.attachImageFileToAgySession(session, picked);
+        } else {
+            self.setStatusNotice("Use Cmd+V to paste or select an image file");
+        }
+    }
+
+    pub fn loadContextMenuPromptIntoComposer(self: *EditorState, text: []const u8) void {
+        const trimmed = std.mem.trim(u8, text, " \t\r\n");
+        if (trimmed.len == 0) return;
+        if (self.context_menu_agent_slot) |slot| {
+            if (slot < self.agent_prompts.len) {
+                self.agent_prompts[slot].set(trimmed);
+                var focused_pane: ?usize = null;
+                const wfs = self.workspaceFiles();
+                const p_count = self.paneCount();
+                for (0..p_count) |p_idx| {
+                    if (self.paneActiveFile(p_idx)) |f_idx| {
+                        if (f_idx < wfs.len and wfs[f_idx].is_agent and wfs[f_idx].agent_slot == slot) {
+                            focused_pane = p_idx;
+                            break;
+                        }
+                    }
+                }
+                if (focused_pane == null and self.doc.show_agent_panel) {
+                    const rp_count = self.rightPaneCount();
+                    for (0..rp_count) |r_idx| {
+                        const p_slot = MaxEditorPanes + r_idx;
+                        if (self.paneActiveFile(p_slot)) |f_idx| {
+                            if (f_idx < wfs.len and wfs[f_idx].is_agent and wfs[f_idx].agent_slot == slot) {
+                                focused_pane = p_slot;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (focused_pane) |p_idx| {
+                    self.setActivePaneSlot(p_idx);
+                    self.ui_ctx.focused_id = editorWidgetIdForPane(p_idx);
+                    self.setStatusNotice("Loaded prompt into composer");
+                    self.ui_ctx.invalidateWindow();
+                    return;
+                }
+            }
+        }
+        const res = self.openOrCreateAgentInCurrentSplit();
+        self.agent_prompts[res.slot].set(trimmed);
+        self.ui_ctx.focused_id = editorWidgetIdForPane(res.pane_slot);
+        self.setStatusNotice("Loaded prompt into composer");
+        self.ui_ctx.invalidateWindow();
+    }
+
+    pub fn executeAgySlashCommand(
+        self: *EditorState,
+        session: *agy_client.AgySession,
+        prompt: *platform.InlineString(8192),
+        agent_slot_opt: ?usize,
+        raw_input: []const u8,
+    ) bool {
+        const trimmed = std.mem.trim(u8, raw_input, " \t\r\n");
+        if (trimmed.len == 0 or trimmed[0] != '/') return false;
+
+        var split_idx: usize = trimmed.len;
+        for (trimmed, 0..) |ch, idx| {
+            if (ch == ' ' or ch == '\t' or ch == '\n' or ch == '\r') {
+                split_idx = idx;
+                break;
+            }
+        }
+        const cmd_tok = trimmed[0..split_idx];
+        const rest = std.mem.trim(u8, trimmed[split_idx..], " \t\r\n");
+
+        if (std.ascii.eqlIgnoreCase(cmd_tok, "/new") or std.ascii.eqlIgnoreCase(cmd_tok, "/clear")) {
+            session.resetConversation();
+            prompt.clear();
+            self.syncAgyHubState();
+            var notice_buf: [64]u8 = undefined;
+            const verb = if (std.ascii.eqlIgnoreCase(cmd_tok, "/clear")) "Cleared" else "Started new";
+            const msg = std.fmt.bufPrint(&notice_buf, "{s} {s} conversation", .{ verb, session.provider.displayName() }) catch "Reset conversation";
+            self.setStatusNotice(msg);
+            self.ui_ctx.invalidateWindow();
+            return true;
+        }
+
+        if (std.ascii.eqlIgnoreCase(cmd_tok, "/provider") or
+            std.ascii.eqlIgnoreCase(cmd_tok, "/codex") or
+            std.ascii.eqlIgnoreCase(cmd_tok, "/agy"))
+        {
+            const target_prov: agy_client.AgentProvider = if (std.ascii.eqlIgnoreCase(cmd_tok, "/codex"))
+                .codex
+            else if (std.ascii.eqlIgnoreCase(cmd_tok, "/agy"))
+                .antigravity
+            else if (std.ascii.eqlIgnoreCase(rest, "codex") or std.ascii.eqlIgnoreCase(rest, "openai"))
+                .codex
+            else if (std.ascii.eqlIgnoreCase(rest, "agy") or std.ascii.eqlIgnoreCase(rest, "antigravity"))
+                .antigravity
+            else
+                session.provider.next();
+
+            self.switchAgentSessionProvider(session, target_prov);
+            prompt.clear();
+            if (!std.ascii.eqlIgnoreCase(cmd_tok, "/provider") and rest.len > 0) {
+                if (agent_slot_opt == null) {
+                    self.doc.show_agent_panel = true;
+                }
+                const payload = self.formatContextualPrompt(rest, self.doc.agy_include_context);
+                if (session.sendUserPrompt(payload)) {
+                    if (!std.mem.eql(u8, payload, rest)) {
+                        session.replaceLatestPromptHistory(rest);
+                    }
+                    self.syncAgyHubState();
+                    if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+                }
+            }
+            self.ui_ctx.invalidateWindow();
+            return true;
+        }
+
+        if (std.ascii.eqlIgnoreCase(cmd_tok, "/history")) {
+            if (agent_slot_opt == null) {
+                self.doc.show_agent_panel = true;
+            }
+            self.syncAgyHubState();
+            session.open_picker_requested = true;
+            session.refreshConversations();
+            prompt.clear();
+            self.syncAgyHubState();
+            if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            self.ui_ctx.invalidateWindow();
+            return true;
+        }
+
+        if (std.ascii.eqlIgnoreCase(cmd_tok, "/handoff")) {
+            prompt.clear();
+            self.handoffAgySessionToTerminal(session);
+            return true;
+        }
+
+        if (std.ascii.eqlIgnoreCase(cmd_tok, "/install")) {
+            prompt.clear();
+            _ = self.startAgentCliInstallForSession(session, rest, false);
+            return true;
+        }
+
+        if (std.ascii.eqlIgnoreCase(cmd_tok, "/plan") or
+            std.ascii.eqlIgnoreCase(cmd_tok, "/fast") or
+            std.ascii.eqlIgnoreCase(cmd_tok, "/auto"))
+        {
+            if (std.ascii.eqlIgnoreCase(cmd_tok, "/plan")) {
+                session.mode = .plan;
+                self.setStatusNotice("Agent mode: Planning");
+            } else if (std.ascii.eqlIgnoreCase(cmd_tok, "/fast")) {
+                session.mode = .accept_edits;
+                self.setStatusNotice("Agent mode: Fast (Accept Edits)");
+            } else {
+                session.mode = .auto;
+                self.setStatusNotice("Agent mode: Auto");
+            }
+
+            if (rest.len == 0) {
+                prompt.clear();
+                self.ui_ctx.invalidateWindow();
+                return true;
+            }
+            if (agent_slot_opt == null) {
+                self.doc.show_agent_panel = true;
+            }
+            self.syncAgyHubState();
+            const payload = self.formatContextualPrompt(rest, self.doc.agy_include_context);
+            if (session.sendUserPrompt(payload)) {
+                if (!std.mem.eql(u8, payload, rest)) {
+                    session.replaceLatestPromptHistory(rest);
+                }
+                prompt.clear();
+                self.syncAgyHubState();
+                if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            }
+            self.ui_ctx.invalidateWindow();
+            return true;
+        }
+
+        const arena = self.frame_arena.allocator();
+        if (std.ascii.eqlIgnoreCase(cmd_tok, "/explain")) {
+            if (agent_slot_opt == null) self.doc.show_agent_panel = true;
+            self.syncAgyHubState();
+            const instr = if (rest.len > 0)
+                (std.fmt.allocPrint(arena, "Explain {s}", .{rest}) catch rest)
+            else
+                "Explain this code, including its behavior, data flow, and edge cases.";
+            const payload = self.formatContextualPrompt(instr, true);
+            if (session.sendUserPrompt(payload)) {
+                prompt.clear();
+                self.syncAgyHubState();
+                if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            }
+            self.ui_ctx.invalidateWindow();
+            return true;
+        }
+
+        if (std.ascii.eqlIgnoreCase(cmd_tok, "/review")) {
+            if (agent_slot_opt == null) self.doc.show_agent_panel = true;
+            self.syncAgyHubState();
+            const instr = if (rest.len > 0)
+                (std.fmt.allocPrint(arena, "Review {s} for bugs, edge cases, and code quality issues.", .{rest}) catch rest)
+            else
+                "Review this code for correctness bugs, edge cases, hot-reload safety, and code quality issues.";
+            const payload = self.formatContextualPrompt(instr, true);
+            if (session.sendUserPrompt(payload)) {
+                prompt.clear();
+                self.syncAgyHubState();
+                if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            }
+            self.ui_ctx.invalidateWindow();
+            return true;
+        }
+
+        if (std.ascii.eqlIgnoreCase(cmd_tok, "/fix")) {
+            if (agent_slot_opt == null) self.doc.show_agent_panel = true;
+            self.syncAgyHubState();
+            var instr_buf: std.ArrayList(u8) = .empty;
+            if (rest.len > 0) {
+                const hdr = std.fmt.allocPrint(arena, "Fix the following issue: {s}", .{rest}) catch rest;
+                instr_buf.appendSlice(arena, hdr) catch {};
+            } else {
+                instr_buf.appendSlice(arena, "Fix the issues and diagnostics in the active context.") catch {};
+            }
+            if (self.contextFileIndexForAgent()) |f_idx| {
+                const wf = self.workspaceFiles()[f_idx];
+                if (!wf.isSpecial()) {
+                    self.ensureFileLoaded(f_idx);
+                    var diags_buf: [16]DiagnosticItem = undefined;
+                    const diag_count = scanDiagnostics(self, f_idx, &diags_buf);
+                    if (diag_count > 0) {
+                        const d_hdr = std.fmt.allocPrint(arena, "\n\nDiagnostics in `{s}`:\n", .{wf.path}) catch "";
+                        instr_buf.appendSlice(arena, d_hdr) catch {};
+                        for (diags_buf[0..diag_count]) |d| {
+                            const sev = switch (d.severity) {
+                                .err => "error",
+                                .warn => "warning",
+                                .info => "note",
+                            };
+                            const line_entry = std.fmt.allocPrint(arena, "- Line {d} [{s}]: {s}\n", .{ d.line, sev, d.message }) catch continue;
+                            instr_buf.appendSlice(arena, line_entry) catch continue;
+                        }
+                    }
+                }
+            }
+            const instr = if (instr_buf.items.len > 0) instr_buf.items else "Fix diagnostics and errors in the active file.";
+            const payload = self.formatContextualPrompt(instr, true);
+            if (session.sendUserPrompt(payload)) {
+                prompt.clear();
+                self.syncAgyHubState();
+                if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            }
+            self.ui_ctx.invalidateWindow();
+            return true;
+        }
+
+        return false;
     }
 
     pub fn attachClipboardImageToAgySession(
@@ -4239,6 +7152,12 @@ pub const EditorState = struct {
         const has_attachments = (session.pendingAttachments().len > 0);
         if (user_msg.len == 0 and !has_attachments) return;
 
+        if (user_msg.len > 0 and user_msg[0] == '/') {
+            if (self.executeAgySlashCommand(session, prompt, agent_slot_opt, user_msg)) {
+                return;
+            }
+        }
+
         if (agent_slot_opt == null) {
             self.doc.show_agent_panel = true;
         }
@@ -4257,6 +7176,9 @@ pub const EditorState = struct {
         else
             "";
         if (session.sendUserPrompt(payload)) {
+            if (user_msg.len > 0 and !std.mem.eql(u8, payload, user_msg)) {
+                session.replaceLatestPromptHistory(user_msg);
+            }
             prompt.clear();
             self.syncAgyHubState();
             if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
@@ -4297,7 +7219,9 @@ pub const EditorState = struct {
                 const msg = std.fmt.bufPrint(&msg_buf, "Resumed conversation: {s}", .{title}) catch "Resumed conversation";
                 self.setStatusNotice(msg);
             } else {
-                self.setStatusNotice("Resumed Antigravity conversation");
+                var msg_buf: [64]u8 = undefined;
+                const msg = std.fmt.bufPrint(&msg_buf, "Resumed {s} conversation", .{session.provider.displayName()}) catch "Resumed conversation";
+                self.setStatusNotice(msg);
             }
             if (agent_slot_opt == null) {
                 self.ui_ctx.focused_id = ui.scopedIdPath(&.{ "vscode_workbench", "agy_agent_panel" }, "##agy_prompt_input");
@@ -4319,25 +7243,19 @@ pub const EditorState = struct {
         self.loadAgyConversationInto(&self.agy, cascade_id, null);
     }
 
-    /// Opens the Agent Panel (or active `*agent-N*` buffer) and pops open the Conversation History switcher.
+    /// Opens an `*agent-N*` buffer (or active `*agent-N*` buffer) and pops open the Conversation History switcher.
     pub fn openAgyConversationPicker(self: *EditorState) void {
         self.syncAgyHubState();
-        if (self.activeFileIndex()) |f_idx| {
-            const wf = self.workspaceFiles()[f_idx];
-            if (wf.is_agent) {
-                const slot = self.ensureAgentSlot(wf.agent_slot);
-                var sess = &self.agent_sessions[slot];
-                sess.open_picker_requested = true;
-                sess.refreshConversations();
-                self.syncAgyHubState();
-                if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
-                self.ui_ctx.invalidateWindow();
-                return;
-            }
-        }
-        self.doc.show_agent_panel = true;
-        self.agy.open_picker_requested = true;
-        self.agy.refreshConversations();
+        const target_slot = if (self.findAgentPaneSlot()) |p_slot| blk: {
+            const f_idx = self.paneActiveFile(p_slot).?;
+            if (isRightPaneSlot(p_slot)) self.doc.show_agent_panel = true;
+            self.setActivePaneSlot(p_slot);
+            self.ui_ctx.focused_id = editorWidgetIdForPane(p_slot);
+            break :blk self.ensureAgentSlot(self.workspaceFiles()[f_idx].agent_slot);
+        } else self.openOrCreateAgentInCurrentSplit().slot;
+        var sess = &self.agent_sessions[target_slot];
+        sess.open_picker_requested = true;
+        sess.refreshConversations();
         self.syncAgyHubState();
         if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
         self.ui_ctx.invalidateWindow();
@@ -4359,32 +7277,26 @@ pub const EditorState = struct {
     }
 
     /// Sends a contextual prompt for the active selection (§6.1) or active file (§6.2), using either
-    /// the typed prompt in `agy_prompt` or `fallback_instruction`.
+    /// the typed prompt in the agent composer or `fallback_instruction`.
     pub fn sendAgySelectionOrFilePrompt(self: *EditorState, fallback_instruction: []const u8) void {
-        var target_sess: *agy_client.AgySession = &self.agy;
-        var target_prompt: *platform.InlineString(8192) = &self.agy_prompt;
-        var found_agent_pane = false;
-
-        const p_count = self.paneCount();
-        for (0..p_count) |p_idx| {
-            if (self.paneActiveFile(p_idx)) |f_idx| {
-                const wf = self.workspaceFiles()[f_idx];
-                if (wf.is_agent) {
-                    const slot = self.ensureAgentSlot(wf.agent_slot);
-                    target_sess = &self.agent_sessions[slot];
-                    target_prompt = &self.agent_prompts[slot];
-                    found_agent_pane = true;
-                    break;
-                }
-            }
-        }
-        if (!found_agent_pane) {
-            self.doc.show_agent_panel = true;
-        }
+        const ctx_payload = self.formatContextualPrompt(fallback_instruction, true);
+        const AgentTarget = struct { slot: usize, pane_slot: usize };
+        const target: AgentTarget = if (self.findAgentPaneSlot()) |p_slot| blk: {
+            const f_idx = self.paneActiveFile(p_slot).?;
+            const a_slot = self.ensureAgentSlot(self.workspaceFiles()[f_idx].agent_slot);
+            if (isRightPaneSlot(p_slot)) self.doc.show_agent_panel = true;
+            self.setActivePaneSlot(p_slot);
+            self.ui_ctx.focused_id = editorWidgetIdForPane(p_slot);
+            break :blk .{ .slot = a_slot, .pane_slot = p_slot };
+        } else blk: {
+            const res = self.openOrCreateAgentInCurrentSplit();
+            break :blk .{ .slot = res.slot, .pane_slot = res.pane_slot };
+        };
+        const target_sess = &self.agent_sessions[target.slot];
+        const target_prompt = &self.agent_prompts[target.slot];
         self.syncAgyHubState();
         const typed = target_prompt.trim(" \t\r\n");
-        const instruction = if (typed.len > 0) typed else fallback_instruction;
-        const payload = self.formatContextualPrompt(instruction, true);
+        const payload = if (typed.len > 0) self.formatContextualPrompt(typed, true) else ctx_payload;
         if (target_sess.sendUserPrompt(payload)) {
             target_prompt.clear();
             self.syncAgyHubState();
@@ -4431,23 +7343,14 @@ pub const EditorState = struct {
             prompt_list.appendSlice(arena, line_entry) catch continue;
         }
 
-        var target_sess: *agy_client.AgySession = &self.agy;
-        var found_agent_pane = false;
-        const p_count = self.paneCount();
-        for (0..p_count) |p_idx| {
-            if (self.paneActiveFile(p_idx)) |pf_idx| {
-                const pwf = self.workspaceFiles()[pf_idx];
-                if (pwf.is_agent) {
-                    const slot = self.ensureAgentSlot(pwf.agent_slot);
-                    target_sess = &self.agent_sessions[slot];
-                    found_agent_pane = true;
-                    break;
-                }
-            }
-        }
-        if (!found_agent_pane) {
-            self.doc.show_agent_panel = true;
-        }
+        const target_slot = if (self.findAgentPaneSlot()) |p_slot| blk: {
+            const pf_idx = self.paneActiveFile(p_slot).?;
+            if (isRightPaneSlot(p_slot)) self.doc.show_agent_panel = true;
+            self.setActivePaneSlot(p_slot);
+            self.ui_ctx.focused_id = editorWidgetIdForPane(p_slot);
+            break :blk self.ensureAgentSlot(self.workspaceFiles()[pf_idx].agent_slot);
+        } else self.openOrCreateAgentInCurrentSplit().slot;
+        const target_sess = &self.agent_sessions[target_slot];
         self.syncAgyHubState();
         if (target_sess.sendUserPrompt(prompt_list.items)) {
             self.syncAgyHubState();
@@ -4472,17 +7375,59 @@ pub const EditorState = struct {
 
         var cmd_buf: [160]u8 = undefined;
         const cid = session.conversationId();
-        const cmd = if (cid.len > 0)
-            std.fmt.bufPrint(&cmd_buf, "agy --conversation {s}\n", .{cid}) catch "agy\n"
-        else
-            "agy\n";
+        const cmd = switch (session.provider) {
+            .antigravity => if (cid.len > 0)
+                std.fmt.bufPrint(&cmd_buf, "agy --conversation {s}\n", .{cid}) catch "agy\n"
+            else
+                "agy\n",
+            .codex => if (cid.len > 0)
+                std.fmt.bufPrint(&cmd_buf, "codex resume {s}\n", .{cid}) catch "codex\n"
+            else
+                "codex\n",
+        };
         vt.writeInput(cmd);
-        self.setStatusNotice("Launched interactive agy TUI in terminal buffer");
+        self.setStatusNotice(if (session.provider == .codex)
+            "Launched interactive Codex TUI in terminal buffer"
+        else
+            "Launched interactive agy TUI in terminal buffer");
         self.ui_ctx.invalidateWindow();
     }
 
     pub fn handoffAgyToTerminal(self: *EditorState) void {
         self.handoffAgySessionToTerminal(self.activeAgySession());
+    }
+
+    pub fn startAgentCliInstallForSession(
+        self: *EditorState,
+        session: *agy_client.AgySession,
+        raw_arg: []const u8,
+        force: bool,
+    ) bool {
+        const arg = std.mem.trim(u8, raw_arg, " \t\r\n");
+        const target: platform.agent_pkg.InstallTarget = if (arg.len == 0)
+            (if (session.provider == .codex) .codex else .agy)
+        else if (std.ascii.eqlIgnoreCase(arg, "codex"))
+            .codex
+        else if (std.ascii.eqlIgnoreCase(arg, "agy") or std.ascii.eqlIgnoreCase(arg, "antigravity"))
+            .agy
+        else if (std.ascii.eqlIgnoreCase(arg, "all") or std.ascii.eqlIgnoreCase(arg, "both"))
+            .both
+        else
+            (if (session.provider == .codex) .codex else .agy);
+
+        if (self.agent_pkg_installer.startInstall(target, force)) {
+            self.setStatusNotice("Downloading upstream agent CLI...");
+            if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
+            self.ui_ctx.invalidateWindow();
+            return true;
+        }
+        return false;
+    }
+
+    pub fn cancelAgentCliInstall(self: *EditorState) void {
+        self.agent_pkg_installer.requestCancel();
+        self.setStatusNotice("Canceling agent CLI download...");
+        self.ui_ctx.invalidateWindow();
     }
 
     // ========================================================================
@@ -4528,6 +7473,7 @@ pub const EditorState = struct {
         if (!self.supercomplete.isConnected()) {
             _ = self.supercomplete.attach(now_ms);
         }
+        self.ensureFileLoaded(f_idx);
         const buf = &self.buffers[f_idx];
         self.supercomplete.triggerExplicit(now_ms, f_idx, buf.cursor, buf.edit_version);
         if (self.ui_ctx.platform_ctx) |pctx| pctx.needs_continuous_redraw = true;
@@ -4546,17 +7492,41 @@ pub const EditorState = struct {
         }
     }
 
+    fn ensureOutputLinesCap(self: *EditorState, min_cap: usize) bool {
+        const target = @min(min_cap, MaxOutputLines);
+        if (target <= self.output_lines.len) return true;
+        var new_cap = if (self.output_lines.len == 0) @max(@as(usize, 64), target) else self.output_lines.len;
+        while (new_cap < target) {
+            new_cap *= 2;
+        }
+        new_cap = @min(new_cap, MaxOutputLines);
+        const alloc = std.heap.c_allocator;
+        const new_buf = alloc.alloc(OutputLine, new_cap) catch return false;
+        const keep = @min(self.output_line_count, self.output_lines.len);
+        if (keep > 0) {
+            @memcpy(new_buf[0..keep], self.output_lines[0..keep]);
+        }
+        for (new_buf[keep..]) |*item| item.* = .{};
+        if (self.output_lines.len > 0) {
+            alloc.free(self.output_lines);
+        }
+        self.output_lines = new_buf;
+        return true;
+    }
+
     pub fn appendOutput(self: *EditorState, channel: []const u8, text: []const u8) void {
         const trimmed = std.mem.trim(u8, text, " \t\r\n");
         if (trimmed.len == 0) return;
         self.output_scroll_to_bottom = true;
         if (self.output_line_count < MaxOutputLines) {
+            if (!self.ensureOutputLinesCap(self.output_line_count + 1)) return;
             var entry = &self.output_lines[self.output_line_count];
             entry.* = .{};
             entry.channel.set(channel);
             entry.text.set(trimmed);
             self.output_line_count += 1;
         } else {
+            if (!self.ensureOutputLinesCap(MaxOutputLines)) return;
             for (0..MaxOutputLines - 1) |i| {
                 self.output_lines[i] = self.output_lines[i + 1];
             }
@@ -4576,8 +7546,50 @@ pub const EditorState = struct {
         tasks_mod.runBuildTask(self, active_bottom_tab);
     }
 
-    /// Opens `.vscode/keybindings.json` (or creates a starter template from current keybindings if absent) in an editor tab.
+    /// Opens `.vscode/keybindings.json` (or `<Documents>/keybindings.json` on mobile / `~/.lightning/keybindings.json` on desktop when no workspace is open) in an editor tab.
     pub fn openKeybindingsFile(self: *EditorState) void {
+        if (!self.has_opened_workspace) {
+            var home_kb_buf: [400]u8 = undefined;
+            if (keybindings_mod.KeybindingManager.resolveUserKeybindingsPathZ(&home_kb_buf)) |kb_slice| {
+                const kb_p_z: [*:0]const u8 = kb_slice.ptr;
+                if (std.c.fopen(kb_p_z, "rb")) |f| {
+                    _ = std.c.fclose(f);
+                } else {
+                    if (std.fs.path.dirname(kb_slice)) |parent_dir| {
+                        if (parent_dir.len > 0 and parent_dir.len < 320) {
+                            var dir_buf: [320:0]u8 = @splat(0);
+                            @memcpy(dir_buf[0..parent_dir.len], parent_dir);
+                            dir_buf[parent_dir.len] = 0;
+                            _ = platform.fs_util.mkdir(&dir_buf, 0o755);
+                        }
+                    }
+                    const default_json = self.keybindings.exportToJson(std.heap.c_allocator) catch "[\n]\n";
+                    defer std.heap.c_allocator.free(default_json);
+                    if (std.c.fopen(kb_p_z, "wb")) |f| {
+                        _ = std.c.fwrite(default_json.ptr, 1, default_json.len, f);
+                        _ = std.c.fclose(f);
+                    }
+                }
+                const is_mobile_kb = comptime (platform.is_ios or platform.is_android or platform.is_wasm);
+                const opened_notice = if (is_mobile_kb) "Opened Documents/keybindings.json" else "Opened ~/.lightning/keybindings.json";
+                if (self.findWorkspaceFileIndexByPath(kb_slice)) |f_idx| {
+                    self.openFile(f_idx);
+                    self.setStatusNotice(opened_notice);
+                    return;
+                }
+                if (self.ensureFreeDynamicFileSlot()) |new_idx| {
+                    self.storeDynamicFileSlot(new_idx, kb_slice, .json, false, false, "");
+                    self.file_count += 1;
+                    self.loadFileFromDiskOrFallback(new_idx);
+                    self.openFile(new_idx);
+                    self.setStatusNotice(opened_notice);
+                    return;
+                }
+            }
+            self.setStatusNotice("Unable to open keybindings.json");
+            return;
+        }
+
         const rel_path = ".vscode/keybindings.json";
         if (self.findWorkspaceFileIndexByPath(rel_path)) |f_idx| {
             self.openFile(f_idx);
@@ -4620,13 +7632,15 @@ pub const EditorState = struct {
         self.openKeybindingsFile();
     }
 
-    /// Formats the current display string for `cmd`, reflecting any active user keybinding overrides.
+    /// Formats the current platform-appropriate display string for `cmd`, reflecting active overrides.
     pub fn shortcutDisplayForCommand(self: *EditorState, cmd: commands_mod.CommandId, fallback: []const u8) []const u8 {
         var buf: [48]u8 = undefined;
-        if (self.keybindings.formatShortcutForCommand(cmd, &buf)) |disp| {
+        if (self.keybindings.formatPlatformShortcutForCommand(cmd, &buf)) |disp| {
             return self.ui_ctx.fmt("{s}", .{disp});
         }
-        return fallback;
+        if (fallback.len == 0) return "";
+        var fb_buf: [48]u8 = undefined;
+        return self.ui_ctx.fmt("{s}", .{ui.localizeShortcutLabel(fallback, &fb_buf)});
     }
 
     pub const folderPathHash = workspace_fs.folderPathHash;
@@ -4674,8 +7688,12 @@ pub const EditorState = struct {
             self.scanSingleDirectoryLevel(folder_path, depth, true);
         }
         self.workspace_tree_gen +%= 1;
+        self.ws_scan_ui_epoch +%= 1;
         if (self.has_opened_workspace and self.last_watch_sig != 0) {
-            self.last_watch_sig = self.computeWorkspaceWatchSignature();
+            self.syncWatchSignatures();
+        }
+        if (self.ui_ctx.pass == .input) {
+            self.ui_ctx.requestNextFrame();
         }
     }
 
@@ -4693,8 +7711,12 @@ pub const EditorState = struct {
         self.doc.folder_src_skia_c = expanded;
         self.doc.folder_examples = expanded;
         self.workspace_tree_gen +%= 1;
+        self.ws_scan_ui_epoch +%= 1;
         if (self.has_opened_workspace and self.last_watch_sig != 0) {
-            self.last_watch_sig = self.computeWorkspaceWatchSignature();
+            self.syncWatchSignatures();
+        }
+        if (self.ui_ctx.pass == .input) {
+            self.ui_ctx.requestNextFrame();
         }
     }
 
@@ -4766,7 +7788,7 @@ pub const EditorState = struct {
         @memcpy(path_copy_buf[0..rel_path.len], rel_path);
         const clean_path = path_copy_buf[0..rel_path.len];
 
-        if (!mkdirRecursive(clean_path)) {
+        if (!mkdirRecursiveInWorkspace(self.workspaceRoot(), clean_path)) {
             self.setStatusNotice("Create folder failed: could not create directory on disk");
             return false;
         }
@@ -4775,7 +7797,7 @@ pub const EditorState = struct {
         self.show_new_folder_prompt = false;
         self.new_folder_path.clear();
         self.scanWorkspaceDirectories(false);
-        self.last_watch_sig = self.computeWorkspaceWatchSignature();
+        self.syncWatchSignatures();
 
         var msg_buf: [96]u8 = undefined;
         const msg = std.fmt.bufPrint(&msg_buf, "Created folder {s}", .{clean_path}) catch "Created folder";
@@ -4792,20 +7814,22 @@ pub const EditorState = struct {
     pub fn deleteWorkspaceFile(self: *EditorState, idx: usize) bool {
         if (self.file_count == 0) {
             self.refreshWorkspaceFiles(false);
-        self.agy.syncWorkspaceRoot(self.workspaceRoot());
+            self.agy.syncWorkspaceRoot(if (self.has_opened_workspace) self.workspaceRoot() else "");
         }
         if (idx >= self.file_count or self.file_count <= 1) return false;
         const wf = self.files[idx];
         if (wf.isSpecial() or wf.path.len == 0 or wf.path.len >= 254) return false;
 
-        var path_z_buf: [256:0]u8 = @splat(0);
+        var rel_copy_buf: [256]u8 = undefined;
         const p_len = wf.path.len;
-        @memcpy(path_z_buf[0..p_len], wf.path);
-        path_z_buf[p_len] = 0;
-        const deleted_path = path_z_buf[0..p_len];
+        @memcpy(rel_copy_buf[0..p_len], wf.path);
+        const deleted_path = rel_copy_buf[0..p_len];
 
-        _ = posix_dir.unlink(&path_z_buf);
-        if (fileExistsOnDisk(deleted_path)) {
+        var path_z_buf: [512:0]u8 = @splat(0);
+        const full_del = self.resolveWorkspacePathZ(deleted_path, &path_z_buf) orelse return false;
+
+        _ = posix_dir.unlink(full_del.ptr);
+        if (fileExistsInWorkspace(self.workspaceRoot(), deleted_path)) {
             self.setStatusNotice("Delete failed: could not remove file from disk");
             return false;
         }
@@ -4814,7 +7838,7 @@ pub const EditorState = struct {
         self.scanWorkspaceDirectories(false);
         _ = self.reloadModifiedOpenFiles();
         self.refreshGitStatus();
-        self.last_watch_sig = self.computeWorkspaceWatchSignature();
+        self.syncWatchSignatures();
 
         var msg_buf: [96]u8 = undefined;
         const msg = std.fmt.bufPrint(&msg_buf, "Deleted {s}", .{deleted_path}) catch "Deleted file";
@@ -4840,14 +7864,14 @@ pub const EditorState = struct {
         @memcpy(dir_copy_buf[0..rel_dir.len], rel_dir);
         const clean_dir = dir_copy_buf[0..rel_dir.len];
 
-        if (!removeDirectoryRecursive(clean_dir, 0)) {
+        if (!removeDirectoryRecursiveInWorkspace(self.workspaceRoot(), clean_dir, 0)) {
             self.setStatusNotice("Delete folder failed: could not remove directory");
             return false;
         }
 
         if (self.file_count == 0) {
             self.refreshWorkspaceFiles(false);
-        self.agy.syncWorkspaceRoot(self.workspaceRoot());
+            self.agy.syncWorkspaceRoot(if (self.has_opened_workspace) self.workspaceRoot() else "");
         }
         var idx: usize = self.file_count;
         while (idx > 0) {
@@ -4867,7 +7891,7 @@ pub const EditorState = struct {
         self.scanWorkspaceDirectories(false);
         _ = self.reloadModifiedOpenFiles();
         self.refreshGitStatus();
-        self.last_watch_sig = self.computeWorkspaceWatchSignature();
+        self.syncWatchSignatures();
 
         var msg_buf: [96]u8 = undefined;
         const msg = std.fmt.bufPrint(&msg_buf, "Deleted folder {s}", .{clean_dir}) catch "Deleted folder";
@@ -4918,6 +7942,199 @@ pub const EditorState = struct {
             @intFromEnum(target),
         );
         self.ui_ctx.invalidateWindow();
+    }
+
+    pub fn openCommitContextMenu(self: *EditorState, payload: []const u8) void {
+        var commit_ref = payload;
+        var file_path: []const u8 = "";
+        if (std.mem.indexOfScalar(u8, payload, ':')) |colon| {
+            commit_ref = payload[0..colon];
+            file_path = payload[colon + 1 ..];
+        }
+        self.context_menu_label.set(commit_ref);
+        self.context_menu_folder.set(file_path);
+
+        if (self.vcs_graph_data.commit_count == 0) {
+            self.refreshActiveVcsGraphContent();
+        }
+        var matched_idx: usize = 0;
+        for (self.vcs_graph_data.commits[0..self.vcs_graph_data.commit_count], 0..) |cm, idx| {
+            if (std.mem.eql(u8, cm.hashSlice(), commit_ref)) {
+                matched_idx = idx;
+                break;
+            }
+        } else {
+            for (0..self.git_commit_count) |idx| {
+                if (std.mem.eql(u8, self.git_commits[idx].hash(), commit_ref)) {
+                    matched_idx = idx;
+                    break;
+                }
+            }
+        }
+        self.context_menu_index = matched_idx;
+        self.openContextMenu(.git_commit, self.activePaneIndex(), null, false);
+    }
+
+    /// Provisions starter workspace source files and sample WASI `.wasm` binaries
+    /// on disk inside mobile app storage (`<app_data>/Documents/workspaces/...`).
+    /// Strictly no-ops unless the current working directory resolves inside
+    /// `platform.bundle.getDocumentsRoot()` so desktop runs never touch repo files.
+    pub fn ensureMobileWorkspaceSeededOnDisk(self: *EditorState) void {
+        _ = self;
+        const docs_root = platform.bundle.getDocumentsRoot();
+        var docs_real_buf: [1024]u8 = undefined;
+        var docs_z: [1024:0]u8 = @splat(0);
+        const dlen = @min(docs_root.len, docs_z.len - 1);
+        @memcpy(docs_z[0..dlen], docs_root[0..dlen]);
+        const docs_real = if (platform.fs_util.realpath(&docs_z, &docs_real_buf)) |rz|
+            std.mem.sliceTo(rz, 0)
+        else
+            docs_root;
+
+        var cwd_buf: [1024]u8 = undefined;
+        const cwd_raw = if (posix_dir.realpath(".", &cwd_buf)) |cz|
+            std.mem.sliceTo(cz, 0)
+        else if (platform.fs_util.getcwd(&cwd_buf, cwd_buf.len)) |pz|
+            std.mem.sliceTo(pz, 0)
+        else
+            return;
+
+        var d_clean: []const u8 = docs_real;
+        while (d_clean.len > 1 and d_clean[d_clean.len - 1] == '/') d_clean = d_clean[0 .. d_clean.len - 1];
+        var c_clean: []const u8 = cwd_raw;
+        while (c_clean.len > 1 and c_clean[c_clean.len - 1] == '/') c_clean = c_clean[0 .. c_clean.len - 1];
+        const inside_docs = std.mem.eql(u8, c_clean, d_clean) or
+            (std.mem.startsWith(u8, c_clean, d_clean) and c_clean.len > d_clean.len and c_clean[d_clean.len] == '/');
+        if (!inside_docs) return;
+
+        if (!platform.bundle.fileExistsZ("README.md")) {
+            for (WORKSPACE_FILES) |seed| {
+                if (seed.isSpecial()) continue;
+                if (seed.path.len == 0 or seed.path.len >= 254) continue;
+                if (std.mem.lastIndexOfScalar(u8, seed.path, '/')) |slash_idx| {
+                    const dir_part = seed.path[0..slash_idx];
+                    if (dir_part.len > 0) {
+                        _ = mkdirRecursive(dir_part);
+                    }
+                }
+                var pz: [256:0]u8 = @splat(0);
+                @memcpy(pz[0..seed.path.len], seed.path);
+                platform.bundle.writeFileZ(&pz, seed.initial_source) catch {};
+            }
+        }
+
+        _ = mkdirRecursive("src");
+        if (!platform.bundle.fileExistsZ("src/hello.zig")) {
+            for (WORKSPACE_FILES) |seed| {
+                if (std.mem.eql(u8, seed.path, "src/hello.zig")) {
+                    platform.bundle.writeFileZ("src/hello.zig", seed.initial_source) catch {};
+                    break;
+                }
+            }
+        }
+
+        _ = mkdirRecursive("bin");
+        if (!platform.bundle.fileExistsZ("bin/hello.wasm")) {
+            platform.bundle.writeFileZ("bin/hello.wasm", ui.wasm_shell_mod.SAMPLE_HELLO_WASM) catch {};
+        }
+        if (!platform.bundle.fileExistsZ("bin/fib.wasm")) {
+            platform.bundle.writeFileZ("bin/fib.wasm", ui.wasm_shell_mod.SAMPLE_FIB_WASM) catch {};
+        }
+    }
+
+    pub fn pushJumpHistory(self: *EditorState, pane_idx: usize, path: []const u8, line_1based: u32, col_1based: u32) void {
+        if (path.len == 0 or path[0] == '*') return;
+        const pane_u8: u8 = @intCast(@min(pane_idx, MaxTotalPanes - 1));
+        if (self.jump_history_len > 0) {
+            const top = &self.jump_history[self.jump_history_len - 1];
+            if (top.path.eql(path) and top.line_1based == line_1based and top.col_1based == col_1based) return;
+        }
+        if (self.jump_history_len >= self.jump_history.len) {
+            for (0..self.jump_history.len - 1) |i| {
+                self.jump_history[i] = self.jump_history[i + 1];
+            }
+            self.jump_history_len = @intCast(self.jump_history.len - 1);
+        }
+        var entry = JumpHistoryEntry{
+            .line_1based = @max(1, line_1based),
+            .col_1based = @max(1, col_1based),
+            .pane_idx = pane_u8,
+        };
+        entry.path.set(path);
+        self.jump_history[self.jump_history_len] = entry;
+        self.jump_history_len += 1;
+    }
+
+    pub fn navigateBack(self: *EditorState) void {
+        if (self.jump_history_len == 0) {
+            self.setStatusNotice("No previous jump location");
+            return;
+        }
+        self.jump_history_len -= 1;
+        const entry = self.jump_history[self.jump_history_len];
+        const path = entry.path.slice();
+        const f_idx_opt: ?usize = self.findWorkspaceFileIndexByPath(path) orelse blk: {
+            if (!self.openLinkOrFileUrl(path)) break :blk null;
+            break :blk self.findWorkspaceFileIndexByPath(path) orelse self.activeFileIndex();
+        };
+        const f_idx = f_idx_opt orelse {
+            self.setStatusNotice("Unable to restore previous jump file");
+            return;
+        };
+        const target_pane: usize = if (isRightPaneSlot(entry.pane_idx))
+            (if (self.doc.show_agent_panel)
+                MaxEditorPanes + @min(@as(usize, entry.pane_idx - MaxEditorPanes), self.rightPaneCount() - 1)
+            else
+                self.activePaneIndex())
+        else
+            @min(@as(usize, entry.pane_idx), self.paneCount() - 1);
+
+        self.openFileInPane(target_pane, f_idx);
+        self.buffers[f_idx].jumpToLineCol(entry.line_1based, entry.col_1based);
+        self.doc.cursor_line = entry.line_1based;
+        self.doc.cursor_col = entry.col_1based;
+        self.ui_ctx.focused_id = editorWidgetIdForPane(target_pane);
+        self.setStatusNotice("Navigated back");
+        self.ui_ctx.invalidateWindow();
+    }
+
+    pub fn goToDefinitionInPane(
+        self: *EditorState,
+        pane_slot: usize,
+        file_idx_opt: ?usize,
+        cursor_offset: usize,
+        split_to_side: bool,
+    ) void {
+        _ = goto_definition.goToDefinitionAt(self, pane_slot, file_idx_opt, cursor_offset, split_to_side);
+    }
+
+    pub fn goToDefinition(self: *EditorState, split_to_side: bool) void {
+        const pane_slot = self.effectiveActivePaneSlot();
+        const f_idx_opt = self.paneActiveFile(pane_slot);
+        const cur_offset: usize = if (f_idx_opt) |fi|
+            (if (self.buffer_initialized[fi]) self.buffers[fi].cursor else 0)
+        else
+            self.scratch_buf.cursor;
+        _ = goto_definition.goToDefinitionAt(self, pane_slot, f_idx_opt, cur_offset, split_to_side);
+    }
+
+    pub fn jumpToMatchingBracketActive(self: *EditorState) void {
+        const pane_slot = self.effectiveActivePaneSlot();
+        const f_idx_opt = self.paneActiveFile(pane_slot);
+        const lang: ui.CodeLanguage = if (f_idx_opt) |fi| self.workspaceFiles()[fi].language else .zig;
+        const ed = if (f_idx_opt) |fi| blk: {
+            self.ensureFileLoaded(fi);
+            break :blk &self.buffers[fi];
+        } else &self.scratch_buf;
+
+        if (ed.jumpToMatchingBracket(lang)) {
+            const lc = ed.offsetToLineCol(ed.cursor);
+            self.doc.cursor_line = @intCast(lc.line + 1);
+            self.doc.cursor_col = @intCast(lc.col + 1);
+            self.ui_ctx.invalidateWindow();
+        } else {
+            self.setStatusNotice("No matching bracket near cursor");
+        }
     }
 };
 
@@ -5146,6 +8363,7 @@ test {
     _ = workspace_fs;
     _ = hot_reload_stash;
     _ = workspace_search;
+    _ = goto_definition;
 }
 
 test "EditorState: automatic reload of open unmodified files when changed on disk (while preserving dirty buffers)" {
@@ -5304,6 +8522,423 @@ test "EditorState: dynamic growth of workspace file slots, terminal buffers, and
     try std.testing.expect(state.findBufferIndexByReloadKey("*terminal-12*") != null);
     try std.testing.expect(state.findBufferIndexByReloadKey("*agent-12*") != null);
 }
+
+test "EditorState: ensureMobileWorkspaceSeededOnDisk writes starter files and wasm binaries inside app sandbox only" {
+    var orig_cwd_buf: [512]u8 = undefined;
+    const orig_cwd = if (platform.fs_util.getcwd(&orig_cwd_buf, orig_cwd_buf.len)) |p|
+        std.mem.sliceTo(p, 0)
+    else
+        return;
+    var orig_cwd_z: [512:0]u8 = @splat(0);
+    @memcpy(orig_cwd_z[0..orig_cwd.len], orig_cwd);
+    defer _ = platform.fs_util.chdir(&orig_cwd_z);
+
+    const prev_docs = platform.bundle.getDocumentsRoot();
+    var prev_docs_buf: [512]u8 = undefined;
+    const prev_len = @min(prev_docs.len, prev_docs_buf.len);
+    @memcpy(prev_docs_buf[0..prev_len], prev_docs[0..prev_len]);
+    defer platform.bundle.setDocumentsRoot(prev_docs_buf[0..prev_len]);
+
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    var tmp_abs_buf: [512]u8 = undefined;
+    const tmp_abs_len = try std.Io.Dir.realPathFile(tmp_dir.dir, std.testing.io, ".", &tmp_abs_buf);
+    const tmp_abs = tmp_abs_buf[0..tmp_abs_len];
+
+    platform.bundle.setDocumentsRoot(tmp_abs);
+    const ws_dir = platform.bundle.ensureActiveMobileWorkspaceDir();
+    var ws_z: [512:0]u8 = @splat(0);
+    @memcpy(ws_z[0..ws_dir.len], ws_dir);
+    try std.testing.expectEqual(@as(c_int, 0), platform.fs_util.chdir(&ws_z));
+
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{ .width = 1032.0, .height = 1376.0, .is_touch_mode = true };
+    pctx.bindHostStores(&store, &snap);
+
+    const state = try std.testing.allocator.create(EditorState);
+    defer std.testing.allocator.destroy(state);
+    state.* = .{
+        .frame_arena = std.heap.ArenaAllocator.init(std.testing.allocator),
+        .fonts = undefined,
+        .ui_ctx = undefined,
+    };
+    state.initResources(&pctx);
+    defer state.deinitResources();
+
+    try std.testing.expect(platform.bundle.fileExistsZ("README.md"));
+    try std.testing.expect(platform.bundle.fileExistsZ("bin/hello.wasm"));
+    try std.testing.expect(platform.bundle.fileExistsZ("bin/fib.wasm"));
+    try std.testing.expect(EditorState.fileExistsOnDisk("src/app/state.zig"));
+}
+
+test "EditorState: @mentions, /slash commands, image attachment picker, and context-menu prompt reload" {
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{ .width = 1280.0, .height = 800.0 };
+    pctx.bindHostStores(&store, &snap);
+
+    const state = try std.testing.allocator.create(EditorState);
+    defer std.testing.allocator.destroy(state);
+    state.* = .{
+        .frame_arena = std.heap.ArenaAllocator.init(std.testing.allocator),
+        .fonts = undefined,
+        .ui_ctx = undefined,
+    };
+    state.initResources(&pctx);
+    defer state.deinitResources();
+
+    const cards_idx = state.findWorkspaceFileIndexByPath("src/ui/cards.zig") orelse return error.MissingWorkspaceFile;
+    const cmds_idx = state.findWorkspaceFileIndexByPath("src/app/commands.zig") orelse return error.MissingWorkspaceFile;
+
+    // 1. Open commands.zig as active context file (with a selection and a diagnostic TODO)
+    state.openFile(cmds_idx);
+    state.ensureFileLoaded(cmds_idx);
+    state.buffers[cmds_idx].resetWithSlice("const a = 1;\n// TODO: verify shortcut\nconst b = 2;\n");
+    state.buffers[cmds_idx].selection_anchor = 0;
+    state.buffers[cmds_idx].cursor = 12;
+
+    // Feed terminal output into VTerm
+    state.vterm.feedBytes("zig build test: ok\r\n");
+
+    // Inline @diagnostics, @terminal, @selection, and @<file>:<start>-<end>
+    const prompt_with_mentions = state.formatContextualPrompt(
+        "Check @diagnostics and @terminal with @selection and @src/ui/cards.zig:1-15",
+        true,
+    );
+    try std.testing.expect(std.mem.indexOf(u8, prompt_with_mentions, "TODO / FIXME note") != null);
+    try std.testing.expect(std.mem.indexOf(u8, prompt_with_mentions, "zig build test: ok") != null);
+    try std.testing.expect(std.mem.indexOf(u8, prompt_with_mentions, "const a = 1;") != null);
+    try std.testing.expect(std.mem.indexOf(u8, prompt_with_mentions, "File: `src/ui/cards.zig` (lines 1-15):") != null);
+
+    // Unique basename match & deduplication against active context file
+    state.buffers[cmds_idx].selection_anchor = state.buffers[cmds_idx].cursor;
+    const dedup_prompt = state.formatContextualPrompt("Review @commands.zig", true);
+    try std.testing.expect(std.mem.indexOf(u8, dedup_prompt, "File: `src/app/commands.zig`:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, dedup_prompt, "Target file: `src/app/commands.zig`") == null);
+
+    // 12 KB clamp for large files
+    state.ensureFileLoaded(cards_idx);
+    var big_buf: [16384]u8 = @splat('x');
+    state.buffers[cards_idx].resetWithSlice(&big_buf);
+    const big_prompt = state.formatContextualPrompt("Inspect @cards.zig", false);
+    const fence_start = std.mem.indexOf(u8, big_prompt, "```zig\n") orelse return error.MissingFence;
+    const body_start = fence_start + "```zig\n".len;
+    const fence_end = std.mem.indexOfPos(u8, big_prompt, body_start, "\n```") orelse return error.MissingFenceEnd;
+    try std.testing.expectEqual(@as(usize, 12 * 1024), fence_end - body_start);
+
+    // 2. Slash commands registry & execution
+    try std.testing.expectEqual(@as(usize, 14), AGY_SLASH_COMMANDS.len);
+    try std.testing.expectEqualStrings("/install", AGY_SLASH_COMMANDS[AGY_SLASH_COMMANDS.len - 1].cmd);
+    state.agy_prompt.set("/codex");
+    state.sendAgyPromptFromSession(&state.agy, &state.agy_prompt, null);
+    try std.testing.expectEqual(agy_client.AgentProvider.codex, state.agy.provider);
+    try std.testing.expect(state.agy_prompt.isEmpty());
+
+    state.agy_prompt.set("/agy");
+    state.sendAgyPromptFromSession(&state.agy, &state.agy_prompt, null);
+    try std.testing.expectEqual(agy_client.AgentProvider.antigravity, state.agy.provider);
+    try std.testing.expect(state.agy_prompt.isEmpty());
+
+    state.agy_prompt.set("/plan");
+    state.sendAgyPromptFromSession(&state.agy, &state.agy_prompt, null);
+    try std.testing.expectEqual(agy_client.AgyMode.plan, state.agy.mode);
+    try std.testing.expect(state.agy_prompt.isEmpty());
+
+    state.agy_prompt.set("/fast");
+    state.sendAgyPromptFromSession(&state.agy, &state.agy_prompt, null);
+    try std.testing.expectEqual(agy_client.AgyMode.accept_edits, state.agy.mode);
+
+    state.agy_prompt.set("/auto");
+    state.sendAgyPromptFromSession(&state.agy, &state.agy_prompt, null);
+    try std.testing.expectEqual(agy_client.AgyMode.auto, state.agy.mode);
+
+    state.agy_prompt.set("/history");
+    state.sendAgyPromptFromSession(&state.agy, &state.agy_prompt, null);
+    try std.testing.expect(state.agy.open_picker_requested);
+    state.agy.open_picker_requested = false;
+
+    state.agy.pushChatEntry(.user_prompt, "old prompt", "");
+    state.agy_prompt.set("/clear");
+    state.sendAgyPromptFromSession(&state.agy, &state.agy_prompt, null);
+    try std.testing.expectEqual(@as(usize, 0), state.agy.chatEntries().len);
+
+    state.agy.pushChatEntry(.user_prompt, "old prompt 2", "");
+    state.agy_prompt.set("/new");
+    state.sendAgyPromptFromSession(&state.agy, &state.agy_prompt, null);
+    try std.testing.expectEqual(@as(usize, 0), state.agy.chatEntries().len);
+
+    try std.testing.expect(state.executeAgySlashCommand(&state.agy, &state.agy_prompt, null, "/explain"));
+    try std.testing.expect(state.agy.promptHistoryAt(0) != null);
+    try std.testing.expect(std.mem.indexOf(u8, state.agy.promptHistoryAt(0).?, "Explain") != null);
+
+    try std.testing.expect(state.executeAgySlashCommand(&state.agy, &state.agy_prompt, null, "/fix"));
+    try std.testing.expect(std.mem.indexOf(u8, state.agy.promptHistoryAt(0).?, "TODO / FIXME note") != null);
+
+    try std.testing.expect(state.executeAgySlashCommand(&state.agy, &state.agy_prompt, null, "/review"));
+    try std.testing.expect(std.mem.indexOf(u8, state.agy.promptHistoryAt(0).?, "Review") != null);
+
+    try std.testing.expect(!state.executeAgySlashCommand(&state.agy, &state.agy_prompt, null, "/unknown_command"));
+
+    // 3. attachImageFileToAgySession & pickAndAttachImageToAgySession
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const sample_png = [_]u8{
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+        0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+        0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+        0x42, 0x60, 0x82,
+    };
+    try tmp_dir.dir.writeFile(std.testing.io, .{ .sub_path = "test_shot.png", .data = &sample_png });
+    var png_abs_buf: [512]u8 = undefined;
+    const png_abs_len = try std.Io.Dir.realPathFile(tmp_dir.dir, std.testing.io, "test_shot.png", &png_abs_buf);
+    const png_abs = png_abs_buf[0..png_abs_len];
+
+    state.agy.clearPendingAttachments();
+    try std.testing.expect(!state.attachImageFileToAgySession(&state.agy, "/tmp/__does_not_exist_123__.png"));
+    platform.setTestPickedFile(png_abs);
+    defer platform.setTestPickedFile(null);
+    state.pickAndAttachImageToAgySession(&state.agy);
+    try std.testing.expectEqual(@as(usize, 1), state.agy.pendingAttachments().len);
+    try std.testing.expectEqualStrings("test_shot.png", state.agy.pendingAttachments()[0].name());
+    try std.testing.expectEqualStrings("image/png", state.agy.pendingAttachments()[0].mimeType());
+
+    // 4. loadContextMenuPromptIntoComposer loads prompt into current-split agent buffer & focuses it
+    state.context_menu_agent_slot = null;
+    state.doc.show_agent_panel = false;
+    state.doc.right_panel_active = false;
+    state.loadContextMenuPromptIntoComposer("Retry this prompt");
+    try std.testing.expect(!state.doc.show_agent_panel);
+    try std.testing.expect(state.findAgentPaneSlot() != null);
+    try std.testing.expectEqualStrings("Retry this prompt", state.activeAgyPrompt().slice());
+    try std.testing.expectEqual(state.activeEditorWidgetId(), state.ui_ctx.focused_id);
+
+    // 5. toggleAgentInCurrentSplit opens agent in current split and switches back to prior buffer when clicked again
+    if (state.fileCount() > 0) {
+        state.setActivePaneSlot(0);
+        state.openFileInPane(0, 0);
+        try std.testing.expectEqual(@as(?usize, 0), state.paneActiveFile(0));
+        state.toggleAgentInCurrentSplit();
+        const ag_idx = state.paneActiveFile(0).?;
+        try std.testing.expect(state.workspaceFiles()[ag_idx].is_agent);
+        state.toggleAgentInCurrentSplit();
+        try std.testing.expectEqual(@as(?usize, 0), state.paneActiveFile(0));
+    }
+}
+
+test "EditorState: syncCrashBreadcrumbs and zero-allocation dumpCrashRecovery" {
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{ .width = 1280.0, .height = 800.0 };
+    pctx.bindHostStores(&store, &snap);
+
+    const state = try std.testing.allocator.create(EditorState);
+    defer std.testing.allocator.destroy(state);
+    state.* = .{
+        .frame_arena = std.heap.ArenaAllocator.init(std.testing.allocator),
+        .fonts = undefined,
+        .ui_ctx = undefined,
+    };
+    state.initResources(&pctx);
+    defer state.deinitResources();
+
+    state.openFile(0);
+    state.doc.show_sidebar = true;
+    state.doc.show_minimap = true;
+
+    // Make both file 0 and scratch buffer dirty
+    const idx = state.activeFileIndex().?;
+    try std.testing.expect(state.buffers[idx].insertText("// dirty edit\n", false));
+    try std.testing.expect(state.scratch_buf.insertText("# unsaved scratch\n", false));
+
+    state.syncCrashBreadcrumbs(&pctx);
+    try std.testing.expectEqualStrings(state.files[idx].path, pctx.breadcrumbs.activeFile());
+    try std.testing.expect(pctx.breadcrumbs.active_buffer_bytes > 0);
+    try std.testing.expect(pctx.breadcrumbs.dirty_buffer_count >= 2);
+    try std.testing.expect((pctx.breadcrumbs.app_flags & platform.app_api.CrashBreadcrumbs.FlagShowSidebar) != 0);
+    try std.testing.expect((pctx.breadcrumbs.app_flags & platform.app_api.CrashBreadcrumbs.FlagShowMinimap) != 0);
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var tmp_buf: [512]u8 = undefined;
+    const tmp_len = try std.Io.Dir.realPathFile(tmp.dir, std.testing.io, ".", &tmp_buf);
+    const rec_dir = tmp_buf[0..tmp_len];
+
+    const recovered = state.dumpCrashRecovery(rec_dir);
+    try std.testing.expectEqual(@as(usize, 2), recovered);
+
+    var scratch_z: [640:0]u8 = @splat(0);
+    const scratch_path = try std.fmt.bufPrint(scratch_z[0 .. scratch_z.len - 1], "{s}/__scratch__.md", .{rec_dir});
+    scratch_z[scratch_path.len] = 0;
+    const fp = std.c.fopen(&scratch_z, "rb") orelse return error.MissingScratchRecovery;
+    var rbuf: [128]u8 = undefined;
+    const n = std.c.fread(&rbuf, 1, rbuf.len, fp);
+    _ = std.c.fclose(fp);
+    try std.testing.expectEqualStrings("# unsaved scratch\n", rbuf[0..n]);
+}
+
+test "EditorState: lazy zero-fault buffer allocation and incremental workspace indexing" {
+    var tmp_ws = std.testing.tmpDir(.{});
+    defer tmp_ws.cleanup();
+    var ws_buf: [512]u8 = undefined;
+    const ws_len = try std.Io.Dir.realPathFile(tmp_ws.dir, std.testing.io, ".", &ws_buf);
+    const ws_abs = ws_buf[0..ws_len];
+
+    try std.testing.expect(workspace_fs.mkdirRecursiveInWorkspace(ws_abs, "pkg/nested"));
+    try std.testing.expect(workspace_fs.mkdirRecursiveInWorkspace(ws_abs, "other"));
+    var pz: [512:0]u8 = @splat(0);
+    const root_z = workspace_fs.resolvePathInWorkspaceZ(ws_abs, "root.zig", &pz).?;
+    try std.testing.expect(workspace_fs.writeSliceToDiskAtomic(root_z.ptr, "pub const root = 1;\n"));
+    const nested_z = workspace_fs.resolvePathInWorkspaceZ(ws_abs, "pkg/nested/deep.zig", &pz).?;
+    try std.testing.expect(workspace_fs.writeSliceToDiskAtomic(nested_z.ptr, "pub const deep = 2;\n"));
+    const other_z = workspace_fs.resolvePathInWorkspaceZ(ws_abs, "other/helper.zig", &pz).?;
+    try std.testing.expect(workspace_fs.writeSliceToDiskAtomic(other_z.ptr, "pub const helper = 3;\n"));
+
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{ .width = 1280.0, .height = 800.0, .start_empty_workspace = true };
+    pctx.bindHostStores(&store, &snap);
+
+    const state = try std.testing.allocator.create(EditorState);
+    defer std.testing.allocator.destroy(state);
+    state.* = .{
+        .frame_arena = std.heap.ArenaAllocator.init(std.testing.allocator),
+        .fonts = undefined,
+        .ui_ctx = undefined,
+    };
+    state.initResources(&pctx);
+    defer state.deinitResources();
+
+    // 1. Open workspace and verify unopened discovered files do not allocate/initialize 46 KB buffer slots
+    try std.testing.expect(state.openWorkspaceDirectory(ws_abs));
+    const root_idx = state.findWorkspaceFileIndexByPath("root.zig") orelse return error.MissingRootFile;
+    const nested_idx = state.findWorkspaceFileIndexByPath("pkg/nested/deep.zig") orelse return error.MissingNestedFile;
+    const other_idx = state.findWorkspaceFileIndexByPath("other/helper.zig") orelse return error.MissingOtherFile;
+    try std.testing.expect(state.findWorkspaceFileIndexByPath("root.zig") != null);
+    try std.testing.expect(state.openBufferCount() >= 1);
+
+    // Explicitly check unopened discovered file stays uninitialized until opened/loaded
+    try std.testing.expect(state.fileByteSize(nested_idx) > 0);
+    if (!state.isBufferOpen(nested_idx) and state.bufferVisibleInPane(nested_idx) == null) {
+        try std.testing.expect(!state.buffer_initialized[nested_idx]);
+    }
+    if (!state.isBufferOpen(other_idx) and state.bufferVisibleInPane(other_idx) == null) {
+        try std.testing.expect(!state.buffer_initialized[other_idx]);
+    }
+    state.openFileInPane(0, nested_idx);
+    try std.testing.expect(state.buffer_initialized[nested_idx]);
+    try std.testing.expectEqualStrings("pub const deep = 2;\n", state.buffers[nested_idx].slice());
+    _ = root_idx;
+
+    // 2. Verify incremental scanning (`beginWorkspaceScan` -> multi-step `advanceWorkspaceScan(1)` -> `finishWorkspaceScan`)
+    try std.testing.expect(workspace_fs.mkdirRecursiveInWorkspace(ws_abs, "extra/sub"));
+    const extra_z = workspace_fs.resolvePathInWorkspaceZ(ws_abs, "extra/sub/added.zig", &pz).?;
+    try std.testing.expect(workspace_fs.writeSliceToDiskAtomic(extra_z.ptr, "pub const added = 4;\n"));
+
+    for (0..state.file_count) |i| {
+        state.file_storage[i].seen_on_disk = false;
+    }
+    state.beginWorkspaceScan(true, true, false);
+    state.ws_scan_active = true;
+    var steps: usize = 0;
+    while (!state.advanceWorkspaceScan(1) and steps < 64) : (steps += 1) {}
+    try std.testing.expect(steps >= 1);
+    state.finishWorkspaceScan();
+    try std.testing.expect(!state.ws_scan_active);
+    try std.testing.expect(state.findWorkspaceFileIndexByPath("extra/sub/added.zig") != null);
+}
+
+test "EditorState: recent workspaces MRU tracking, removal, and JSON persistence" {
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{ .width = 1280.0, .height = 800.0, .start_empty_workspace = true };
+    pctx.bindHostStores(&store, &snap);
+
+    const state = try std.testing.allocator.create(EditorState);
+    defer std.testing.allocator.destroy(state);
+    state.* = .{
+        .frame_arena = std.heap.ArenaAllocator.init(std.testing.allocator),
+        .fonts = undefined,
+        .ui_ctx = undefined,
+    };
+    state.initResources(&pctx);
+    defer state.deinitResources();
+
+    // 1. Recording workspaces maintains MRU order, deduplicates, and caps at MaxRecentWorkspaces
+    state.recordRecentWorkspace("/tmp/ws_alpha/");
+    state.recordRecentWorkspace("/tmp/ws_beta");
+    state.recordRecentWorkspace("/tmp/ws_gamma");
+    try std.testing.expectEqual(@as(usize, 3), state.recentWorkspaceCount());
+    try std.testing.expectEqualStrings("/tmp/ws_gamma", state.recentWorkspaceAt(0));
+    try std.testing.expectEqualStrings("/tmp/ws_beta", state.recentWorkspaceAt(1));
+    try std.testing.expectEqualStrings("/tmp/ws_alpha", state.recentWorkspaceAt(2));
+
+    // Re-opening an older workspace promotes it to index 0 without duplicating
+    state.recordRecentWorkspace("/tmp/ws_alpha");
+    try std.testing.expectEqual(@as(usize, 3), state.recentWorkspaceCount());
+    try std.testing.expectEqualStrings("/tmp/ws_alpha", state.recentWorkspaceAt(0));
+    try std.testing.expectEqualStrings("/tmp/ws_gamma", state.recentWorkspaceAt(1));
+    try std.testing.expectEqualStrings("/tmp/ws_beta", state.recentWorkspaceAt(2));
+
+    // 2. Removing an entry shifts subsequent entries
+    state.removeRecentWorkspace(1);
+    try std.testing.expectEqual(@as(usize, 2), state.recentWorkspaceCount());
+    try std.testing.expectEqualStrings("/tmp/ws_alpha", state.recentWorkspaceAt(0));
+    try std.testing.expectEqualStrings("/tmp/ws_beta", state.recentWorkspaceAt(1));
+
+    // 3. Capacity cap enforcement
+    for (0..12) |i| {
+        var buf: [64]u8 = undefined;
+        const p = std.fmt.bufPrint(&buf, "/tmp/ws_extra_{d}", .{i}) catch unreachable;
+        state.recordRecentWorkspace(p);
+    }
+    try std.testing.expectEqual(MaxRecentWorkspaces, state.recentWorkspaceCount());
+    try std.testing.expectEqualStrings("/tmp/ws_extra_11", state.recentWorkspaceAt(0));
+
+    // 4. JSON save + load round-trip on disk
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    var tmp_buf: [512]u8 = undefined;
+    const tmp_len = try std.Io.Dir.realPathFile(tmp_dir.dir, std.testing.io, ".", &tmp_buf);
+    const tmp_abs = tmp_buf[0..tmp_len];
+    var json_path_buf: [512:0]u8 = @splat(0);
+    const json_path = try std.fmt.bufPrint(&json_path_buf, "{s}/recent_workspaces.json", .{tmp_abs});
+    json_path_buf[json_path.len] = 0;
+
+    try std.testing.expect(state.saveRecentWorkspacesToFile(&json_path_buf));
+
+    const reloaded = try std.testing.allocator.create(EditorState);
+    defer std.testing.allocator.destroy(reloaded);
+    reloaded.* = .{
+        .frame_arena = std.heap.ArenaAllocator.init(std.testing.allocator),
+        .fonts = undefined,
+        .ui_ctx = undefined,
+    };
+    reloaded.initResources(&pctx);
+    defer reloaded.deinitResources();
+    reloaded.loadRecentWorkspacesFromFile(&json_path_buf);
+
+    try std.testing.expectEqual(state.recentWorkspaceCount(), reloaded.recentWorkspaceCount());
+    for (0..state.recentWorkspaceCount()) |i| {
+        try std.testing.expectEqualStrings(state.recentWorkspaceAt(i), reloaded.recentWorkspaceAt(i));
+    }
+}
+
 
 
 

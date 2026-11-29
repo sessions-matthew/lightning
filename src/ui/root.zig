@@ -4,6 +4,7 @@
 //!   2. `Pass.paint` (Hardware scissor-clipped Skia rendering with cached `SkTextBlob`s)
 
 const std = @import("std");
+const builtin = @import("builtin");
 const skia = @import("skia");
 const platform = @import("platform");
 const c = skia.c;
@@ -21,10 +22,16 @@ pub const icons_mod = @import("icons.zig");
 pub const text_input_mod = @import("text_input.zig");
 pub const text_cache_mod = @import("text_cache.zig");
 pub const markdown_mod = @import("markdown.zig");
+pub const mermaid_mod = @import("mermaid.zig");
 pub const code_editor_mod = @import("code_editor.zig");
 pub const vterm_mod = @import("vterm.zig");
+pub const native_zsh_mod = @import("native_zsh.zig");
+pub const posix_sh_mod = @import("posix_sh.zig");
+pub const wasm_shell_mod = @import("wasm_shell.zig");
+pub const zig_wasm_compiler_mod = @import("zig_wasm_compiler.zig");
 pub const waveform_mod = @import("waveform.zig");
 pub const diff_viewer_mod = @import("diff_viewer.zig");
+pub const vcs_graph_viewer_mod = @import("vcs_graph_viewer.zig");
 pub const pdf_viewer_mod = @import("pdf_viewer.zig");
 pub const image_viewer_mod = @import("image_viewer.zig");
 pub const audio_player_mod = @import("audio_player.zig");
@@ -42,6 +49,7 @@ pub const charts_mod = @import("charts.zig");
 pub const node_graph_mod = @import("node_graph.zig");
 pub const tree_view_mod = @import("tree_view.zig");
 pub const app_simulator_mod = @import("app_simulator.zig");
+pub const reconciler_mod = @import("reconciler.zig");
 
 pub const Theme = theme_mod.Theme;
 pub const Pass = layout_mod.Pass;
@@ -71,14 +79,24 @@ pub const TextCacheStats = text_cache_mod.TextCacheStats;
 pub const MarkdownOptions = markdown_mod.MarkdownOptions;
 pub const MarkdownBubbleOptions = markdown_mod.MarkdownBubbleOptions;
 pub const MarkdownResult = markdown_mod.MarkdownResult;
+pub const MarkdownViewState = markdown_mod.MarkdownViewState;
+pub const MarkdownViewerOptions = markdown_mod.MarkdownViewerOptions;
+pub const MarkdownViewerResult = markdown_mod.MarkdownViewerResult;
 pub const CodeLanguage = code_editor_mod.CodeLanguage;
+pub const BracketMatch = code_editor_mod.BracketMatch;
 pub const CompletionPopupItem = code_editor_mod.CompletionPopupItem;
 pub const CodeEditorOptions = code_editor_mod.CodeEditorOptions;
+pub const VirtualTextAnnotation = code_editor_mod.VirtualTextAnnotation;
+pub const DebugVarAnnotation = code_editor_mod.DebugVarAnnotation;
 pub const CodeEditorResult = code_editor_mod.CodeEditorResult;
 pub const CodeEditorBuffer = code_editor_mod.CodeEditorBuffer;
 pub const CodeEditorState = code_editor_mod.CodeEditorState;
+pub const findMatchingBracket = code_editor_mod.findMatchingBracket;
 pub const drawSyntaxHighlightedLine = code_editor_mod.drawSyntaxHighlightedLine;
 pub const VTerm = vterm_mod.VTerm;
+pub const native_zsh = native_zsh_mod;
+pub const posix_sh = posix_sh_mod;
+pub const WasmShell = wasm_shell_mod.WasmShell;
 pub const WaveformData = waveform_mod.WaveformData;
 pub const WaveformViewState = waveform_mod.WaveformViewState;
 pub const parseVcd = waveform_mod.parseVcd;
@@ -89,6 +107,12 @@ pub const DiffViewerOptions = diff_viewer_mod.DiffViewerOptions;
 pub const DiffViewResult = diff_viewer_mod.DiffViewResult;
 pub const parseUnifiedDiff = diff_viewer_mod.parseUnifiedDiff;
 pub const SAMPLE_GIT_DIFF = diff_viewer_mod.SAMPLE_GIT_DIFF;
+pub const VcsGraphData = vcs_graph_viewer_mod.VcsGraphData;
+pub const VcsGraphCommit = vcs_graph_viewer_mod.VcsGraphCommit;
+pub const VcsGraphMode = vcs_graph_viewer_mod.VcsGraphMode;
+pub const VcsGraphViewState = vcs_graph_viewer_mod.VcsGraphViewState;
+pub const VcsGraphResult = vcs_graph_viewer_mod.VcsGraphResult;
+pub const parseZigVcsJsonLog = vcs_graph_viewer_mod.parseZigVcsJsonLog;
 pub const PdfOutlineItem = pdf_viewer_mod.PdfOutlineItem;
 pub const PdfTextPos = pdf_viewer_mod.PdfTextPos;
 pub const PdfPageInfo = pdf_viewer_mod.PdfPageInfo;
@@ -107,6 +131,7 @@ pub const SAMPLE_SVG_IMAGE = image_viewer_mod.SAMPLE_SVG_IMAGE;
 pub const isImagePath = image_viewer_mod.isImagePath;
 pub const queryImageDimensions = image_viewer_mod.queryImageDimensions;
 pub const drawImageThumbnail = image_viewer_mod.drawImageThumbnail;
+pub const drawMarkdownImage = image_viewer_mod.drawMarkdownImage;
 pub const AudioVisualizerMode = audio_player_mod.AudioVisualizerMode;
 pub const AudioMetadata = audio_player_mod.AudioMetadata;
 pub const AudioPlayerState = audio_player_mod.AudioPlayerState;
@@ -134,10 +159,17 @@ pub const AppSimulatorResult = app_simulator_mod.AppSimulatorResult;
 pub const renderAppSimulator = app_simulator_mod.renderAppSimulator;
 pub const FontSizes = app_runner_mod.FontSizes;
 pub const FontSet = app_runner_mod.FontSet;
+pub const AppCore = app_runner_mod.AppCore;
 pub const runTwoPhaseFrame = app_runner_mod.runTwoPhaseFrame;
 pub const plugin_abi = platform.plugin_abi;
 pub const plugin_sdk = platform.plugin_sdk;
 pub const exportPlugin = app_runner_mod.exportPlugin;
+pub const Reconciler = reconciler_mod.Reconciler;
+pub const ReconcilerStats = reconciler_mod.ReconcilerStats;
+pub const WidgetCommitEntry = reconciler_mod.WidgetCommitEntry;
+pub const hashValueFields = reconciler_mod.hashValueFields;
+pub const runSettledTwoPhaseFrame = reconciler_mod.runSettledTwoPhaseFrame;
+pub const exportReconciledPlugin = reconciler_mod.exportReconciledPlugin;
 pub const SplitNode = dock_mod.SplitNode;
 pub const SplitTree = dock_mod.SplitTree;
 pub const SplitTreeOptions = dock_mod.SplitTreeOptions;
@@ -156,9 +188,14 @@ pub const wrapPlainText = virtual_list_mod.wrapPlainText;
 pub const VariableHeightCache = virtual_list_mod.VariableHeightCache;
 pub const EntryHeightCache = virtual_list_mod.EntryHeightCache;
 pub const InlineStepRowResult = cards_mod.InlineStepRowResult;
+pub const StepCategory = cards_mod.StepCategory;
+pub const StepRowOptions = cards_mod.StepRowOptions;
+pub const StepRowResult = cards_mod.StepRowResult;
 pub const ThinkingDisclosureOptions = cards_mod.ThinkingDisclosureOptions;
 pub const ThinkingDisclosureResult = cards_mod.ThinkingDisclosureResult;
 pub const extractThinkingPreviewLine = cards_mod.extractThinkingPreviewLine;
+pub const elideTextToWidth = cards_mod.elideTextToWidth;
+pub const leftElideTextToWidth = cards_mod.leftElideTextToWidth;
 pub const CommandCardStatus = cards_mod.CommandCardStatus;
 pub const CommandCardAction = cards_mod.CommandCardAction;
 pub const CommandCardOptions = cards_mod.CommandCardOptions;
@@ -231,6 +268,11 @@ pub const containsIgnoreCase = command_registry_mod.containsIgnoreCase;
 pub const fuzzyScore = command_registry_mod.fuzzyScore;
 pub const scoreCommandMatch = command_registry_mod.scoreCommandMatch;
 pub const matchesCommandQuery = command_registry_mod.matchesCommandQuery;
+pub const primaryModName = command_registry_mod.primaryModName;
+pub const localizeShortcutLabel = command_registry_mod.localizeShortcutLabel;
+pub const KeybindingEntry = command_registry_mod.KeybindingEntry;
+pub const KeyDispatchResult = command_registry_mod.KeyDispatchResult;
+pub const KeybindingTable = command_registry_mod.KeybindingTable;
 pub const Shortcut = command_registry_mod.Shortcut;
 pub const KeyChord = command_registry_mod.KeyChord;
 pub const CommandEntry = command_registry_mod.CommandEntry;
@@ -258,10 +300,20 @@ pub const BadgeSpec = struct {
     accent: bool = false,
 };
 
+const VisualStateSets: usize = 128;
+const VisualStateWays: usize = 4;
+
+pub const VisualStateSlot = struct {
+    wid: WidgetId = 0,
+    hash: u64 = 0,
+    last_used_tick: u32 = 0,
+};
+
 pub const ButtonVariant = enum(u8) {
     primary,
     secondary,
     toolbar,
+    danger,
 };
 
 pub const ButtonOptions = struct {
@@ -283,6 +335,7 @@ pub const ChipOptions = struct {
     bordered: bool = false,
     mono: bool = false,
     pad_x: f32 = 8.0,
+    icon: ?Icon = null,
 };
 
 pub const BannerSeverity = enum(u8) {
@@ -295,11 +348,12 @@ pub const ListItemOptions = struct {
     label: []const u8,
     meta: []const u8 = "",
     meta_color: ?u32 = null,
+    text_color: ?u32 = null,
     icon_text: []const u8 = "",
     icon_color: ?u32 = null,
     icon_bg: ?u32 = null,
     selected: bool = false,
-    height: f32 = 26.0,
+    height: f32 = 22.0,
     mono_label: bool = false,
     indent_level: usize = 0,
     action_label: []const u8 = "",
@@ -410,6 +464,12 @@ pub const Context = struct {
     font_title: Font,
     font_body: Font,
     font_mono: Font,
+    font_h1: ?Font = null,
+    font_h2: ?Font = null,
+    font_h3: ?Font = null,
+    font_body_bold: ?Font = null,
+    font_body_italic: ?Font = null,
+    font_body_bold_italic: ?Font = null,
     theme: Theme = .{},
 
     /// Optional pointer to the Host `PlatformContext` for React-style `useState` hooks & scopes.
@@ -428,9 +488,14 @@ pub const Context = struct {
     mouse_released: bool = false,
     mouse_click_count: u8 = 1,
     mouse_shift: bool = false,
+    mouse_alt: bool = false,
+    mouse_cmd: bool = false,
+    mouse_ctrl: bool = false,
     right_mouse_down: bool = false,
     right_mouse_pressed: bool = false,
     right_mouse_released: bool = false,
+    touch_mode: bool = false,
+    touch_panning: bool = false,
     key_events: []const platform.KeyEvent = &.{},
     text_input: []const u8 = "",
 
@@ -453,6 +518,7 @@ pub const Context = struct {
     fallback_code_block_scroll_state: markdown_mod.CodeBlockScrollState = .{},
     fallback_disclosure_toggles: [64]u8 = @splat(0),
     fallback_anim_slots: [32]struct { wid: WidgetId = 0, value: f32 = 0.0 } = @splat(.{}),
+    fallback_copy_feedback_slots: [32]struct { wid: WidgetId = 0, state: CopyFeedbackState = .{} } = @splat(.{}),
 
     // Damage tracking (accumulated during `.input` pass, used to cull during `.paint` pass)
     root_rect: c.sk_rect_t = .{ .left = 0, .top = 0, .right = 0, .bottom = 0 },
@@ -493,6 +559,7 @@ pub const Context = struct {
     md_cache_next: u8 = 0,
     md_bubble_slots: [32]markdown_mod.MdBubbleCacheSlot = @splat(.{}),
     md_bubble_next: u8 = 0,
+    md_zoom_fonts: ?markdown_mod.ScaledMarkdownFonts = null,
 
     // Per-frame latch tape and multi-slot computed value cache (shared between Pass.input and Pass.paint)
     latch_tape: FrameLatchTape = .{},
@@ -517,7 +584,21 @@ pub const Context = struct {
     deferred_text_menu_len: usize = 0,
     deferred_text_menu_hot_idx: ?usize = null,
 
+    // 4-way set-associative retained visual-state cache for data-driven partial damage tracking
+    visual_state_slots: [VisualStateSets * VisualStateWays]VisualStateSlot = @splat(.{}),
+    visual_state_tick: u32 = 0,
+
+    // Optional two-pass settling & retained commit/staging reconciler (`src/ui/reconciler.zig`)
+    reconciler: ?*reconciler_mod.Reconciler = null,
+    state_generation: u64 = 0,
+    settle_requested: bool = false,
+    in_settle_pass: bool = false,
+
     pub fn deinit(self: *Context) void {
+        if (self.md_zoom_fonts) |*zf| {
+            zf.deinit();
+            self.md_zoom_fonts = null;
+        }
         self.text_cache.deinit();
     }
 
@@ -607,11 +688,15 @@ pub const Context = struct {
         }
         h.update(raw_label);
         const wid = h.final();
+        const final_wid = if (wid == 0) 1 else wid;
+        if (self.platform_ctx) |pctx| {
+            pctx.recordUiWidget(final_wid, raw_label, @truncate(self.id_stack_len));
+        }
         const display = if (std.mem.indexOfPos(u8, raw_label, 0, "##")) |sep|
             raw_label[0..sep]
         else
             raw_label;
-        return .{ .wid = if (wid == 0) 1 else wid, .display = display };
+        return .{ .wid = final_wid, .display = display };
     }
 
     /// Focuses `wid` and schedules all text inside that `textFieldEx` / `textArea` to be selected
@@ -651,12 +736,72 @@ pub const Context = struct {
         self.select_all_wid = self.focused_id;
     }
 
+    pub const CopyFeedbackState = struct {
+        copied_until_ns: u64 = 0,
+        is_active: bool = false,
+    };
+
+    /// Returns a value-typed `CopyFeedbackState` persisted via `useState` when `platform_ctx`
+    /// is bound, or a per-widget fallback slot in standalone headless unit tests.
+    pub fn useCopyFeedbackState(self: *Context, key: []const u8, wid: WidgetId) *CopyFeedbackState {
+        if (self.platform_ctx != null) {
+            return self.useState(CopyFeedbackState, key, .{});
+        }
+        const target_wid = if (wid == 0) 1 else wid;
+        const slot_idx: usize = @as(usize, @truncate(target_wid)) & (self.fallback_copy_feedback_slots.len - 1);
+        const slot = &self.fallback_copy_feedback_slots[slot_idx];
+        if (slot.wid != target_wid) {
+            slot.* = .{ .wid = target_wid, .state = .{} };
+        }
+        return &slot.state;
+    }
+
+    /// Tracks click/hover interaction and `1.5s` brief `"✓ Copied"` feedback for inline copy buttons
+    /// without consuming layout rects. Safe to call before `shouldPaint`.
+    pub fn pollCopyFeedback(
+        self: *Context,
+        key: []const u8,
+        wid: WidgetId,
+        hit_rect: c.sk_rect_t,
+        dirty_rect: c.sk_rect_t,
+    ) struct { clicked: bool, hovered: bool, show_copied: bool } {
+        const state = self.useCopyFeedbackState(key, wid);
+        const clicked = self.trackInteraction(wid, hit_rect, dirty_rect);
+        const hovered = (self.hot_id == wid);
+        if (self.pass == .input) {
+            const now_ns = platform.profiler.nowNs();
+            if (clicked) {
+                state.copied_until_ns = now_ns + 1_500 * std.time.ns_per_ms;
+                self.invalidateWindow();
+            }
+            const active_now = (state.copied_until_ns > now_ns);
+            if (active_now != state.is_active) {
+                state.is_active = active_now;
+                self.markDirty(dirty_rect);
+            }
+            if (active_now) {
+                self.animating_this_frame = true;
+            }
+        }
+        return .{
+            .clicked = clicked,
+            .hovered = hovered,
+            .show_copied = state.is_active,
+        };
+    }
+
     /// React-style `useState`: returns a zero-overhead `*T` pointer stored in the Host KV map.
     /// Scoped to the current `pushScope` stack; survives `.dylib` hot-reloads and automatically
     /// resets to `default` if `T`'s type or struct fields change.
     pub fn useState(self: *Context, comptime T: type, key: []const u8, default: T) *T {
         const pctx = self.platform_ctx orelse @panic("ui.Context.platform_ctx must be set to call useState");
         return pctx.useState(T, key, default);
+    }
+
+    /// Removes a state key in the current scope from the Host KV map if present.
+    pub fn removeState(self: *Context, key: []const u8) bool {
+        const pctx = self.platform_ctx orelse return false;
+        return pctx.removeState(key);
     }
 
     /// Latches `val` (`bool`, integers, enums, floats up to 8 bytes) during `Pass.input` and replays
@@ -706,12 +851,21 @@ pub const Context = struct {
             self.magnify_delta = pctx.magnify_delta;
             self.mouse_click_count = if (pctx.mouse_click_count > 0) pctx.mouse_click_count else 1;
             self.mouse_shift = pctx.mouse_shift;
+            self.mouse_alt = pctx.mouse_alt;
+            self.mouse_cmd = pctx.mouse_cmd;
+            self.mouse_ctrl = pctx.mouse_ctrl;
             self.right_mouse_down = pctx.right_mouse_down;
             self.right_mouse_pressed = pctx.right_mouse_pressed;
             self.right_mouse_released = pctx.right_mouse_released;
+            self.touch_mode = pctx.is_touch_mode;
+            self.touch_panning = pctx.touch_panning;
             self.key_events = pctx.keyEvents();
             self.text_input = pctx.textInput();
             pctx.resetScopes();
+            pctx.breadcrumbs.ui_pass = if (pass == .input) 1 else 2;
+            pctx.breadcrumbs.ui_rect_count = 0;
+            pctx.breadcrumbs.ui_last_widget_len = 0;
+            pctx.breadcrumbs.ui_id_depth = 0;
         }
         self.stack_len = 0;
         self.id_stack_len = 0;
@@ -776,6 +930,10 @@ pub const Context = struct {
     pub fn endPass(self: *Context) void {
         std.debug.assert(self.stack_len == 1);
         std.debug.assert(self.id_stack_len == 0);
+        if (self.platform_ctx) |pctx| {
+            pctx.breadcrumbs.ui_pass = 0;
+            pctx.breadcrumbs.ui_id_depth = 0;
+        }
         if (self.pass == .input) {
             self.last_input_rect_count = self.pass_rect_count;
             if (!self.mouse_down) {
@@ -813,6 +971,41 @@ pub const Context = struct {
         self.endPass();
     }
 
+    pub inline fn isTouchMode(self: *const Context) bool {
+        return self.touch_mode;
+    }
+
+    pub fn requestSoftKeyboard(self: *const Context, show: bool) void {
+        if (!self.isTouchMode()) return;
+        if (self.platform_ctx) |pctx| {
+            pctx.triggerWindowAction(
+                if (show) platform.PlatformContext.ActionShowSoftKeyboard else platform.PlatformContext.ActionHideSoftKeyboard,
+                0,
+                0,
+            );
+        }
+    }
+
+    pub fn windowId(self: *const Context) u32 {
+        if (self.platform_ctx) |pctx| {
+            return pctx.window_id;
+        }
+        return 0;
+    }
+
+    pub fn createNewWindow(self: *const Context, workspace_path: []const u8) bool {
+        if (self.platform_ctx) |pctx| {
+            return pctx.createNewWindow(workspace_path);
+        }
+        return false;
+    }
+
+    pub fn closeWindow(self: *const Context) void {
+        if (self.platform_ctx) |pctx| {
+            pctx.closeWindow();
+        }
+    }
+
     pub fn markDirty(self: *Context, rect: c.sk_rect_t) void {
         const clamped = self.clampToActiveScrollViewport(Rect.outset(rect, 3.0, 3.0));
         if (clamped.right <= clamped.left or clamped.bottom <= clamped.top) return;
@@ -834,6 +1027,23 @@ pub const Context = struct {
         }
     }
 
+    /// Marks the window dirty and schedules one immediate follow-up frame (`Pass.input` + `Pass.paint`).
+    /// Use when an interaction mutates state after an upstream container, `latch`, or cached view
+    /// list has already committed to the current frame's layout.
+    pub fn requestNextFrame(self: *Context) void {
+        if (self.pass == .input) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                return;
+            }
+            self.animating_this_frame = true;
+            self.invalidateWindow();
+            if (self.platform_ctx) |pctx| {
+                pctx.needs_continuous_redraw = true;
+            }
+        }
+    }
+
     /// Returns the sum of damaged rectangle areas in `damage_list` (or `dirty_rect` area).
     pub fn dirtyArea(self: *const Context) f32 {
         if (self.damage_list.len > 0) {
@@ -849,13 +1059,99 @@ pub const Context = struct {
         if (self.pass != .paint) return false;
         const visible = self.clampToActiveScrollViewport(rect);
         if (visible.right <= visible.left or visible.bottom <= visible.top) return false;
-        if (self.damage_list.len > 0 and !self.damage_list.intersects(visible)) {
+        const test_rect = if (self.reconciler != null) Rect.outset(visible, 2.0, 2.0) else visible;
+        if (self.damage_list.len > 0 and !self.damage_list.intersects(test_rect)) {
             return false;
         }
         if (self.clip_damage) |dmg| {
-            return Rect.intersects(visible, dmg);
+            return Rect.intersects(test_rect, dmg);
         }
         return true;
+    }
+
+    pub fn notifyStateChanged(self: *Context) void {
+        self.state_generation +%= 1;
+        self.settle_requested = true;
+    }
+
+    pub fn activeClipRect(self: *const Context) c.sk_rect_t {
+        return self.clampToActiveScrollViewport(self.root_rect);
+    }
+
+    pub fn structuralAutoWid(self: *const Context, kind_tag: u64) WidgetId {
+        var h = std.hash.Fnv1a_64.init();
+        if (self.id_stack_len > 0) {
+            const seed = self.id_stack[self.id_stack_len - 1];
+            h.update(std.mem.asBytes(&seed));
+        }
+        h.update(std.mem.asBytes(&kind_tag));
+        const overlay_flag: u8 = @intFromBool(self.in_overlay);
+        h.update(&.{overlay_flag});
+        const depth: usize = @min(self.stack_len, self.stack.len);
+        h.update(std.mem.asBytes(&depth));
+        for (self.stack[0..depth]) |c_item| {
+            h.update(std.mem.asBytes(&c_item.item_count));
+        }
+        const raw = h.final();
+        return if (raw == 0) 1 else raw;
+    }
+
+    pub fn recordReconcilerWidget(
+        self: *Context,
+        wid: WidgetId,
+        bounds: c.sk_rect_t,
+        visual_hash: u64,
+    ) void {
+        if (self.pass != .input) return;
+        if (self.reconciler) |rec| {
+            const z: u32 = if (self.in_overlay) 1 else 0;
+            rec.recordWidget(wid, bounds, self.activeClipRect(), visual_hash, z);
+        }
+    }
+
+    /// Opens a native OS folder-picker dialog via `PlatformContext.pickFolderModal`,
+    /// flushing queued keyboard/text events before and after so modal runloops cannot re-trigger shortcuts.
+    pub fn pickFolderDialog(self: *Context, out_buf: []u8) ?[]const u8 {
+        const pctx = self.platform_ctx orelse return null;
+        pctx.pauseWatchdog();
+        defer pctx.resumeWatchdog();
+        self.key_events = &.{};
+        self.text_input = "";
+        const res = pctx.pickFolderModal(out_buf);
+        self.key_events = &.{};
+        self.text_input = "";
+        self.invalidateWindow();
+        return res;
+    }
+
+    /// Opens a native OS file-open dialog via `PlatformContext.pickFileModal`,
+    /// flushing queued keyboard/text events before and after.
+    pub fn pickFileDialog(self: *Context, out_buf: []u8) ?[]const u8 {
+        const pctx = self.platform_ctx orelse return null;
+        pctx.pauseWatchdog();
+        defer pctx.resumeWatchdog();
+        self.key_events = &.{};
+        self.text_input = "";
+        const res = pctx.pickFileModal(out_buf);
+        self.key_events = &.{};
+        self.text_input = "";
+        self.invalidateWindow();
+        return res;
+    }
+
+    /// Opens a native OS file-save dialog via `PlatformContext.saveFileModal`,
+    /// flushing queued keyboard/text events before and after.
+    pub fn saveFileDialog(self: *Context, out_buf: []u8) ?[]const u8 {
+        const pctx = self.platform_ctx orelse return null;
+        pctx.pauseWatchdog();
+        defer pctx.resumeWatchdog();
+        self.key_events = &.{};
+        self.text_input = "";
+        const res = pctx.saveFileModal(out_buf);
+        self.key_events = &.{};
+        self.text_input = "";
+        self.invalidateWindow();
+        return res;
     }
 
     /// Clips `self.canvas` to the exact union of dirty rectangles in `self.damage_list`
@@ -1025,6 +1321,19 @@ pub const Context = struct {
     }
 
     pub fn pushContainer(self: *Context, rect: c.sk_rect_t, style: BoxStyle) void {
+        if (self.pass == .input and self.reconciler != null and (style.bg_color != Color.transparent or style.border_width > 0)) {
+            self.recordReconcilerWidget(
+                self.structuralAutoWid(0xC047_A14E),
+                rect,
+                reconciler_mod.hashValueFields(.{
+                    style.bg_color,
+                    style.border_color,
+                    style.border_width,
+                    style.border_edges,
+                    style.corner_radius,
+                }),
+            );
+        }
         if (self.shouldPaint(rect)) {
             if (style.bg_color != Color.transparent) {
                 self.paint.setStyle(.fill);
@@ -1151,7 +1460,7 @@ pub const Context = struct {
         const compact_strip = (rect.bottom - rect.top) <= 40.0;
         const allow_h_scroll = style.allow_h_scroll;
 
-        const raw_v_scrollbar_gutter: f32 = if (!compact_strip and scroll_state.content_height > raw_viewport_h + 0.5) 8.0 else 0.0;
+        const raw_v_scrollbar_gutter: f32 = if (style.show_v_scrollbar and !compact_strip and scroll_state.content_height > raw_viewport_h + 0.5) 8.0 else 0.0;
         const raw_h_scrollbar_gutter: f32 = if (allow_h_scroll and !compact_strip and scroll_state.content_width > raw_viewport_w + 0.5) 8.0 else 0.0;
         const v_scrollbar_gutter = self.latch(f32, raw_v_scrollbar_gutter);
         const h_scrollbar_gutter = self.latch(f32, raw_h_scrollbar_gutter);
@@ -1184,6 +1493,7 @@ pub const Context = struct {
                     if (next_scroll_x != scroll_state.scroll_x) {
                         scroll_state.scroll_x = next_scroll_x;
                         self.markDirty(rect);
+                        self.settle_requested = true;
                     }
                 } else if (snapped.dy != 0 and (max_scroll_y == 0 or self.mouse_shift) and max_scroll_x > 0) {
                     // If container only overflows horizontally or Shift is held, vertical wheel pans horizontally
@@ -1191,6 +1501,7 @@ pub const Context = struct {
                     if (next_scroll_x != scroll_state.scroll_x) {
                         scroll_state.scroll_x = next_scroll_x;
                         self.markDirty(rect);
+                        self.settle_requested = true;
                     }
                 }
 
@@ -1199,6 +1510,7 @@ pub const Context = struct {
                     if (next_scroll_y != scroll_state.scroll_y) {
                         scroll_state.scroll_y = next_scroll_y;
                         self.markDirty(rect);
+                        self.settle_requested = true;
                     }
                 }
             } else {
@@ -1238,8 +1550,10 @@ pub const Context = struct {
             .bottom = @max(rect.top + style.padding.top, rect.bottom - style.padding.bottom - h_scrollbar_gutter),
         };
 
-        const start_x = content.left - scroll_state.scroll_x;
-        const start_y = content.top - scroll_state.scroll_y;
+        const eff_scroll_x = self.latch(f32, scroll_state.scroll_x);
+        const eff_scroll_y = self.latch(f32, scroll_state.scroll_y);
+        const start_x = content.left - eff_scroll_x;
+        const start_y = content.top - eff_scroll_y;
 
         std.debug.assert(self.stack_len < self.stack.len);
         self.stack[self.stack_len] = .{
@@ -1256,6 +1570,8 @@ pub const Context = struct {
             .style = style,
             .scroll_id = scroll_wid,
             .scroll_state = scroll_state,
+            .scroll_origin_x = start_x,
+            .scroll_origin_y = start_y,
             .canvas_save_count = save_count,
         };
         self.stack_len += 1;
@@ -1280,43 +1596,68 @@ pub const Context = struct {
         const prev_h = scroll_state.content_height;
         const allow_h_scroll = style.allow_h_scroll;
 
-        const unpainted_left = content.left - scroll_state.scroll_x;
+        const unpainted_left = container.scroll_origin_x;
         const viewport_w = @max(1.0, content.right - content.left);
         const measured_w = if (allow_h_scroll)
             @max(0.0, @max(container.cursor_x, container.max_child_right) - unpainted_left)
         else
             viewport_w;
-        scroll_state.content_width = measured_w;
-        scroll_state.viewport_width = viewport_w;
 
-        const unpainted_top = content.top - scroll_state.scroll_y;
+        const unpainted_top = container.scroll_origin_y;
         const content_bottom = if (container.direction == .row_wrap)
             @max(container.max_child_bottom, container.cursor_y + container.row_line_max_h) + style.padding.bottom
         else
             @max(container.cursor_y, container.max_child_bottom);
         const measured_h = @max(0.0, content_bottom - unpainted_top);
         const viewport_h = @max(1.0, content.bottom - content.top);
-        scroll_state.content_height = measured_h;
-        scroll_state.viewport_height = viewport_h;
-
-        if (self.pass == .input and (@abs(measured_w - prev_w) > 0.5 or @abs(measured_h - prev_h) > 0.5)) {
-            self.markDirty(rect);
-        }
 
         const max_scroll_x = if (allow_h_scroll) @max(0.0, measured_w - viewport_w) else 0.0;
-        if (scroll_state.scroll_x > max_scroll_x) {
-            scroll_state.scroll_x = max_scroll_x;
-            if (self.pass == .input) self.markDirty(rect);
-        }
-
         const max_scroll_y = @max(0.0, measured_h - viewport_h);
-        if (scroll_state.scroll_y > max_scroll_y) {
-            scroll_state.scroll_y = max_scroll_y;
-            if (self.pass == .input) self.markDirty(rect);
+
+        const raw_vp_w = @max(1.0, (rect.right - rect.left) - style.padding.left - style.padding.right);
+        const raw_vp_h = @max(1.0, (rect.bottom - rect.top) - style.padding.top - style.padding.bottom);
+        const compact_strip_sb = (rect.bottom - rect.top) <= 40.0;
+        const prev_has_v_sb = style.show_v_scrollbar and !compact_strip_sb and (prev_h > raw_vp_h + 0.5);
+        const prev_has_h_sb = allow_h_scroll and !compact_strip_sb and (prev_w > raw_vp_w + 0.5);
+        const next_has_v_sb = style.show_v_scrollbar and !compact_strip_sb and (measured_h > raw_vp_h + 0.5);
+        const next_has_h_sb = allow_h_scroll and !compact_strip_sb and (measured_w > raw_vp_w + 0.5);
+
+        if (self.pass == .input) {
+            scroll_state.content_width = measured_w;
+            scroll_state.viewport_width = viewport_w;
+            scroll_state.content_height = measured_h;
+            scroll_state.viewport_height = viewport_h;
+
+            if (@abs(measured_w - prev_w) > 0.5 or @abs(measured_h - prev_h) > 0.5) {
+                self.markDirty(rect);
+            }
+            if (prev_has_v_sb != next_has_v_sb or prev_has_h_sb != next_has_h_sb) {
+                self.settle_requested = true;
+            }
+
+            if (scroll_state.scroll_x > max_scroll_x) {
+                scroll_state.scroll_x = max_scroll_x;
+                self.markDirty(rect);
+                if (self.reconciler != null) {
+                    self.settle_requested = true;
+                } else {
+                    self.animating_this_frame = true;
+                }
+            }
+
+            if (scroll_state.scroll_y > max_scroll_y) {
+                scroll_state.scroll_y = max_scroll_y;
+                self.markDirty(rect);
+                if (self.reconciler != null) {
+                    self.settle_requested = true;
+                } else {
+                    self.animating_this_frame = true;
+                }
+            }
         }
 
         const compact_strip = (rect.bottom - rect.top) <= 40.0;
-        const has_v_scrollbar = !compact_strip and max_scroll_y > 0.5;
+        const has_v_scrollbar = style.show_v_scrollbar and !compact_strip and max_scroll_y > 0.5;
         const has_h_scrollbar = !compact_strip and max_scroll_x > 0.5;
         const track_margin: f32 = 8.0;
         const corner_reserve: f32 = if (has_v_scrollbar and has_h_scrollbar) 8.0 else 0.0;
@@ -1335,7 +1676,8 @@ pub const Context = struct {
         const thumb_y = track_top + scroll_norm_y * scrollable_track_h;
 
         const v_thumb_wid = container.scroll_id ^ 0x5C80_11BA;
-        const v_thumb_hit_rect = Rect.xywh(track_x - 5.0, track_top, track_w + 9.0, track_h);
+        const thumb_touch_pad: f32 = if (self.isTouchMode()) 14.0 else 5.0;
+        const v_thumb_hit_rect = Rect.xywh(track_x - thumb_touch_pad, track_top, track_w + thumb_touch_pad + 4.0, track_h);
 
         // 2. Horizontal scrollbar track & thumb geometry
         const h_track_h: f32 = 5.0;
@@ -1351,7 +1693,7 @@ pub const Context = struct {
         const thumb_x = h_track_left + scroll_norm_x * scrollable_track_w;
 
         const h_thumb_wid = container.scroll_id ^ 0x4853_C801;
-        const h_thumb_hit_rect = Rect.xywh(h_track_left, h_track_y - 5.0, h_track_w, h_track_h + 9.0);
+        const h_thumb_hit_rect = Rect.xywh(h_track_left, h_track_y - thumb_touch_pad, h_track_w, h_track_h + thumb_touch_pad + 4.0);
 
         if (self.pass == .input) {
             if (has_v_scrollbar) {
@@ -1382,6 +1724,11 @@ pub const Context = struct {
                     if (new_scroll != scroll_state.scroll_y) {
                         scroll_state.scroll_y = new_scroll;
                         self.markDirty(rect);
+                        if (self.reconciler != null) {
+                            self.settle_requested = true;
+                        } else {
+                            self.animating_this_frame = true;
+                        }
                     }
                 }
             }
@@ -1414,9 +1761,36 @@ pub const Context = struct {
                     if (new_scroll_x != scroll_state.scroll_x) {
                         scroll_state.scroll_x = new_scroll_x;
                         self.markDirty(rect);
+                        if (self.reconciler != null) {
+                            self.settle_requested = true;
+                        } else {
+                            self.animating_this_frame = true;
+                        }
                     }
                 }
             }
+
+            self.recordReconcilerWidget(
+                container.scroll_id ^ 0x5C80_B077,
+                rect,
+                reconciler_mod.hashValueFields(.{
+                    style.bg_color,
+                    style.border_color,
+                    style.border_width,
+                    style.border_edges,
+                    style.corner_radius,
+                    has_v_scrollbar,
+                    has_h_scrollbar,
+                    scroll_state.scroll_x,
+                    scroll_state.scroll_y,
+                    measured_w,
+                    measured_h,
+                    self.hot_id == v_thumb_wid,
+                    self.active_id == v_thumb_wid and self.mouse_down,
+                    self.hot_id == h_thumb_wid,
+                    self.active_id == h_thumb_wid and self.mouse_down,
+                }),
+            );
         }
 
         if (self.pass == .paint) {
@@ -1594,11 +1968,25 @@ pub const Context = struct {
         const dir = cfg.direction orelse .column;
         const style = cfg.toBoxStyle(dir, self.theme);
 
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                self.structuralAutoWid(0x0AE8_1A70),
+                Rect.outset(rect, 6.0, 6.0),
+                reconciler_mod.hashValueFields(.{
+                    style.bg_color,
+                    style.border_color,
+                    style.border_width,
+                    style.border_edges,
+                    style.corner_radius,
+                }),
+            );
+        }
+
         if (self.shouldPaint(Rect.outset(rect, 6.0, 6.0))) {
             self.paint.setStyle(.fill);
-            self.paint.setColor(Color.argb(85, 2, 6, 23));
+            self.paint.setColor(Color.argb(85, 0, 0, 0));
             self.canvas.drawRoundRect(Rect.outset(rect, 4.0, 4.0), style.corner_radius + 3.0, style.corner_radius + 3.0, self.paint);
-            self.paint.setColor(Color.argb(135, 2, 6, 23));
+            self.paint.setColor(Color.argb(135, 0, 0, 0));
             self.canvas.drawRoundRect(Rect.outset(rect, 1.5, 1.5), style.corner_radius + 1.0, style.corner_radius + 1.0, self.paint);
         }
 
@@ -1635,6 +2023,10 @@ pub const Context = struct {
         return true;
     }
 
+    fn contextMenuItemHeight(self: *const Context) f32 {
+        return if (self.isTouchMode()) 34.0 else 25.0;
+    }
+
     /// Computes a viewport-clamped floating context menu rectangle anchored near `(anchor_x, anchor_y)`.
     pub fn contextMenuRect(
         self: *const Context,
@@ -1643,9 +2035,10 @@ pub const Context = struct {
         width: f32,
         items: []const ContextMenuItem,
     ) c.sk_rect_t {
+        const item_h = self.contextMenuItemHeight();
         var total_h: f32 = 8.0; // 4pt top + 4pt bottom padding
         for (items) |item| {
-            total_h += if (item.separator) 7.0 else 25.0;
+            total_h += if (item.separator) 7.0 else item_h;
         }
         const win_l = self.root_rect.left;
         const win_t = self.root_rect.top;
@@ -1665,21 +2058,22 @@ pub const Context = struct {
             if (self.shouldPaint(r)) {
                 const y = @floor((r.top + r.bottom) * 0.5);
                 self.paint.setStyle(.fill);
-                self.paint.setColor(Color.argb(65, 110, 118, 129));
+                self.paint.setColor(self.theme.border_subtle);
                 self.canvas.drawRect(Rect.xywh(r.left + 6.0, y, @max(1.0, (r.right - r.left) - 12.0), 1.0), self.paint);
             }
             return false;
         }
 
+        const row_h = self.contextMenuItemHeight();
         const resolved = self.resolveIdAndLabel(item.label);
-        const r = self.nextRect(0, 25.0);
+        const r = self.nextRect(0, row_h);
         const clicked = if (item.enabled) self.trackInteraction(resolved.wid, r, r) else false;
 
         if (self.shouldPaint(r)) {
             const hovered = item.enabled and (self.hot_id == resolved.wid);
             if (hovered) {
                 self.paint.setStyle(.fill);
-                self.paint.setColor(if (item.danger) Color.argb(45, 248, 81, 73) else Color.rgb(31, 111, 235));
+                self.paint.setColor(if (item.danger) Color.withAlpha(self.theme.danger, 45) else self.theme.accent);
                 self.canvas.drawRoundRect(r, 4.5, 4.5, self.paint);
             }
 
@@ -1687,33 +2081,46 @@ pub const Context = struct {
             defer self.canvas.restoreToCount(save_cnt);
             self.canvas.clipRect(Rect.ltrb(r.left + 4.0, r.top, r.right - 4.0, r.bottom), .intersect, false);
 
-            const by = r.top + 17.0;
+            const by = r.top + row_h * 0.68;
             self.paint.setStyle(.fill);
             const label_col = if (!item.enabled)
-                Color.rgb(92, 100, 112)
+                Color.rgb(98, 102, 108)
             else if (item.danger)
-                (if (hovered) Color.rgb(255, 123, 114) else Color.rgb(248, 81, 73))
+                (if (hovered) Color.rgb(255, 130, 130) else self.theme.danger)
             else if (hovered)
                 Color.rgb(255, 255, 255)
             else
-                Color.rgb(218, 226, 235);
+                self.theme.text_primary;
 
             self.paint.setColor(label_col);
-            self.drawTextCached(self.font_body, resolved.display, r.left + 10.0, by);
+            const sw = if (item.shortcut.len > 0) self.measureTextCached(self.font_mono, item.shortcut) else 0.0;
+            const max_label_right = if (sw > 0.0) (r.right - sw - 18.0) else (r.right - 8.0);
+            if (max_label_right > r.left + 10.0) {
+                const save_lbl = self.canvas.save();
+                self.canvas.clipRect(Rect.ltrb(r.left + 8.0, r.top, max_label_right, r.bottom), .intersect, false);
+                self.drawTextCached(self.font_body, resolved.display, r.left + 10.0, by);
+                self.canvas.restoreToCount(save_lbl);
+            }
 
             if (item.shortcut.len > 0) {
-                const sw = self.measureTextCached(self.font_mono, item.shortcut);
                 self.paint.setColor(if (!item.enabled)
-                    Color.rgb(72, 79, 88)
+                    Color.rgb(78, 82, 88)
                 else if (hovered)
-                    Color.argb(215, 255, 255, 255)
+                    Color.argb(220, 255, 255, 255)
                 else
-                    Color.rgb(125, 133, 144));
+                    self.theme.text_muted);
                 self.drawTextCached(self.font_mono, item.shortcut, r.right - sw - 10.0, by - 0.5);
             }
         }
 
-        if (clicked) self.invalidateWindow();
+        if (clicked) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
+        }
         return clicked;
     }
 
@@ -1751,12 +2158,13 @@ pub const Context = struct {
                     self.invalidateWindow();
                     return null;
                 }
-                if (self.mouse_released and mouse_inside) {
+                if (self.mouse_released and !self.touch_panning and mouse_inside) {
                     var cur_y: f32 = menu_rect.top + 4.0;
                     const item_left = menu_rect.left + 4.0;
                     const item_right = menu_rect.right - 4.0;
+                    const item_h = self.contextMenuItemHeight();
                     for (items, 0..) |item, idx| {
-                        const row_h: f32 = if (item.separator) 7.0 else 25.0;
+                        const row_h: f32 = if (item.separator) 7.0 else item_h;
                         if (!item.separator and item.enabled) {
                             if (self.mouse_x >= item_left and self.mouse_x <= item_right and
                                 self.mouse_y >= cur_y and self.mouse_y <= cur_y + row_h)
@@ -1778,8 +2186,8 @@ pub const Context = struct {
 
         var ov = self.overlayBox(menu_rect, .{
             .preset = .surface_card,
-            .bg_color = Color.rgb(22, 27, 34),
-            .border_color = Color.rgb(56, 68, 84),
+            .bg_color = self.theme.bg_panel,
+            .border_color = Color.rgb(58, 60, 64),
             .corner_radius = 7.0,
             .padding = Padding.xy(4, 4),
             .gap = 0,
@@ -1808,56 +2216,57 @@ pub const Context = struct {
 
         // Drop shadow
         self.paint.setStyle(.fill);
-        self.paint.setColor(Color.argb(85, 2, 6, 23));
+        self.paint.setColor(Color.argb(85, 0, 0, 0));
         self.canvas.drawRoundRect(Rect.outset(menu_rect, 4.0, 4.0), 10.0, 10.0, self.paint);
-        self.paint.setColor(Color.argb(135, 2, 6, 23));
+        self.paint.setColor(Color.argb(135, 0, 0, 0));
         self.canvas.drawRoundRect(Rect.outset(menu_rect, 1.5, 1.5), 8.0, 8.0, self.paint);
 
         // Card fill & border
-        self.paint.setColor(Color.rgb(22, 27, 34));
+        self.paint.setColor(self.theme.bg_panel);
         self.canvas.drawRoundRect(menu_rect, 7.0, 7.0, self.paint);
         self.paint.setStyle(.stroke);
         self.paint.setStrokeWidth(1.0);
-        self.paint.setColor(Color.rgb(56, 68, 84));
+        self.paint.setColor(Color.rgb(58, 60, 64));
         self.canvas.drawRoundRect(menu_rect, 7.0, 7.0, self.paint);
 
         var cur_y: f32 = menu_rect.top + 4.0;
         const item_left = menu_rect.left + 4.0;
         const item_w = (menu_rect.right - menu_rect.left) - 8.0;
+        const item_h = self.contextMenuItemHeight();
 
         for (items, 0..) |item, idx| {
-            const row_h: f32 = if (item.separator) 7.0 else 25.0;
+            const row_h: f32 = if (item.separator) 7.0 else item_h;
             const r = Rect.xywh(item_left, cur_y, item_w, row_h);
             if (item.separator) {
                 const y = @floor((r.top + r.bottom) * 0.5);
                 self.paint.setStyle(.fill);
-                self.paint.setColor(Color.argb(65, 110, 118, 129));
+                self.paint.setColor(self.theme.border_subtle);
                 self.canvas.drawRect(Rect.xywh(r.left + 6.0, y, @max(1.0, item_w - 12.0), 1.0), self.paint);
             } else {
                 const hovered = item.enabled and (hot_idx != null and hot_idx.? == idx);
                 if (hovered) {
                     self.paint.setStyle(.fill);
-                    self.paint.setColor(Color.rgb(31, 111, 235));
+                    self.paint.setColor(self.theme.accent);
                     self.canvas.drawRoundRect(r, 4.5, 4.5, self.paint);
                 }
-                const by = r.top + 17.0;
+                const by = r.top + row_h * 0.68;
                 self.paint.setStyle(.fill);
                 self.paint.setColor(if (!item.enabled)
-                    Color.rgb(92, 100, 112)
+                    Color.rgb(98, 102, 108)
                 else if (hovered)
                     Color.rgb(255, 255, 255)
                 else
-                    Color.rgb(218, 226, 235));
+                    self.theme.text_primary);
                 self.drawTextCached(self.font_body, item.label, r.left + 10.0, by);
 
                 if (item.shortcut.len > 0) {
                     const sw = self.measureTextCached(self.font_mono, item.shortcut);
                     self.paint.setColor(if (!item.enabled)
-                        Color.rgb(72, 79, 88)
+                        Color.rgb(78, 82, 88)
                     else if (hovered)
-                        Color.argb(215, 255, 255, 255)
+                        Color.argb(220, 255, 255, 255)
                     else
-                        Color.rgb(125, 133, 144));
+                        self.theme.text_muted);
                     self.drawTextCached(self.font_mono, item.shortcut, r.right - sw - 10.0, by - 0.5);
                 }
             }
@@ -1892,8 +2301,9 @@ pub const Context = struct {
         var cur_y: f32 = menu_rect.top + 4.0;
         const item_left = menu_rect.left + 4.0;
         const item_right = menu_rect.right - 4.0;
+        const item_h = self.contextMenuItemHeight();
         for (items, 0..) |item, idx| {
-            const row_h: f32 = if (item.separator) 7.0 else 25.0;
+            const row_h: f32 = if (item.separator) 7.0 else item_h;
             if (!item.separator and item.enabled) {
                 if (self.mouse_x >= item_left and self.mouse_x <= item_right and
                     self.mouse_y >= cur_y and self.mouse_y <= cur_y + row_h)
@@ -1907,7 +2317,7 @@ pub const Context = struct {
         if (self.pass == .input) {
             if (hot_idx) |hi| {
                 self.hot_id = wid ^ (@as(u64, hi + 1) *% 0x9E37_79B9_7F4A_7C15);
-                if (self.mouse_pressed) {
+                if (self.mouse_pressed and !self.touch_panning) {
                     self.active_id = self.hot_id;
                 }
             }
@@ -1931,15 +2341,21 @@ pub const Context = struct {
                 self.mouse_y >= menu_rect.top and self.mouse_y <= menu_rect.bottom);
             if ((self.mouse_pressed or self.right_mouse_pressed) and !mouse_inside) {
                 st.ctx_menu_open = false;
+                self.mouse_pressed = false;
+                self.mouse_released = false;
+                self.mouse_down = false;
                 self.invalidateWindow();
                 return .{ .changed = false, .visual_dirty = true };
             }
 
-            if (self.mouse_released and mouse_inside) {
+            if (self.mouse_released and !self.touch_panning and mouse_inside) {
                 if (hot_idx) |hi| {
                     st.ctx_menu_open = false;
                     self.active_id = 0;
                     self.focused_id = wid;
+                    self.mouse_pressed = false;
+                    self.mouse_released = false;
+                    self.mouse_down = false;
                     self.invalidateWindow();
                     switch (hi) {
                         0 => {
@@ -1986,6 +2402,13 @@ pub const Context = struct {
                         else => {},
                     }
                 }
+                self.mouse_pressed = false;
+                self.mouse_released = false;
+                self.mouse_down = false;
+            } else if (mouse_inside and (self.mouse_pressed or self.mouse_down or self.right_mouse_pressed)) {
+                self.mouse_pressed = false;
+                self.mouse_down = false;
+                return .{ .changed = false, .visual_dirty = true };
             }
         } else {
             self.deferred_text_menu_rect = menu_rect;
@@ -2010,6 +2433,9 @@ pub const Context = struct {
 
     pub fn nextRect(self: *Context, width: f32, height: f32) c.sk_rect_t {
         self.pass_rect_count += 1;
+        if (self.platform_ctx) |pctx| {
+            pctx.breadcrumbs.ui_rect_count = @truncate(self.pass_rect_count);
+        }
         const top = &self.stack[self.stack_len - 1];
         const start_x = if (top.is_scroll and top.scroll_state != null)
             top.content_bounds.left - top.scroll_state.?.scroll_x
@@ -2088,10 +2514,120 @@ pub const Context = struct {
 
     pub fn divider(self: *Context) void {
         const r = self.nextRect(0, 1);
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                self.structuralAutoWid(0xD1A1_DE01),
+                r,
+                reconciler_mod.hashValueFields(self.theme.border_subtle),
+            );
+        }
         if (!self.shouldPaint(r)) return;
         self.paint.setStyle(.fill);
         self.paint.setColor(self.theme.border_subtle);
         self.canvas.drawRect(r, self.paint);
+    }
+
+    fn gaugeAccentColor(self: *const Context, accent_kind: u8) u32 {
+        return switch (accent_kind) {
+            1 => Color.argb(215, 108, 184, 134), // calm green
+            2 => Color.argb(215, 214, 162, 92), // soft amber
+            3 => Color.argb(215, 104, 168, 214), // muted blue
+            4 => Color.argb(215, 210, 108, 114), // muted red
+            else => self.theme.text_muted,
+        };
+    }
+
+    /// Compact circular arc gauge with centered value text and optional label underneath.
+    pub fn ringGauge(self: *Context, label_text: []const u8, value_text: []const u8, ratio: f32, accent_kind: u8, diameter: f32) void {
+        const d = @max(diameter, 24.0);
+        const total_h = d + (if (label_text.len > 0) @as(f32, 16.0) else 0.0);
+        const r = self.nextRect(d + 12.0, total_h);
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                self.structuralAutoWid(0x8146_6A06),
+                r,
+                hashValueFields(.{ label_text, value_text, ratio, accent_kind, diameter }),
+            );
+        }
+        if (!self.shouldPaint(r)) return;
+
+        const cx = (r.left + r.right) * 0.5;
+        const cy = r.top + d * 0.5;
+        const radius = d * 0.5 - 3.0;
+        const clamped = std.math.clamp(ratio, 0.0, 1.0);
+
+        self.paint.setAntiAlias(true);
+        self.paint.setStyle(.stroke);
+        self.paint.setStrokeWidth(3.0);
+        self.paint.setColor(Color.argb(26, 255, 255, 255));
+        self.canvas.drawCircle(cx, cy, radius, self.paint);
+
+        if (clamped > 0.005) {
+            if (skia.PathBuilder.init()) |pb| {
+                defer pb.deinit();
+                const steps: usize = 28;
+                const start_ang: f32 = -std.math.pi * 0.5;
+                const sweep: f32 = clamped * std.math.pi * 2.0;
+                for (0..steps + 1) |si| {
+                    const t = @as(f32, @floatFromInt(si)) / @as(f32, @floatFromInt(steps));
+                    const ang = start_ang + sweep * t;
+                    const px = cx + @cos(ang) * radius;
+                    const py = cy + @sin(ang) * radius;
+                    if (si == 0) pb.moveTo(px, py) else pb.lineTo(px, py);
+                }
+                if (pb.detach()) |arc_path| {
+                    defer arc_path.deinit();
+                    self.paint.setColor(self.gaugeAccentColor(accent_kind));
+                    self.canvas.drawPath(arc_path, self.paint);
+                } else |_| {}
+            } else |_| {}
+        }
+
+        if (value_text.len > 0) {
+            self.paint.setStyle(.fill);
+            self.paint.setColor(self.theme.text_primary);
+            const vw = self.measureTextCached(self.font_mono, value_text);
+            self.drawTextCached(self.font_mono, value_text, cx - vw * 0.5, cy + 4.0);
+        }
+        if (label_text.len > 0) {
+            self.paint.setStyle(.fill);
+            self.paint.setColor(self.theme.text_muted);
+            const lw = self.measureTextCached(self.font_mono, label_text);
+            self.drawTextCached(self.font_mono, label_text, cx - lw * 0.5, r.top + d + 12.0);
+        }
+        self.paint.setStrokeWidth(1.0);
+    }
+
+    /// Sleek, thin horizontal progress bar aligned for inline table/grid rows.
+    pub fn thinProgressBar(self: *Context, ratio: f32, accent_kind: u8, width: f32, height: f32) void {
+        const w = @max(width, 16.0);
+        const bar_h = std.math.clamp(height, 2.0, 8.0);
+        const r = self.nextRect(w, @max(bar_h, 16.0));
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                self.structuralAutoWid(0x7414_B480),
+                r,
+                hashValueFields(.{ ratio, accent_kind, width, height }),
+            );
+        }
+        if (!self.shouldPaint(r)) return;
+
+        const cy = (r.top + r.bottom) * 0.5;
+        const top_y = cy - bar_h * 0.5;
+        const bar_r = c.sk_rect_t{ .left = r.left, .top = top_y, .right = r.left + w, .bottom = top_y + bar_h };
+        const rad = bar_h * 0.5;
+        self.paint.setAntiAlias(true);
+        self.paint.setStyle(.fill);
+        self.paint.setColor(Color.argb(24, 255, 255, 255));
+        self.canvas.drawRoundRect(bar_r, rad, rad, self.paint);
+
+        const clamped = std.math.clamp(ratio, 0.0, 1.0);
+        const fill_w = w * clamped;
+        if (fill_w >= 1.0) {
+            const fill_r = c.sk_rect_t{ .left = r.left, .top = top_y, .right = r.left + fill_w, .bottom = top_y + bar_h };
+            self.paint.setColor(self.gaugeAccentColor(accent_kind));
+            self.canvas.drawRoundRect(fill_r, rad, rad, self.paint);
+        }
     }
 
     pub fn isHovered(self: *const Context, rect: c.sk_rect_t) bool {
@@ -2111,7 +2647,7 @@ pub const Context = struct {
         if (self.pass == .input) {
             if (hovered) {
                 self.hot_id = wid;
-                if (self.mouse_pressed) {
+                if (self.mouse_pressed and !self.touch_panning) {
                     self.active_id = wid;
                 }
             }
@@ -2121,9 +2657,57 @@ pub const Context = struct {
             if (hover_changed or active_changed) {
                 self.markDirty(dirty_rect);
             }
+            if (self.touch_panning) {
+                if (self.mouse_released and self.active_id == wid) {
+                    self.active_id = 0;
+                }
+                return false;
+            }
             return hovered and (self.active_id == wid) and self.mouse_released;
         }
         return false;
+    }
+
+    /// Compares `visual_hash` against the retained 4-way visual-state cache for `wid` during
+    /// `Pass.input` and marks `dirty_rect` dirty if an existing widget's rendered state changed
+    /// (for example, programmatic `.selected` or `.meta` updates without pointer hover).
+    pub fn trackVisualState(self: *Context, wid: WidgetId, visual_hash: u64, dirty_rect: c.sk_rect_t) void {
+        if (self.pass != .input or wid == 0) return;
+        self.visual_state_tick +%= 1;
+        const tick = self.visual_state_tick;
+        const set_idx: usize = @intCast((wid ^ (wid >> 17)) & (VisualStateSets - 1));
+        const base = set_idx * VisualStateWays;
+
+        var empty_way: ?usize = null;
+        var lru_way: usize = 0;
+        var max_age: u32 = 0;
+
+        for (0..VisualStateWays) |w| {
+            const slot = &self.visual_state_slots[base + w];
+            if (slot.wid == wid) {
+                if (slot.hash != visual_hash) {
+                    slot.hash = visual_hash;
+                    self.markDirty(dirty_rect);
+                }
+                slot.last_used_tick = tick;
+                return;
+            }
+            if (slot.wid == 0 and empty_way == null) {
+                empty_way = w;
+            }
+            const age = tick -% slot.last_used_tick;
+            if (age >= max_age) {
+                max_age = age;
+                lru_way = w;
+            }
+        }
+
+        const dst_way = empty_way orelse lru_way;
+        self.visual_state_slots[base + dst_way] = .{
+            .wid = wid,
+            .hash = visual_hash,
+            .last_used_tick = tick,
+        };
     }
 
     // ========================================================================
@@ -2132,6 +2716,13 @@ pub const Context = struct {
 
     pub fn heading(self: *Context, text: []const u8) void {
         const r = self.nextRect(0, 30);
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                self.structuralAutoWid(0x4EAD_1460),
+                r,
+                reconciler_mod.hashValueFields(.{ text, self.theme.text_primary, self.font_title.ptr }),
+            );
+        }
         if (!self.shouldPaint(r)) return;
         self.paint.setStyle(.fill);
         self.paint.setColor(self.theme.text_primary);
@@ -2142,9 +2733,17 @@ pub const Context = struct {
         const top = &self.stack[self.stack_len - 1];
         const w: f32 = if (top.direction != .column) self.measureTextCached(self.font_body, text) + 4.0 else 0.0;
         const r = self.nextRect(w, 20);
+        const eff_col = color orelse self.theme.text_muted;
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                self.structuralAutoWid(0x1ABE_1001),
+                r,
+                reconciler_mod.hashValueFields(.{ text, eff_col, self.font_body.ptr }),
+            );
+        }
         if (!self.shouldPaint(r)) return;
         self.paint.setStyle(.fill);
-        self.paint.setColor(color orelse self.theme.text_muted);
+        self.paint.setColor(eff_col);
         self.drawTextCached(self.font_body, text, r.left, r.top + 15);
     }
 
@@ -2152,15 +2751,30 @@ pub const Context = struct {
         const top = &self.stack[self.stack_len - 1];
         const w: f32 = if (top.direction != .column) self.measureTextCached(self.font_mono, text) + 4.0 else 0.0;
         const r = self.nextRect(w, 20);
+        const eff_col = color orelse self.theme.text_primary;
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                self.structuralAutoWid(0x3040_1AB1),
+                r,
+                reconciler_mod.hashValueFields(.{ text, eff_col, self.font_mono.ptr }),
+            );
+        }
         if (!self.shouldPaint(r)) return;
         self.paint.setStyle(.fill);
-        self.paint.setColor(color orelse self.theme.text_primary);
+        self.paint.setColor(eff_col);
         self.drawTextCached(self.font_mono, text, r.left, r.top + 15);
     }
 
     pub fn badge(self: *Context, text: []const u8, bg_color: u32, text_color: u32) void {
         const text_w = self.measureTextCached(self.font_mono, text);
         const r = self.nextRect(text_w + 20, 24);
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                self.structuralAutoWid(0xBAD6_E001),
+                r,
+                reconciler_mod.hashValueFields(.{ text, bg_color, text_color, self.font_mono.ptr }),
+            );
+        }
         if (!self.shouldPaint(r)) return;
 
         self.paint.setStyle(.fill);
@@ -2175,6 +2789,20 @@ pub const Context = struct {
         const wid = id(widget_id_str);
         const r = self.nextRect(width, 36);
         const clicked = self.trackInteraction(wid, r, r);
+
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    text,
+                    self.hot_id == wid,
+                    self.active_id == wid and self.mouse_down,
+                    self.theme.accent,
+                    self.theme.text_primary,
+                }),
+            );
+        }
 
         if (self.shouldPaint(r)) {
             const hovered = (self.hot_id == wid);
@@ -2197,7 +2825,14 @@ pub const Context = struct {
             self.drawTextCached(self.font_body, text, text_x, r.top + 23);
         }
 
-        if (clicked) self.invalidateWindow();
+        if (clicked) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
+        }
         return clicked;
     }
 
@@ -2205,6 +2840,21 @@ pub const Context = struct {
         const wid = id(widget_id_str);
         const r = self.nextRect(0, 36);
         const clicked = self.trackInteraction(wid, r, r);
+
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    text,
+                    selected,
+                    self.hot_id == wid,
+                    self.theme.bg_card,
+                    self.theme.accent_hover,
+                    self.theme.text_primary,
+                }),
+            );
+        }
 
         if (self.shouldPaint(r)) {
             const hovered = (self.hot_id == wid);
@@ -2226,7 +2876,14 @@ pub const Context = struct {
             self.drawTextCached(self.font_body, text, r.left + 16, r.top + 23);
         }
 
-        if (clicked) self.invalidateWindow();
+        if (clicked) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
+        }
         return clicked;
     }
 
@@ -2291,8 +2948,29 @@ pub const Context = struct {
             if (new_val != value.*) {
                 value.* = new_val;
                 changed = true;
-                self.invalidateWindow();
+                if (self.reconciler != null) {
+                    self.notifyStateChanged();
+                    self.markDirty(Rect.outset(r, 4.0, 4.0));
+                } else {
+                    self.invalidateWindow();
+                }
             }
+        }
+
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                wid,
+                Rect.outset(r, 4.0, 4.0),
+                reconciler_mod.hashValueFields(.{
+                    text,
+                    value.*,
+                    min_val,
+                    max_val,
+                    self.hot_id == wid,
+                    self.active_id == wid and self.mouse_down,
+                    self.theme.accent,
+                }),
+            );
         }
 
         if (self.shouldPaint(r)) {
@@ -2374,14 +3052,15 @@ pub const Context = struct {
         }
 
         const resolved = self.resolveIdAndLabel(raw_label);
-        const r = self.nextRect(0, 24.0);
+        const h: f32 = 22.0;
+        const r = self.nextRect(0, h);
 
         const has_action = (action_label.len > 0);
         const act_wid = resolved.wid ^ 0x5EC7_104A_C701;
         const should_paint = self.shouldPaint(r);
         const row_hovered = if (self.pass == .input) self.isHovered(r) else false;
         const need_act_geom = has_action and
-            (should_paint or row_hovered or self.prev_hot_id == act_wid or self.prev_active_id == act_wid);
+            (should_paint or row_hovered or self.isTouchMode() or self.prev_hot_id == act_wid or self.prev_active_id == act_wid);
 
         const bw = if (badge_text.len > 0 and (should_paint or need_act_geom))
             self.measureTextCached(self.font_mono, badge_text)
@@ -2389,7 +3068,7 @@ pub const Context = struct {
             0.0;
         const pill_w = if (badge_text.len > 0) @max(18.0, bw + 10.0) else 0.0;
         const act_right = if (badge_text.len > 0) r.right - pill_w - 8.0 else r.right - 4.0;
-        const act_rect = Rect.xywh(act_right - 18.0, r.top + 3.0, 18.0, 18.0);
+        const act_rect = Rect.xywh(act_right - 18.0, r.top + 2.0, 18.0, 18.0);
 
         var action_clicked = false;
         if (need_act_geom) {
@@ -2405,25 +3084,50 @@ pub const Context = struct {
         if (self.pass == .input) {
             if (clicked) {
                 expanded.* = !expanded.*;
-                self.invalidateWindow();
+                if (self.reconciler != null) {
+                    self.notifyStateChanged();
+                    self.markDirty(r);
+                } else {
+                    self.requestNextFrame();
+                }
             } else if (action_clicked) {
-                self.invalidateWindow();
+                if (self.reconciler != null) {
+                    self.notifyStateChanged();
+                    self.markDirty(r);
+                } else {
+                    self.invalidateWindow();
+                }
             } else if (self.right_mouse_pressed and row_hovered) {
                 right_clicked = true;
                 self.markDirty(r);
+                if (self.reconciler != null) self.notifyStateChanged();
             }
+
+            self.recordReconcilerWidget(
+                resolved.wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    resolved.display,
+                    expanded.*,
+                    badge_text,
+                    action_label,
+                    self.hot_id == resolved.wid,
+                    self.hot_id == act_wid,
+                    self.isTouchMode(),
+                }),
+            );
         }
 
         if (should_paint) {
             const hovered = (self.hot_id == resolved.wid or self.hot_id == act_wid);
             if (hovered) {
                 self.paint.setStyle(.fill);
-                self.paint.setColor(Color.argb(40, 148, 163, 184));
+                self.paint.setColor(self.theme.control_bg);
                 self.canvas.drawRoundRect(r, 4.0, 4.0, self.paint);
             }
 
-            const chevron_rect = Rect.xywh(r.left + 2.0, r.top + 4.0, 16.0, 16.0);
-            const fg = if (hovered) self.theme.text_primary else self.theme.text_muted;
+            const chevron_rect = Rect.xywh(r.left + 4.0, r.top + 3.0, 14.0, 16.0);
+            const fg = if (hovered) self.theme.text_primary else Color.rgb(204, 206, 210);
             self.drawIcon(if (expanded.*) .chevron_down else .chevron_right, chevron_rect, fg);
 
             const label_max_right = (if (has_action) act_rect.left else act_right) - 4.0;
@@ -2433,27 +3137,27 @@ pub const Context = struct {
                 self.canvas.clipRect(Rect.ltrb(r.left + 20.0, r.top, label_max_right, r.bottom), .intersect, false);
                 self.paint.setStyle(.fill);
                 self.paint.setColor(fg);
-                self.drawTextCached(self.font_mono, resolved.display, r.left + 20.0, r.top + 16.5);
+                self.drawTextCached(self.font_body, resolved.display, r.left + 20.0, r.top + 15.0);
             }
 
             if (has_action) {
                 const act_hovered = (self.hot_id == act_wid);
                 self.paint.setStyle(.fill);
-                self.paint.setColor(if (act_hovered) Color.argb(120, 100, 116, 139) else Color.argb(55, 51, 65, 85));
-                self.canvas.drawRoundRect(act_rect, 4.0, 4.0, self.paint);
+                self.paint.setColor(if (act_hovered) self.theme.control_hover else Color.transparent);
+                if (act_hovered) self.canvas.drawRoundRect(act_rect, 4.0, 4.0, self.paint);
                 const aw = self.measureTextCached(self.font_mono, action_label);
                 self.paint.setColor(if (act_hovered) self.theme.text_primary else self.theme.text_muted);
-                self.drawTextCached(self.font_mono, action_label, act_rect.left + (18.0 - aw) * 0.5, r.top + 16.0);
+                self.drawTextCached(self.font_mono, action_label, act_rect.left + (18.0 - aw) * 0.5, r.top + 15.0);
             }
 
             if (badge_text.len > 0) {
-                const pill_r = Rect.xywh(r.right - pill_w - 4.0, r.top + 4.0, pill_w, 16.0);
+                const pill_r = Rect.xywh(r.right - pill_w - 4.0, r.top + 3.0, pill_w, 16.0);
                 self.paint.setStyle(.fill);
-                self.paint.setColor(Color.argb(55, 100, 116, 139));
+                self.paint.setColor(self.theme.control_bg);
                 self.canvas.drawRoundRect(pill_r, 8.0, 8.0, self.paint);
 
                 self.paint.setColor(self.theme.text_muted);
-                self.drawTextCached(self.font_mono, badge_text, pill_r.left + (pill_w - bw) * 0.5, r.top + 15.5);
+                self.drawTextCached(self.font_mono, badge_text, pill_r.left + (pill_w - bw) * 0.5, r.top + 14.5);
             }
         }
 
@@ -2483,6 +3187,24 @@ pub const Context = struct {
         const r = self.nextRect(w, opts.h);
         const clicked = self.trackInteraction(wid, r, r);
 
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    display_text,
+                    opts.shortcut,
+                    opts.variant,
+                    opts.icon,
+                    opts.icon_color,
+                    self.hot_id == wid,
+                    self.active_id == wid and self.mouse_down,
+                    self.theme.accent,
+                    self.theme.text_primary,
+                }),
+            );
+        }
+
         if (self.shouldPaint(r)) {
             const hovered = (self.hot_id == wid);
             const is_active = (self.active_id == wid and self.mouse_down);
@@ -2502,21 +3224,29 @@ pub const Context = struct {
             }
 
             const is_primary = (opts.variant == .primary);
+            const is_danger = (opts.variant == .danger);
             const rad: f32 = 5.5;
             const bg = if (is_primary)
                 (if (is_active and hovered)
-                    Color.rgb(20, 36, 64)
+                    self.theme.accent_active
                 else if (hovered)
-                    Color.rgb(32, 58, 100)
+                    self.theme.accent_hover
                 else
-                    Color.rgb(25, 45, 78))
+                    self.theme.accent)
+            else if (is_danger)
+                (if (is_active and hovered)
+                    Color.rgb(196, 52, 52)
+                else if (hovered)
+                    Color.rgb(252, 96, 96)
+                else
+                    self.theme.danger)
             else
                 (if (is_active and hovered)
-                    Color.rgb(19, 25, 37)
+                    self.theme.bg_card
                 else if (hovered)
-                    Color.rgb(34, 45, 64)
+                    self.theme.control_hover
                 else
-                    Color.rgb(24, 32, 46));
+                    self.theme.control_bg);
 
             self.paint.setStyle(.fill);
             self.paint.setColor(bg);
@@ -2528,13 +3258,20 @@ pub const Context = struct {
                 self.canvas.drawRect(Rect.xywh(r.left + 4.0, r.top + 1.0, @max(1.0, btn_w - 8.0), 1.0), self.paint);
             }
 
-            // Crisp 1px border (subtle accent border for primary or hovered, muted slate otherwise)
+            // Crisp 1px border (accent/danger border for semantic variants, neutral charcoal otherwise)
             const border_col = if (hovered)
-                (opts.icon_color orelse Color.rgb(88, 166, 255))
+                (opts.icon_color orelse (if (is_primary)
+                    self.theme.accent_hover
+                else if (is_danger)
+                    Color.rgb(255, 136, 136)
+                else
+                    Color.rgb(92, 96, 102)))
             else if (is_primary)
-                Color.rgb(53, 108, 192)
+                self.theme.accent_hover
+            else if (is_danger)
+                self.theme.danger
             else
-                Color.rgb(46, 59, 80);
+                self.theme.border_subtle;
             self.paint.setStyle(.stroke);
             self.paint.setStrokeWidth(1.0);
             self.paint.setColor(border_col);
@@ -2545,7 +3282,7 @@ pub const Context = struct {
             self.canvas.clipRect(Rect.ltrb(r.left + 2.0, r.top, r.right - 2.0, r.bottom), .intersect, false);
 
             const baseline_y = r.top + opts.h * 0.65;
-            const fg = if (hovered or is_primary) Color.rgb(248, 250, 252) else Color.rgb(214, 224, 236);
+            const fg = if (hovered or is_primary or is_danger) Color.rgb(248, 250, 252) else self.theme.text_primary;
 
             if (opts.variant == .toolbar or btn_w < 110.0) {
                 // Compact centered icon + label (for horizontal button rows)
@@ -2578,20 +3315,27 @@ pub const Context = struct {
                     const pill_h: f32 = @min(16.0, opts.h - 6.0);
                     const pill_r = Rect.xywh(r.right - pill_w - 6.0, r.top + (opts.h - pill_h) * 0.5, pill_w, pill_h);
                     self.paint.setStyle(.fill);
-                    self.paint.setColor(Color.argb(120, 15, 20, 30));
+                    self.paint.setColor(Color.argb(140, 20, 21, 23));
                     self.canvas.drawRoundRect(pill_r, 3.5, 3.5, self.paint);
                     self.paint.setStyle(.stroke);
                     self.paint.setStrokeWidth(1.0);
-                    self.paint.setColor(if (hovered) Color.rgb(71, 85, 105) else Color.rgb(45, 56, 74));
+                    self.paint.setColor(if (hovered) Color.rgb(88, 92, 98) else self.theme.border_subtle);
                     self.canvas.drawRoundRect(pill_r, 3.5, 3.5, self.paint);
                     self.paint.setStyle(.fill);
-                    self.paint.setColor(if (hovered) Color.rgb(203, 213, 225) else Color.rgb(148, 163, 184));
+                    self.paint.setColor(if (hovered) self.theme.text_primary else self.theme.text_muted);
                     self.drawTextCached(self.font_mono, keycap, pill_r.left + 5.0, pill_r.top + pill_h * 0.76);
                 }
             }
         }
 
-        if (clicked) self.invalidateWindow();
+        if (clicked) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
+        }
         return clicked;
     }
 
@@ -2600,6 +3344,21 @@ pub const Context = struct {
         const resolved = self.resolveIdAndLabel(raw_label);
         const r = self.nextRect(0, 36);
         const clicked = self.trackInteraction(resolved.wid, r, r);
+
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                resolved.wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    resolved.display,
+                    selected,
+                    self.hot_id == resolved.wid,
+                    self.theme.bg_card,
+                    self.theme.accent_hover,
+                    self.theme.text_primary,
+                }),
+            );
+        }
 
         if (self.shouldPaint(r)) {
             const hovered = (self.hot_id == resolved.wid);
@@ -2621,7 +3380,14 @@ pub const Context = struct {
             self.drawTextCached(self.font_body, resolved.display, r.left + 16, r.top + 23);
         }
 
-        if (clicked) self.invalidateWindow();
+        if (clicked) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
+        }
         return clicked;
     }
 
@@ -2635,7 +3401,26 @@ pub const Context = struct {
         if (self.pass == .input and clicked) {
             value.* = !value.*;
             changed = true;
-            self.invalidateWindow();
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
+        }
+
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                resolved.wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    resolved.display,
+                    value.*,
+                    self.hot_id == resolved.wid,
+                    self.theme.accent,
+                    self.theme.text_primary,
+                }),
+            );
         }
 
         if (self.shouldPaint(r)) {
@@ -2681,8 +3466,29 @@ pub const Context = struct {
             if (new_val != value.*) {
                 value.* = new_val;
                 changed = true;
-                self.invalidateWindow();
+                if (self.reconciler != null) {
+                    self.notifyStateChanged();
+                    self.markDirty(Rect.outset(r, 4.0, 4.0));
+                } else {
+                    self.invalidateWindow();
+                }
             }
+        }
+
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                resolved.wid,
+                Rect.outset(r, 4.0, 4.0),
+                reconciler_mod.hashValueFields(.{
+                    resolved.display,
+                    value.*,
+                    min_val,
+                    max_val,
+                    self.hot_id == resolved.wid,
+                    self.active_id == resolved.wid and self.mouse_down,
+                    self.theme.accent,
+                }),
+            );
         }
 
         if (self.shouldPaint(r)) {
@@ -2713,22 +3519,42 @@ pub const Context = struct {
         return changed;
     }
 
-    /// Renders a unified macOS window titlebar with fullscreen-aware traffic-light inset,
+    /// Renders a unified cross-platform window titlebar with fullscreen/OS-aware insets
+    /// (`88pt` macOS traffic-light clearance, Windows caption controls, touch safe areas),
     /// app icon badge, window title, and right-aligned status badges.
     pub fn titlebar(self: *Context, title_text: []const u8, badges: []const BadgeSpec) void {
         const is_fs = if (self.platform_ctx) |p| p.is_fullscreen else false;
-        const left_pad: f32 = if (is_fs) 16.0 else 88.0;
+        const insets = SafeAreaInsets.fromContext(self.platform_ctx);
+        const is_macos = (builtin.os.tag == .macos);
+        const is_windows = (builtin.os.tag == .windows);
+        const left_pad: f32 = if (is_macos and !is_fs) 88.0 else 16.0 + insets.left;
+        const win_cap_reserve: f32 = if (is_windows and !is_fs) WindowsCaptionTotalWidth else 0.0;
+        const bar_h = effectiveTitlebarHeight(self.platform_ctx, 46.0, 46.0);
 
         var bar = self.row(.{
-            .h = .pixels(46),
-            .padding = Padding{ .left = left_pad, .top = 11, .right = 16, .bottom = 11 },
+            .h = .pixels(bar_h),
+            .padding = Padding{
+                .left = left_pad,
+                .top = 11.0 + insets.top,
+                .right = 16.0 + insets.right + win_cap_reserve,
+                .bottom = 11.0,
+            },
             .gap = 10,
             .bg_color = Color.rgb(15, 20, 32),
         });
         defer bar.end();
 
+        _ = self.windowsCaptionButtonsIfNeeded(bar.rect, bar_h - 1.0);
+
         const title_w = self.measureTextCached(self.font_title, title_text);
         const title_r = self.nextRect(title_w + 28.0, 24.0);
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                self.structuralAutoWid(0x7171_EBA8),
+                title_r,
+                reconciler_mod.hashValueFields(.{ title_text, self.theme.accent, self.theme.text_primary }),
+            );
+        }
         if (self.shouldPaint(title_r)) {
             self.paint.setStyle(.fill);
             self.paint.setColor(self.theme.accent);
@@ -2765,14 +3591,22 @@ pub const Context = struct {
     ) bool {
         const resolved = self.resolveIdAndLabel(raw_label);
         const clicked = self.trackInteraction(resolved.wid, pill_rect, clip_rect);
+        if (self.pass == .input and self.reconciler != null) {
+            const hovered = self.isHovered(pill_rect) and self.isHovered(clip_rect);
+            self.recordReconcilerWidget(
+                resolved.wid,
+                pill_rect,
+                hashValueFields(.{ display_text, active, hovered, self.hot_id == resolved.wid }),
+            );
+        }
 
         if (self.shouldPaint(clip_rect)) {
             const pill_hovered = (self.hot_id == resolved.wid);
             self.paint.setStyle(.fill);
             self.paint.setColor(if (active or pill_hovered)
-                Color.rgb(28, 35, 49)
+                Color.rgb(45, 46, 48)
             else
-                Color.rgb(22, 27, 38));
+                Color.rgb(38, 39, 41));
             self.canvas.drawRoundRect(pill_rect, 5.0, 5.0, self.paint);
 
             self.paint.setStyle(.stroke);
@@ -2780,22 +3614,34 @@ pub const Context = struct {
             self.paint.setColor(if (active)
                 self.theme.accent
             else
-                self.theme.border_subtle);
+                Color.rgb(56, 58, 61));
             self.canvas.drawRoundRect(pill_rect, 5.0, 5.0, self.paint);
 
             const pill_w = pill_rect.right - pill_rect.left;
+            const pill_h = pill_rect.bottom - pill_rect.top;
             const tw = self.measureTextCached(self.font_body, display_text);
+            const total_w = 18.0 + tw;
+            const content_x = pill_rect.left + @max(8.0, (pill_w - total_w) * 0.5);
+            const fg = if (pill_hovered or active) self.theme.text_primary else Color.rgb(185, 188, 194);
+            self.drawIcon(.search, Rect.xywh(content_x, pill_rect.top + (pill_h - 14.0) * 0.5 - 1.0, 14.0, 14.0), fg);
             self.paint.setStyle(.fill);
-            self.paint.setColor(if (pill_hovered or active) self.theme.text_primary else self.theme.text_muted);
+            self.paint.setColor(fg);
             self.drawTextCached(
                 self.font_body,
                 display_text,
-                pill_rect.left + @max(6.0, (pill_w - tw) * 0.5),
-                pill_rect.top + 16.5,
+                content_x + 18.0,
+                pill_rect.top + pill_h * 0.67,
             );
         }
 
-        if (clicked) self.invalidateWindow();
+        if (clicked) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(clip_rect);
+            } else {
+                self.invalidateWindow();
+            }
+        }
         return clicked;
     }
 
@@ -2818,16 +3664,27 @@ pub const Context = struct {
         const r = self.nextRect(text_w + extra_w, 34.0);
 
         const close_wid = resolved.wid ^ 0x9E37_79B9_7F4A_7C15;
+        const is_touch = self.isTouchMode();
         const close_rect = Rect.xywh(r.right - 23.0, r.top + 9.0, 16.0, 16.0);
+        const close_hit_rect = if (is_touch) Rect.xywh(r.right - 27.0, r.top + 5.0, 24.0, 24.0) else close_rect;
 
         var closed = false;
         var clicked = false;
 
         if (closable) {
-            closed = self.trackInteraction(close_wid, close_rect, r);
+            closed = self.trackInteraction(close_wid, close_hit_rect, r);
         }
-        if (!closed and !(closable and self.isHovered(close_rect))) {
+        if (!closed and !(closable and self.isHovered(close_hit_rect))) {
             clicked = self.trackInteraction(resolved.wid, r, r);
+        }
+        if (self.pass == .input and self.reconciler != null) {
+            const hovered = self.isHovered(r);
+            const close_hovered = closable and self.isHovered(close_hit_rect);
+            self.recordReconcilerWidget(
+                resolved.wid,
+                r,
+                hashValueFields(.{ resolved.display, active, dot_color, closable, hovered, close_hovered, self.hot_id == resolved.wid }),
+            );
         }
 
         if (self.shouldPaint(r)) {
@@ -2835,7 +3692,7 @@ pub const Context = struct {
             const close_hovered = (self.hot_id == close_wid);
 
             self.paint.setStyle(.fill);
-            self.paint.setColor(if (active) self.theme.bg_canvas else if (tab_hovered) Color.rgb(22, 28, 39) else Color.rgb(16, 20, 28));
+            self.paint.setColor(if (active) self.theme.bg_canvas else if (tab_hovered) self.theme.control_bg else self.theme.bg_panel);
             self.canvas.drawRect(r, self.paint);
 
             if (active) {
@@ -2852,10 +3709,10 @@ pub const Context = struct {
             self.paint.setColor(if (active) self.theme.text_primary else self.theme.text_muted);
             self.drawTextCached(self.font_body, resolved.display, r.left + 24.0, r.top + 21.5);
 
-            if (closable and (active or tab_hovered)) {
+            if (closable and (active or tab_hovered or is_touch)) {
                 if (close_hovered) {
                     self.paint.setStyle(.fill);
-                    self.paint.setColor(Color.argb(65, 148, 163, 184));
+                    self.paint.setColor(self.theme.control_hover);
                     self.canvas.drawRoundRect(close_rect, 3.5, 3.5, self.paint);
                 }
                 self.paint.setStyle(.stroke);
@@ -2869,7 +3726,14 @@ pub const Context = struct {
             }
         }
 
-        if (clicked or closed) self.invalidateWindow();
+        if (clicked or closed) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
+        }
         return .{ .clicked = clicked, .closed = closed, .wid = resolved.wid, .rect = r };
     }
 
@@ -2887,10 +3751,11 @@ pub const Context = struct {
         else
             self.nextRect(0.0, 5.0);
 
+        const hit_pad: f32 = if (self.isTouchMode()) 12.0 else 3.0;
         const hit_r = if (vertical_line)
-            Rect.ltrb(r.left - 3.0, r.top, r.right + 3.0, r.bottom)
+            Rect.ltrb(r.left - hit_pad, r.top, r.right + hit_pad, r.bottom)
         else
-            Rect.ltrb(r.left, r.top - 3.0, r.right, r.bottom + 3.0);
+            Rect.ltrb(r.left, r.top - hit_pad, r.right, r.bottom + hit_pad);
 
         _ = self.trackInteraction(resolved.wid, hit_r, r);
         const is_dragging = (self.active_id == resolved.wid and self.mouse_down);
@@ -2900,14 +3765,26 @@ pub const Context = struct {
             if (is_hovered) {
                 self.setCursor(if (vertical_line) .resize_ew else .resize_ns);
             }
-            if (is_dragging) {
+            if (is_dragging and self.reconciler == null) {
                 self.invalidateWindow();
             }
+            self.recordReconcilerWidget(
+                resolved.wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    vertical_line,
+                    self.hot_id == resolved.wid,
+                    is_dragging,
+                    self.isTouchMode(),
+                    self.theme.accent,
+                    self.theme.bg_panel,
+                }),
+            );
         }
 
         if (self.shouldPaint(r)) {
             self.paint.setStyle(.fill);
-            self.paint.setColor(Color.rgb(16, 20, 28));
+            self.paint.setColor(self.theme.bg_panel);
             self.canvas.drawRect(r, self.paint);
 
             if (vertical_line) {
@@ -2920,6 +3797,11 @@ pub const Context = struct {
                 else
                     self.theme.border_subtle);
                 self.canvas.drawRect(Rect.xywh(cx, r.top, line_w, r.bottom - r.top), self.paint);
+                if (self.isTouchMode() and (r.bottom - r.top) >= 24.0) {
+                    const cy = (r.top + r.bottom) * 0.5;
+                    self.paint.setColor(if (is_dragging) self.theme.accent else Color.argb(140, 148, 163, 184));
+                    self.canvas.drawRoundRect(Rect.xywh(cx - 1.0, cy - 10.0, 3.0, 20.0), 1.5, 1.5, self.paint);
+                }
             } else {
                 const cy = @floor((r.top + r.bottom) * 0.5);
                 const line_h: f32 = if (is_hovered) 2.0 else 1.0;
@@ -2930,6 +3812,11 @@ pub const Context = struct {
                 else
                     self.theme.border_subtle);
                 self.canvas.drawRect(Rect.xywh(r.left, cy, r.right - r.left, line_h), self.paint);
+                if (self.isTouchMode() and (r.right - r.left) >= 24.0) {
+                    const cx = (r.left + r.right) * 0.5;
+                    self.paint.setColor(if (is_dragging) self.theme.accent else Color.argb(140, 148, 163, 184));
+                    self.canvas.drawRoundRect(Rect.xywh(cx - 10.0, cy - 1.0, 20.0, 3.0), 1.5, 1.5, self.paint);
+                }
             }
         }
 
@@ -2947,18 +3834,11 @@ pub const Context = struct {
     /// automatically invalidating the window when matched.
     pub fn shortcut(self: *Context, spec: Shortcut) bool {
         if (self.pass != .input) return false;
+        const apple_os = command_registry_mod.isAppleOs();
         for (self.key_events) |kev| {
-            if (spec.matches(kev)) {
+            if (command_registry_mod.contextShortcutMatchesEvent(spec, kev, apple_os)) {
                 self.invalidateWindow();
                 return true;
-            }
-            // Cross-platform Cmd/Ctrl equivalence when `.cmd = true` (or default `uic.shortcut(.{ .key = ... })` without explicit modifiers)
-            if (kev.key == spec.key and kev.shift == spec.shift and kev.alt == spec.alt) {
-                const wants_cmd_or_ctrl = (spec.cmd and !spec.ctrl) or (!spec.cmd and !spec.ctrl and !spec.alt and !spec.cmd_or_ctrl);
-                if (wants_cmd_or_ctrl and (kev.cmd or kev.ctrl)) {
-                    self.invalidateWindow();
-                    return true;
-                }
             }
         }
         return false;
@@ -2970,6 +3850,21 @@ pub const Context = struct {
         const r = self.nextRect(opts.w, opts.h);
         const clicked = self.trackInteraction(resolved.wid, r, r);
 
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                resolved.wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    icon,
+                    opts.active,
+                    opts.show_active_bar,
+                    opts.accent_color,
+                    self.hot_id == resolved.wid,
+                    self.active_id == resolved.wid and self.mouse_down,
+                }),
+            );
+        }
+
         if (self.shouldPaint(r)) {
             const hovered = (self.hot_id == resolved.wid);
             const is_pressed = (self.active_id == resolved.wid and self.mouse_down);
@@ -2977,34 +3872,29 @@ pub const Context = struct {
 
             if (hovered or opts.active) {
                 const pill = Rect.xywh(
-                    r.left + 5.0,
-                    r.top + 3.5,
-                    @max(8.0, (r.right - r.left) - 10.0),
-                    @max(8.0, (r.bottom - r.top) - 7.0),
+                    r.left + 4.0,
+                    r.top + 3.0,
+                    @max(8.0, (r.right - r.left) - 8.0),
+                    @max(8.0, (r.bottom - r.top) - 6.0),
                 );
                 self.paint.setStyle(.fill);
                 self.paint.setColor(if (is_pressed)
-                    Color.rgb(20, 26, 38)
+                    self.theme.control_hover
+                else if (opts.active and opts.show_active_bar)
+                    Color.argb(28, 255, 255, 255)
                 else if (opts.active)
-                    Color.rgb(27, 35, 52)
+                    Color.argb(55, 0, 127, 212)
                 else
-                    Color.rgb(23, 30, 44));
-                self.canvas.drawRoundRect(pill, 7.0, 7.0, self.paint);
-
-                self.paint.setStyle(.stroke);
-                self.paint.setStrokeWidth(1.0);
-                self.paint.setColor(if (opts.active)
-                    Color.withAlpha(accent, 110)
-                else
-                    Color.rgb(42, 54, 74));
-                self.canvas.drawRoundRect(pill, 7.0, 7.0, self.paint);
+                    self.theme.control_bg);
+                self.canvas.drawRoundRect(pill, 6.0, 6.0, self.paint);
             }
 
             if (opts.show_active_bar and opts.active) {
                 self.paint.setStyle(.fill);
-                self.paint.setColor(accent);
-                self.canvas.drawRoundRect(Rect.xywh(r.left + 0.5, r.top + 8.0, 2.5, opts.h - 16.0), 1.2, 1.2, self.paint);
+                self.paint.setColor(opts.accent_color orelse self.theme.text_primary);
+                self.canvas.drawRect(Rect.xywh(r.left, r.top + 5.0, 2.0, opts.h - 10.0), self.paint);
             }
+            _ = accent;
 
             const fg = if (opts.active)
                 (opts.accent_color orelse self.theme.text_primary)
@@ -3015,7 +3905,14 @@ pub const Context = struct {
             self.drawIcon(icon, r, fg);
         }
 
-        if (clicked) self.invalidateWindow();
+        if (clicked) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
+        }
         return clicked;
     }
 
@@ -3032,6 +3929,20 @@ pub const Context = struct {
         const resolved = self.resolveIdAndLabel(raw_label);
         const r = self.nextRect(w, h);
         const clicked = if (enabled) self.trackInteraction(resolved.wid, r, r) else false;
+
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                resolved.wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    icon,
+                    enabled,
+                    color_override,
+                    enabled and (self.hot_id == resolved.wid),
+                    enabled and (self.active_id == resolved.wid and self.mouse_down),
+                }),
+            );
+        }
 
         if (self.shouldPaint(r)) {
             const hovered = enabled and (self.hot_id == resolved.wid);
@@ -3055,7 +3966,14 @@ pub const Context = struct {
             self.drawIcon(icon, r, fg);
         }
 
-        if (clicked) self.invalidateWindow();
+        if (clicked) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
+        }
         return clicked;
     }
 
@@ -3074,35 +3992,58 @@ pub const Context = struct {
         self.last_dropdown_rect = r;
         const clicked = self.trackInteraction(resolved.wid, r, r);
 
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                resolved.wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    display_text,
+                    active_border,
+                    self.hot_id == resolved.wid,
+                    self.theme.accent,
+                }),
+            );
+        }
+
         if (self.shouldPaint(r)) {
             const hovered = (self.hot_id == resolved.wid);
 
             self.paint.setStyle(.fill);
-            self.paint.setColor(if (hovered) Color.rgb(34, 41, 54) else Color.rgb(26, 32, 44));
+            self.paint.setColor(if (hovered) self.theme.control_hover else self.theme.control_bg);
             self.canvas.drawRoundRect(r, 3.5, 3.5, self.paint);
 
             self.paint.setStyle(.stroke);
             self.paint.setStrokeWidth(1.1);
             self.paint.setColor(if (active_border or hovered)
-                Color.rgb(37, 119, 235)
+                self.theme.accent
             else
-                Color.rgb(56, 68, 84));
+                Color.rgb(58, 60, 64));
             self.canvas.drawRoundRect(r, 3.5, 3.5, self.paint);
 
-            const save_cnt = self.canvas.save();
-            defer self.canvas.restoreToCount(save_cnt);
-            self.canvas.clipRect(Rect.ltrb(r.left + 4.0, r.top, r.right - 22.0, r.bottom), .intersect, false);
+            {
+                const save_cnt = self.canvas.save();
+                defer self.canvas.restoreToCount(save_cnt);
+                self.canvas.clipRect(Rect.ltrb(r.left + 4.0, r.top, r.right - 22.0, r.bottom), .intersect, false);
 
-            self.paint.setStyle(.fill);
-            self.paint.setColor(Color.rgb(235, 240, 246));
-            self.drawTextCached(self.font_body, display_text, r.left + 8.0, r.top + h * 0.67);
-            self.canvas.restoreToCount(save_cnt);
+                const avail_w = @max(12.0, (r.right - 24.0) - (r.left + 8.0));
+                const disp = elideTextToWidth(self, self.font_body, display_text, avail_w);
+                self.paint.setStyle(.fill);
+                self.paint.setColor(self.theme.text_primary);
+                self.drawTextCached(self.font_body, disp, r.left + 8.0, r.top + h * 0.67);
+            }
 
             const chev_r = Rect.xywh(r.right - 20.0, r.top + (h - 16.0) * 0.5, 16.0, 16.0);
-            self.drawIcon(.chevron_down, chev_r, if (hovered) self.theme.text_primary else Color.rgb(165, 175, 188));
+            self.drawIcon(.chevron_down, chev_r, if (hovered) self.theme.text_primary else self.theme.text_muted);
         }
 
-        if (clicked) self.invalidateWindow();
+        if (clicked) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
+        }
         return clicked;
     }
 
@@ -3149,8 +4090,8 @@ pub const Context = struct {
             .direction = .column,
             .padding = Padding.xy(6, 6),
             .gap = 4,
-            .bg_color = Color.rgb(24, 31, 44),
-            .border_color = Color.rgb(56, 139, 253),
+            .bg_color = self.theme.bg_panel,
+            .border_color = Color.rgb(58, 60, 64),
             .border_width = 1.0,
             .corner_radius = 6.0,
         });
@@ -3220,23 +4161,67 @@ pub const Context = struct {
 
     /// Renders a compact panel header tab (with bottom underline bar when active).
     pub fn panelTab(self: *Context, raw_label: []const u8, active: bool) bool {
+        return self.panelTabWithBadge(raw_label, active, 0);
+    }
+
+    /// Renders a compact panel header tab with an optional circular count badge (when `badge_count > 0`).
+    pub fn panelTabWithBadge(self: *Context, raw_label: []const u8, active: bool, badge_count: usize) bool {
         const resolved = self.resolveIdAndLabel(raw_label);
-        const text_w = self.measureTextCached(self.font_mono, resolved.display) + 16.0;
-        const r = self.nextRect(text_w, 24.0);
+        const text_w = self.measureTextCached(self.font_body, resolved.display);
+        const badge_str = if (badge_count > 0) self.fmt("{d}", .{badge_count}) else "";
+        const badge_w: f32 = if (badge_count > 0) @max(16.0, self.measureTextCached(self.font_mono, badge_str) + 8.0) else 0.0;
+        const tab_w = text_w + 16.0 + (if (badge_count > 0) badge_w + 5.0 else 0.0);
+        const r = self.nextRect(tab_w, 24.0);
         const clicked = self.trackInteraction(resolved.wid, r, r);
+
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                resolved.wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    resolved.display,
+                    active,
+                    badge_count,
+                    self.hot_id == resolved.wid,
+                    self.theme.accent,
+                    self.theme.text_primary,
+                }),
+            );
+        }
 
         if (self.shouldPaint(r)) {
             const hovered = (self.hot_id == resolved.wid);
             self.paint.setStyle(.fill);
             self.paint.setColor(if (active or hovered) self.theme.text_primary else self.theme.text_muted);
-            self.drawTextCached(self.font_mono, resolved.display, r.left + 8.0, r.top + 16.0);
-            if (active) {
+            self.drawTextCached(self.font_body, resolved.display, r.left + 8.0, r.top + 16.5);
+
+            if (badge_count > 0) {
+                const bx = r.left + 8.0 + text_w + 5.0;
+                const by = r.top + 4.0;
+                const bh: f32 = 15.0;
+                self.paint.setStyle(.fill);
                 self.paint.setColor(self.theme.accent);
-                self.canvas.drawRect(Rect.xywh(r.left + 6.0, r.bottom - 2.0, (r.right - r.left) - 12.0, 2.0), self.paint);
+                self.canvas.drawRoundRect(Rect.xywh(bx, by, badge_w, bh), bh * 0.5, bh * 0.5, self.paint);
+                const btw = self.measureTextCached(self.font_mono, badge_str);
+                self.paint.setColor(Color.white);
+                self.drawTextCached(self.font_mono, badge_str, bx + (badge_w - btw) * 0.5, r.top + 15.0);
+            }
+
+            if (active) {
+                self.paint.setStyle(.fill);
+                self.paint.setColor(self.theme.accent);
+                self.canvas.drawRect(Rect.xywh(r.left + 6.0, r.bottom - 1.5, (r.right - r.left) - 12.0, 1.5), self.paint);
             }
         }
 
-        if (clicked) self.invalidateWindow();
+        if (clicked) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
+        }
         return clicked;
     }
 
@@ -3259,7 +4244,12 @@ pub const Context = struct {
             const clamped = std.math.clamp(raw_delta, min_size, max_size);
             if (clamped != size_val.*) {
                 size_val.* = clamped;
-                self.invalidateWindow();
+                if (self.reconciler != null) {
+                    self.notifyStateChanged();
+                    self.markDirty(sash.rect);
+                } else {
+                    self.invalidateWindow();
+                }
                 return true;
             }
         }
@@ -3270,28 +4260,53 @@ pub const Context = struct {
     pub fn chip(self: *Context, raw_label: []const u8, opts: ChipOptions) bool {
         const resolved = self.resolveIdAndLabel(raw_label);
         const font = if (opts.mono) self.font_mono else self.font_body;
+        const icon_w: f32 = if (opts.icon != null) (if (resolved.display.len > 0) 18.0 else 16.0) else 0.0;
         var cached_tw: ?f32 = null;
         const chip_w = opts.w orelse blk: {
-            const tw = self.measureTextCached(font, resolved.display);
+            const tw = if (resolved.display.len > 0) self.measureTextCached(font, resolved.display) else 0.0;
             cached_tw = tw;
-            break :blk std.math.clamp(tw + opts.pad_x * 2.0, opts.min_w, opts.max_w);
+            break :blk std.math.clamp(tw + icon_w + opts.pad_x * 2.0, opts.min_w, opts.max_w);
         };
         const r = self.nextRect(chip_w, opts.h);
         const clicked = self.trackInteraction(resolved.wid, r, r);
 
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                resolved.wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    resolved.display,
+                    opts.active,
+                    opts.bordered,
+                    opts.icon,
+                    opts.mono,
+                    self.hot_id == resolved.wid,
+                    self.isTouchMode(),
+                }),
+            );
+        }
+
         if (self.shouldPaint(r)) {
-            const tw = cached_tw orelse self.measureTextCached(font, resolved.display);
+            const tw = cached_tw orelse (if (resolved.display.len > 0) self.measureTextCached(font, resolved.display) else 0.0);
             const hovered = (self.hot_id == resolved.wid);
-            const radius = opts.h * 0.45;
+            const is_touch_keycap = (self.isTouchMode() and opts.bordered);
+            const radius = if (is_touch_keycap) @min(8.0, opts.h * 0.35) else opts.h * 0.45;
 
             if (hovered or opts.active or opts.bordered) {
                 self.paint.setStyle(.fill);
-                const bg = if (opts.active)
-                    (if (hovered) Color.argb(55, 139, 148, 158) else Color.argb(32, 139, 148, 158))
+                const bg = if (is_touch_keycap)
+                    (if (opts.active)
+                        Color.withAlpha(self.theme.accent_hover, 42)
+                    else if (hovered)
+                        self.theme.control_hover
+                    else
+                        self.theme.control_bg)
+                else if (opts.active)
+                    (if (hovered) self.theme.control_hover else self.theme.control_bg)
                 else if (hovered)
-                    Color.argb(40, 139, 148, 158)
+                    Color.withAlpha(self.theme.control_hover, 160)
                 else
-                    Color.argb(18, 139, 148, 158);
+                    Color.withAlpha(self.theme.control_bg, 110);
                 self.paint.setColor(bg);
                 self.canvas.drawRoundRect(r, radius, radius, self.paint);
             }
@@ -3299,23 +4314,54 @@ pub const Context = struct {
             if (opts.bordered) {
                 self.paint.setStyle(.stroke);
                 self.paint.setStrokeWidth(1.0);
-                self.paint.setColor(if (hovered) Color.rgb(68, 76, 86) else Color.rgb(42, 49, 60));
+                self.paint.setColor(if (is_touch_keycap)
+                    (if (opts.active) self.theme.accent else if (hovered) Color.rgb(92, 95, 102) else Color.rgb(66, 68, 74))
+                else if (hovered)
+                    Color.rgb(78, 81, 86)
+                else
+                    Color.rgb(54, 56, 60));
                 self.canvas.drawRoundRect(r, radius, radius, self.paint);
             }
 
-            const tx = r.left + @max(6.0, ((r.right - r.left) - tw) * 0.5);
-            const ty = r.top + opts.h * 0.68;
-
-            self.paint.setStyle(.fill);
-            self.paint.setColor(if (hovered or opts.active) self.theme.text_primary else Color.rgb(139, 148, 158));
+            const total_content_w = tw + icon_w;
+            const tx = r.left + @max(6.0, ((r.right - r.left) - total_content_w) * 0.5);
+            const ty = r.top + opts.h * 0.65;
+            const fg = if (hovered or opts.active)
+                self.theme.text_primary
+            else if (is_touch_keycap)
+                self.theme.text_primary
+            else
+                self.theme.text_muted;
 
             const save_cnt = self.canvas.save();
             defer self.canvas.restoreToCount(save_cnt);
             self.canvas.clipRect(Rect.ltrb(r.left + 4.0, r.top, r.right - 4.0, r.bottom), .intersect, false);
-            self.drawTextCached(font, resolved.display, tx, ty);
+
+            if (opts.icon) |ic| {
+                if (resolved.display.len == 0) {
+                    const ic_r = Rect.xywh((r.left + r.right - 16.0) * 0.5, (r.top + r.bottom - 16.0) * 0.5, 16.0, 16.0);
+                    self.drawIcon(ic, ic_r, fg);
+                } else {
+                    const ic_r = Rect.xywh(tx, r.top + (opts.h - 15.0) * 0.5, 15.0, 15.0);
+                    self.drawIcon(ic, ic_r, fg);
+                }
+            }
+
+            if (resolved.display.len > 0) {
+                self.paint.setStyle(.fill);
+                self.paint.setColor(fg);
+                self.drawTextCached(font, resolved.display, if (opts.icon != null) tx + 18.0 else tx, ty);
+            }
         }
 
-        if (clicked) self.invalidateWindow();
+        if (clicked) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
+        }
         return clicked;
     }
 
@@ -3329,11 +4375,24 @@ pub const Context = struct {
         const r = self.nextRect(0, 26.0);
         const clicked = self.trackInteraction(resolved.wid, r, r);
 
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                resolved.wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    resolved.display,
+                    selected,
+                    self.hot_id == resolved.wid,
+                    self.theme.accent_hover,
+                }),
+            );
+        }
+
         if (self.shouldPaint(r)) {
             const hovered = (self.hot_id == resolved.wid);
             if (hovered or selected) {
                 self.paint.setStyle(.fill);
-                self.paint.setColor(if (hovered) Color.rgb(36, 44, 58) else Color.argb(45, 56, 139, 253));
+                self.paint.setColor(if (hovered) self.theme.control_bg else Color.withAlpha(self.theme.accent_hover, 40));
                 self.canvas.drawRoundRect(r, 5.0, 5.0, self.paint);
             }
 
@@ -3344,15 +4403,22 @@ pub const Context = struct {
             const by = r.top + 17.5;
             self.paint.setStyle(.fill);
             if (selected) {
-                self.paint.setColor(Color.rgb(88, 166, 255));
+                self.paint.setColor(self.theme.accent_hover);
                 self.drawTextCached(self.font_body, "✓", r.left + 8.0, by);
             }
 
-            self.paint.setColor(if (selected or hovered) Color.rgb(240, 246, 252) else Color.rgb(185, 194, 204));
+            self.paint.setColor(if (selected or hovered) Color.rgb(242, 244, 248) else Color.rgb(192, 196, 203));
             self.drawTextCached(self.font_body, resolved.display, r.left + 24.0, by);
         }
 
-        if (clicked) self.invalidateWindow();
+        if (clicked) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
+        }
         return clicked;
     }
 
@@ -3368,28 +4434,49 @@ pub const Context = struct {
         const r = self.nextRect(0, 42.0);
         const clicked = self.trackInteraction(resolved.wid, r, r);
 
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                resolved.wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    title,
+                    subtitle,
+                    selected,
+                    self.hot_id == resolved.wid,
+                    self.theme.accent_hover,
+                }),
+            );
+        }
+
         if (self.shouldPaint(r)) {
             const hovered = (self.hot_id == resolved.wid);
             if (selected or hovered) {
                 self.paint.setStyle(.fill);
-                self.paint.setColor(if (hovered) Color.rgb(33, 38, 45) else Color.argb(32, 56, 139, 253));
+                self.paint.setColor(if (hovered) self.theme.control_bg else Color.withAlpha(self.theme.accent_hover, 32));
                 self.canvas.drawRoundRect(r, 6.0, 6.0, self.paint);
             }
 
             self.paint.setStyle(.fill);
-            self.paint.setColor(if (selected) Color.rgb(240, 246, 252) else Color.rgb(201, 209, 217));
+            self.paint.setColor(if (selected) Color.rgb(242, 244, 248) else self.theme.text_primary);
             self.drawTextCached(self.font_body, title, r.left + 10.0, r.top + 16.5);
 
-            self.paint.setColor(Color.rgb(110, 118, 129));
+            self.paint.setColor(self.theme.text_muted);
             self.drawTextCached(self.font_mono, subtitle, r.left + 10.0, r.top + 33.0);
 
             if (selected) {
-                self.paint.setColor(Color.rgb(88, 166, 255));
+                self.paint.setColor(self.theme.accent_hover);
                 self.drawTextCached(self.font_mono, "✓", r.right - 20.0, r.top + 24.0);
             }
         }
 
-        if (clicked) self.invalidateWindow();
+        if (clicked) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
+        }
         return clicked;
     }
 
@@ -3399,6 +4486,20 @@ pub const Context = struct {
         const r = self.nextRect(24.0, 24.0);
         const clicked = self.trackInteraction(resolved.wid, r, r);
 
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                resolved.wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    busy,
+                    enabled,
+                    self.hot_id == resolved.wid,
+                    self.theme.danger,
+                    self.theme.text_primary,
+                }),
+            );
+        }
+
         if (self.shouldPaint(r)) {
             const hovered = (self.hot_id == resolved.wid);
             const cx = (r.left + r.right) * 0.5;
@@ -3406,35 +4507,49 @@ pub const Context = struct {
 
             self.paint.setStyle(.fill);
             if (busy) {
-                self.paint.setColor(if (hovered) Color.rgb(248, 81, 73) else Color.argb(45, 248, 81, 73));
+                self.paint.setColor(if (hovered) self.theme.danger else Color.withAlpha(self.theme.danger, 45));
                 self.canvas.drawCircle(cx, cy, 11.0, self.paint);
-                self.paint.setColor(if (hovered) Color.white else Color.rgb(248, 81, 73));
+                self.paint.setColor(if (hovered) Color.white else self.theme.danger);
                 self.canvas.drawRoundRect(Rect.xywh(cx - 3.5, cy - 3.5, 7.0, 7.0), 1.5, 1.5, self.paint);
             } else {
                 self.paint.setColor(if (!enabled)
-                    Color.rgb(33, 38, 45)
+                    self.theme.control_bg
                 else if (hovered)
                     Color.rgb(255, 255, 255)
                 else
-                    Color.rgb(230, 237, 243));
+                    self.theme.text_primary);
                 self.canvas.drawCircle(cx, cy, 11.0, self.paint);
 
                 self.paint.setStyle(.stroke);
                 self.paint.setStrokeWidth(1.6);
-                self.paint.setColor(if (!enabled) Color.rgb(110, 118, 129) else Color.rgb(13, 17, 23));
+                self.paint.setColor(if (!enabled) self.theme.text_muted else self.theme.bg_canvas);
                 self.canvas.drawLine(cx, cy + 4.5, cx, cy - 4.5, self.paint);
                 self.canvas.drawLine(cx - 3.5, cy - 1.0, cx, cy - 4.5, self.paint);
                 self.canvas.drawLine(cx + 3.5, cy - 1.0, cx, cy - 4.5, self.paint);
             }
         }
 
-        if (clicked) self.invalidateWindow();
+        if (clicked) {
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
+        }
         return clicked;
     }
 
     /// Renders a status/alert banner with severity styling (`.info`, `.warning`, `.err`).
     pub fn banner(self: *Context, text: []const u8, severity: BannerSeverity) void {
         const r = self.nextRect(0, 28.0);
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                self.structuralAutoWid(0xBA44_E801),
+                r,
+                reconciler_mod.hashValueFields(.{ text, severity, self.theme.danger, self.theme.warning, self.theme.accent_hover }),
+            );
+        }
         if (!self.shouldPaint(r)) return;
 
         const save_c = self.canvas.save();
@@ -3442,19 +4557,19 @@ pub const Context = struct {
         self.canvas.clipRect(r, .intersect, false);
 
         const bg = switch (severity) {
-            .err => Color.argb(32, 248, 81, 73),
-            .warning => Color.argb(32, 210, 153, 34),
-            .info => Color.argb(32, 56, 139, 253),
+            .err => Color.withAlpha(self.theme.danger, 32),
+            .warning => Color.withAlpha(self.theme.warning, 32),
+            .info => Color.withAlpha(self.theme.accent_hover, 32),
         };
         const border = switch (severity) {
-            .err => Color.argb(90, 248, 81, 73),
-            .warning => Color.argb(90, 210, 153, 34),
-            .info => Color.argb(90, 56, 139, 253),
+            .err => Color.withAlpha(self.theme.danger, 95),
+            .warning => Color.withAlpha(self.theme.warning, 95),
+            .info => Color.withAlpha(self.theme.accent_hover, 95),
         };
         const fg = switch (severity) {
-            .err => Color.rgb(255, 123, 114),
-            .warning => Color.rgb(227, 179, 65),
-            .info => Color.rgb(121, 192, 255),
+            .err => Color.rgb(255, 130, 130),
+            .warning => Color.rgb(235, 195, 65),
+            .info => Color.rgb(125, 195, 255),
         };
 
         self.paint.setStyle(.fill);
@@ -3483,6 +4598,29 @@ pub const Context = struct {
         const resolved = self.resolveIdAndLabel(opts.label);
         const r = self.nextRect(0, opts.height);
 
+        if (self.pass == .input) {
+            var vh = std.hash.Fnv1a_64.init();
+            const sel_byte: u8 = @intFromBool(opts.selected);
+            const touch_byte: u8 = @intFromBool(self.isTouchMode());
+            const indent_u64: u64 = @intCast(opts.indent_level);
+            const meta_col: u32 = opts.meta_color orelse 0;
+            const icon_col: u32 = opts.icon_color orelse 0;
+            const icon_bg: u32 = opts.icon_bg orelse 0;
+            const text_col: u32 = opts.text_color orelse 0;
+            vh.update(&.{ sel_byte, touch_byte });
+            vh.update(std.mem.asBytes(&indent_u64));
+            vh.update(std.mem.asBytes(&meta_col));
+            vh.update(std.mem.asBytes(&icon_col));
+            vh.update(std.mem.asBytes(&icon_bg));
+            vh.update(std.mem.asBytes(&text_col));
+            vh.update(resolved.display);
+            vh.update("\x00");
+            vh.update(opts.meta);
+            vh.update("\x00");
+            vh.update(opts.icon_text);
+            self.trackVisualState(resolved.wid, vh.final(), r);
+        }
+
         const has_act1 = (opts.action_label.len > 0);
         const has_act2 = (opts.secondary_action_label.len > 0);
         const act1_wid = resolved.wid ^ 0xA11C_7101_5EED;
@@ -3491,22 +4629,64 @@ pub const Context = struct {
         const should_paint = self.shouldPaint(r);
         const row_hovered = if (self.pass == .input) self.isHovered(r) else false;
         const need_action_geom = (has_act1 or has_act2) and
-            (should_paint or row_hovered or
+            (should_paint or row_hovered or (self.isTouchMode() and opts.selected) or
                 self.prev_hot_id == act1_wid or self.prev_active_id == act1_wid or
                 self.prev_hot_id == act2_wid or self.prev_active_id == act2_wid);
 
-        const raw_meta_w: f32 = if (opts.meta.len > 0 and (should_paint or need_action_geom))
-            self.measureTextCached(self.font_mono, opts.meta)
+        const indent_px: f32 = @as(f32, @floatFromInt(opts.indent_level)) * 14.0;
+        const label_font = if (opts.mono_label) self.font_mono else self.font_body;
+        var icon_tw: f32 = 0.0;
+        var text_x = r.left + indent_px + 8.0;
+        if (opts.icon_text.len > 0 and (should_paint or need_action_geom or opts.meta.len > 0)) {
+            icon_tw = self.measureTextCached(self.font_mono, opts.icon_text);
+            if (opts.icon_bg != null) {
+                const badge_w = @max(14.0, icon_tw + 6.0);
+                text_x = r.left + indent_px + 6.0 + badge_w + 5.0;
+            } else {
+                const slot_w = @max(13.0, icon_tw);
+                text_x = r.left + indent_px + 6.0 + slot_w + 5.0;
+            }
+        } else if (opts.icon_text.len > 0) {
+            text_x = r.left + indent_px + 24.0;
+        }
+
+        var display_meta: []const u8 = "";
+        var disp_meta_w: f32 = 0.0;
+        var show_meta = false;
+        if (opts.meta.len > 0 and (should_paint or need_action_geom)) {
+            const raw_meta_w = self.measureTextCached(self.font_mono, opts.meta);
+            const label_w = if (resolved.display.len > 0) self.measureTextCached(label_font, resolved.display) else 0.0;
+            const row_inner_w = @max(0.0, (r.right - 8.0) - text_x);
+            const min_label_w = @min(92.0, row_inner_w * 0.45);
+            const used_label_w = @min(label_w, min_label_w);
+            const max_meta_w = @max(0.0, row_inner_w - used_label_w - 12.0);
+            if (raw_meta_w <= max_meta_w) {
+                display_meta = opts.meta;
+                disp_meta_w = raw_meta_w;
+                show_meta = true;
+            } else if (max_meta_w >= 44.0) {
+                display_meta = leftElideTextToWidth(self, self.font_mono, opts.meta, max_meta_w);
+                if (display_meta.len > 0) {
+                    disp_meta_w = self.measureTextCached(self.font_mono, display_meta);
+                    show_meta = true;
+                }
+            }
+        }
+        const meta_reserve: f32 = if (show_meta) disp_meta_w + 14.0 else 6.0;
+        const btn_size: f32 = 17.0;
+        const act1_tw: f32 = if (has_act1 and (should_paint or need_action_geom))
+            self.measureTextCached(self.font_mono, opts.action_label)
         else
             0.0;
-        const indent_px: f32 = @as(f32, @floatFromInt(opts.indent_level)) * 13.0;
-        const base_text_x = r.left + indent_px + (if (opts.icon_text.len > 0) @as(f32, 28.0) else @as(f32, 10.0));
-        const show_meta = (opts.meta.len > 0) and (base_text_x + 48.0 + raw_meta_w < r.right - 6.0);
-        const meta_reserve: f32 = if (show_meta) raw_meta_w + 14.0 else 6.0;
-        const btn_size: f32 = 17.0;
+        const act2_tw: f32 = if (has_act2 and (should_paint or need_action_geom))
+            self.measureTextCached(self.font_mono, opts.secondary_action_label)
+        else
+            0.0;
+        const act1_w: f32 = if (has_act1) @max(btn_size, act1_tw + 10.0) else 0.0;
+        const act2_w: f32 = if (has_act2) @max(btn_size, act2_tw + 10.0) else 0.0;
         const btn_y = r.top + (opts.height - btn_size) * 0.5;
-        const act1_rect = Rect.xywh(r.right - meta_reserve - btn_size - 2.0, btn_y, btn_size, btn_size);
-        const act2_rect = Rect.xywh(act1_rect.left - btn_size - 3.0, btn_y, btn_size, btn_size);
+        const act1_rect = Rect.xywh(r.right - meta_reserve - act1_w - 2.0, btn_y, act1_w, btn_size);
+        const act2_rect = Rect.xywh(act1_rect.left - act2_w - 4.0, btn_y, act2_w, btn_size);
 
         var res = ListItemResult{};
         if (need_action_geom) {
@@ -3517,49 +4697,84 @@ pub const Context = struct {
                 res.secondary_action_clicked = self.trackInteraction(act2_wid, act2_rect, r);
             }
         }
-        const over_actions = need_action_geom and
+        const over_actions = need_action_geom and (self.active_id != resolved.wid) and
             ((has_act1 and self.isHovered(act1_rect)) or (has_act2 and self.isHovered(act2_rect)));
         if (!res.action_clicked and !res.secondary_action_clicked and !over_actions) {
             res.clicked = self.trackInteraction(resolved.wid, r, r);
             if (self.pass == .input and self.right_mouse_pressed and row_hovered) {
                 res.right_clicked = true;
                 self.markDirty(r);
+                if (self.reconciler != null) self.notifyStateChanged();
             }
+        }
+
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                resolved.wid,
+                r,
+                reconciler_mod.hashValueFields(.{
+                    opts.selected,
+                    self.hot_id == resolved.wid,
+                    self.hot_id == act1_wid,
+                    self.hot_id == act2_wid,
+                    self.isTouchMode(),
+                    opts.indent_level,
+                    opts.meta_color,
+                    opts.icon_color,
+                    opts.icon_bg,
+                    opts.text_color,
+                    opts.mono_label,
+                    resolved.display,
+                    opts.meta,
+                    opts.icon_text,
+                    opts.action_label,
+                    opts.secondary_action_label,
+                    self.theme.accent,
+                }),
+            );
         }
 
         if (should_paint) {
             const hovered = (self.hot_id == resolved.wid or self.hot_id == act1_wid or self.hot_id == act2_wid);
             if (opts.selected or hovered) {
                 self.paint.setStyle(.fill);
-                self.paint.setColor(if (opts.selected) Color.argb(55, 56, 139, 253) else self.theme.control_bg);
-                self.canvas.drawRoundRect(r, 5.0, 5.0, self.paint);
+                self.paint.setColor(if (opts.selected) Color.rgb(55, 56, 57) else Color.rgb(42, 45, 46));
+                self.canvas.drawRoundRect(r, 4.0, 4.0, self.paint);
+                if (opts.selected) {
+                    self.paint.setStyle(.stroke);
+                    self.paint.setStrokeWidth(1.0);
+                    self.paint.setColor(self.theme.accent);
+                    self.canvas.drawRoundRect(Rect.ltrb(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), 4.0, 4.0, self.paint);
+                }
             }
 
-            tree_view_mod.drawTreeIndentGuides(self, r, opts.indent_level, 9.0, 13.0);
+            tree_view_mod.drawTreeIndentGuides(self, r, opts.indent_level, 11.0, 14.0);
 
-            var text_x = r.left + indent_px + 10.0;
             const baseline_y = r.top + opts.height * 0.68;
 
             if (opts.icon_text.len > 0) {
-                const icon_tw = self.measureTextCached(self.font_mono, opts.icon_text);
-                const badge_w = @max(14.0, icon_tw + 6.0);
                 if (opts.icon_bg) |ibg| {
-                    const badge_r = Rect.xywh(r.left + indent_px + 8.0, r.top + (opts.height - 14.0) * 0.5, badge_w, 14.0);
+                    const badge_w = @max(14.0, icon_tw + 6.0);
+                    const badge_r = Rect.xywh(r.left + indent_px + 6.0, r.top + (opts.height - 14.0) * 0.5, badge_w, 14.0);
                     self.paint.setStyle(.fill);
                     self.paint.setColor(ibg);
                     self.canvas.drawRoundRect(badge_r, 3.0, 3.0, self.paint);
+                    self.paint.setColor(opts.icon_color orelse self.theme.accent_hover);
+                    self.drawTextCached(self.font_mono, opts.icon_text, badge_r.left + (badge_w - icon_tw) * 0.5, baseline_y - 0.5);
+                } else {
+                    const slot_w = @max(13.0, icon_tw);
+                    const icon_x = r.left + indent_px + 6.0 + (slot_w - icon_tw) * 0.5;
+                    self.paint.setStyle(.fill);
+                    self.paint.setColor(opts.icon_color orelse self.theme.accent_hover);
+                    self.drawTextCached(self.font_mono, opts.icon_text, icon_x, baseline_y - 0.5);
                 }
-                self.paint.setStyle(.fill);
-                self.paint.setColor(opts.icon_color orelse self.theme.accent_hover);
-                self.drawTextCached(self.font_mono, opts.icon_text, r.left + indent_px + 8.0 + (badge_w - icon_tw) * 0.5, baseline_y - 0.5);
-                text_x = r.left + indent_px + 8.0 + badge_w + 6.0;
             }
 
-            const label_font = if (opts.mono_label) self.font_mono else self.font_body;
-            const text_max_right = if (hovered and (has_act1 or has_act2))
-                (if (has_act2) act2_rect.left else act1_rect.left) - 4.0
+            const show_actions = (hovered or (self.isTouchMode() and opts.selected)) and (has_act1 or has_act2);
+            const text_max_right = if (show_actions)
+                (if (has_act2) act2_rect.left else act1_rect.left) - 6.0
             else if (show_meta)
-                r.right - meta_reserve - 2.0
+                r.right - meta_reserve - 6.0
             else
                 r.right - 6.0;
 
@@ -3568,39 +4783,43 @@ pub const Context = struct {
                 defer self.canvas.restoreToCount(save_txt);
                 self.canvas.clipRect(Rect.ltrb(text_x, r.top, text_max_right, r.bottom), .intersect, false);
                 self.paint.setStyle(.fill);
-                self.paint.setColor(if (opts.selected) self.theme.text_primary else Color.rgb(201, 209, 217));
-                self.drawTextCached(label_font, resolved.display, text_x, baseline_y);
+                self.paint.setColor(opts.text_color orelse (if (opts.selected) self.theme.text_primary else Color.rgb(204, 206, 210)));
+                const disp_lbl = elideTextToWidth(self, label_font, resolved.display, text_max_right - text_x);
+                self.drawTextCached(label_font, disp_lbl, text_x, baseline_y);
             }
 
-            if (hovered and (has_act1 or has_act2)) {
+            if (show_actions) {
                 if (has_act2) {
                     const a2_hov = (self.hot_id == act2_wid);
                     self.paint.setStyle(.fill);
-                    self.paint.setColor(if (a2_hov) Color.argb(120, 100, 116, 139) else Color.argb(65, 51, 65, 85));
+                    self.paint.setColor(if (a2_hov) self.theme.control_hover else self.theme.control_bg);
                     self.canvas.drawRoundRect(act2_rect, 3.5, 3.5, self.paint);
-                    const tw2 = self.measureTextCached(self.font_mono, opts.secondary_action_label);
                     self.paint.setColor(if (a2_hov) self.theme.text_primary else self.theme.text_muted);
-                    self.drawTextCached(self.font_mono, opts.secondary_action_label, act2_rect.left + (btn_size - tw2) * 0.5, baseline_y - 0.5);
+                    self.drawTextCached(self.font_mono, opts.secondary_action_label, act2_rect.left + (act2_w - act2_tw) * 0.5, baseline_y - 0.5);
                 }
                 if (has_act1) {
                     const a1_hov = (self.hot_id == act1_wid);
                     self.paint.setStyle(.fill);
-                    self.paint.setColor(if (a1_hov) Color.argb(120, 100, 116, 139) else Color.argb(65, 51, 65, 85));
+                    self.paint.setColor(if (a1_hov) self.theme.control_hover else self.theme.control_bg);
                     self.canvas.drawRoundRect(act1_rect, 3.5, 3.5, self.paint);
-                    const tw1 = self.measureTextCached(self.font_mono, opts.action_label);
                     self.paint.setColor(if (a1_hov) self.theme.text_primary else self.theme.text_muted);
-                    self.drawTextCached(self.font_mono, opts.action_label, act1_rect.left + (btn_size - tw1) * 0.5, baseline_y - 0.5);
+                    self.drawTextCached(self.font_mono, opts.action_label, act1_rect.left + (act1_w - act1_tw) * 0.5, baseline_y - 0.5);
                 }
             }
 
             if (show_meta) {
                 self.paint.setColor(opts.meta_color orelse self.theme.text_muted);
-                self.drawTextCached(self.font_mono, opts.meta, r.right - raw_meta_w - 8.0, baseline_y - 0.5);
+                self.drawTextCached(self.font_mono, display_meta, r.right - disp_meta_w - 8.0, baseline_y - 0.5);
             }
         }
 
         if (res.clicked or res.action_clicked or res.secondary_action_clicked) {
-            self.invalidateWindow();
+            if (self.reconciler != null) {
+                self.notifyStateChanged();
+                self.markDirty(r);
+            } else {
+                self.invalidateWindow();
+            }
         }
         return res;
     }
@@ -3627,7 +4846,7 @@ pub const Context = struct {
         meta: []const u8,
     ) TreeFolderResult {
         const resolved = self.resolveIdAndLabel(raw_label);
-        const h: f32 = 24.0;
+        const h: f32 = if (self.isTouchMode()) 30.0 else 22.0;
         const r = self.nextRect(0, h);
         const clicked = self.trackInteraction(resolved.wid, r, r);
         var right_clicked = false;
@@ -3635,10 +4854,33 @@ pub const Context = struct {
         if (self.pass == .input) {
             if (clicked) {
                 expanded.* = !expanded.*;
-                self.invalidateWindow();
+                if (self.reconciler != null) {
+                    self.notifyStateChanged();
+                    self.markDirty(r);
+                } else {
+                    self.requestNextFrame();
+                }
             } else if (self.right_mouse_pressed and self.isHovered(r)) {
                 right_clicked = true;
                 self.markDirty(r);
+                if (self.reconciler != null) self.notifyStateChanged();
+            }
+
+            if (self.reconciler != null) {
+                self.recordReconcilerWidget(
+                    resolved.wid,
+                    r,
+                    reconciler_mod.hashValueFields(.{
+                        expanded.*,
+                        self.hot_id == resolved.wid,
+                        indent_level,
+                        meta,
+                        resolved.display,
+                        self.isTouchMode(),
+                        self.theme.text_primary,
+                        self.theme.text_muted,
+                    }),
+                );
             }
         }
 
@@ -3646,28 +4888,25 @@ pub const Context = struct {
             const hovered = (self.hot_id == resolved.wid);
             if (hovered) {
                 self.paint.setStyle(.fill);
-                self.paint.setColor(self.theme.control_bg);
-                self.canvas.drawRoundRect(r, 5.0, 5.0, self.paint);
+                self.paint.setColor(Color.rgb(42, 45, 46));
+                self.canvas.drawRoundRect(r, 4.0, 4.0, self.paint);
             }
 
-            const indent_px: f32 = @as(f32, @floatFromInt(indent_level)) * 13.0;
-            tree_view_mod.drawTreeIndentGuides(self, r, indent_level, 9.0, 13.0);
+            const indent_px: f32 = @as(f32, @floatFromInt(indent_level)) * 14.0;
+            tree_view_mod.drawTreeIndentGuides(self, r, indent_level, 11.0, 14.0);
 
-            const chev_r = Rect.xywh(r.left + indent_px + 2.0, r.top + 4.0, 14.0, 16.0);
+            const chev_r = Rect.xywh(r.left + indent_px + 4.0, r.top + (h - 16.0) * 0.5, 14.0, 16.0);
             self.drawIcon(
                 if (expanded.*) .chevron_down else .chevron_right,
                 chev_r,
                 if (hovered) self.theme.text_primary else self.theme.text_muted,
             );
 
-            const folder_r = Rect.xywh(r.left + indent_px + 17.0, r.top + 4.0, 16.0, 16.0);
-            const folder_col = if (expanded.*) Color.rgb(96, 165, 250) else Color.rgb(148, 163, 184);
-            self.drawIcon(if (expanded.*) .folder_open else .folder, folder_r, folder_col);
-
             const baseline_y = r.top + h * 0.68;
-            const text_x = r.left + indent_px + 36.0;
-            const mw = if (meta.len > 0) self.measureTextCached(self.font_mono, meta) else 0.0;
-            const show_meta = (meta.len > 0 and r.left + indent_px + 80.0 + mw < r.right - 6.0);
+            const text_x = r.left + indent_px + 20.0;
+            const is_dot_meta = std.mem.eql(u8, meta, "•");
+            const mw = if (meta.len > 0 and !is_dot_meta) self.measureTextCached(self.font_mono, meta) else if (is_dot_meta) @as(f32, 8.0) else 0.0;
+            const show_meta = (meta.len > 0 and r.left + indent_px + 60.0 + mw < r.right - 6.0);
             const text_max_right = if (show_meta) r.right - mw - 12.0 else r.right - 6.0;
 
             if (text_max_right > text_x) {
@@ -3675,14 +4914,19 @@ pub const Context = struct {
                 defer self.canvas.restoreToCount(save_txt);
                 self.canvas.clipRect(Rect.ltrb(text_x, r.top, text_max_right, r.bottom), .intersect, false);
                 self.paint.setStyle(.fill);
-                self.paint.setColor(if (hovered or expanded.*) self.theme.text_primary else Color.rgb(201, 209, 217));
+                self.paint.setColor(if (hovered or expanded.*) self.theme.text_primary else Color.rgb(204, 206, 210));
                 self.drawTextCached(self.font_body, resolved.display, text_x, baseline_y);
             }
 
             if (show_meta) {
                 self.paint.setStyle(.fill);
-                self.paint.setColor(self.theme.text_muted);
-                self.drawTextCached(self.font_mono, meta, r.right - mw - 8.0, baseline_y - 0.5);
+                if (is_dot_meta) {
+                    self.paint.setColor(Color.rgb(215, 165, 90));
+                    self.canvas.drawCircle(r.right - 10.0, (r.top + r.bottom) * 0.5, 2.2, self.paint);
+                } else {
+                    self.paint.setColor(self.theme.text_muted);
+                    self.drawTextCached(self.font_mono, meta, r.right - mw - 8.0, baseline_y - 0.5);
+                }
             }
         }
 
@@ -3692,6 +4936,13 @@ pub const Context = struct {
     /// Renders a breadcrumb bar with `>` segment separators and a bottom border line.
     pub fn breadcrumbs(self: *Context, crumb_text: []const u8) void {
         const r = self.nextRect(0, 24.0);
+        if (self.pass == .input and self.reconciler != null) {
+            self.recordReconcilerWidget(
+                self.structuralAutoWid(0xB8EA_DC80),
+                r,
+                hashValueFields(.{crumb_text}),
+            );
+        }
         if (!self.shouldPaint(r)) return;
 
         const save_count = self.canvas.save();
@@ -3934,6 +5185,47 @@ pub const Context = struct {
                     return .{ .handled = true, .changed = ch, .visual_dirty = ch };
                 }
             },
+            .key_e => {
+                if (kev.ctrl and !kev.cmd and !kev.alt and !kev.shift) {
+                    const line_end = std.mem.indexOfScalarPos(u8, s, cur, '\n') orelse s.len;
+                    st.cursor = @intCast(line_end);
+                    st.anchor = st.cursor;
+                    return .{ .handled = true, .changed = false, .visual_dirty = true };
+                }
+            },
+            .key_u => {
+                if (kev.ctrl and !kev.cmd and !kev.alt and !kev.shift) {
+                    const line_start = if (std.mem.lastIndexOfScalar(u8, s[0..cur], '\n')) |nl| nl + 1 else 0;
+                    if (cur > line_start) {
+                        st.saveUndo(buf, len.*);
+                        const ch = st.deleteRange(buf, len, line_start, cur);
+                        return .{ .handled = true, .changed = ch, .visual_dirty = ch };
+                    }
+                    return .{ .handled = true, .changed = false, .visual_dirty = false };
+                }
+            },
+            .key_k => {
+                if (kev.ctrl and !kev.cmd and !kev.alt and !kev.shift) {
+                    const line_end = std.mem.indexOfScalarPos(u8, s, cur, '\n') orelse s.len;
+                    if (line_end > cur) {
+                        st.saveUndo(buf, len.*);
+                        const ch = st.deleteRange(buf, len, cur, line_end);
+                        return .{ .handled = true, .changed = ch, .visual_dirty = ch };
+                    }
+                    return .{ .handled = true, .changed = false, .visual_dirty = false };
+                }
+            },
+            .key_w => {
+                if (kev.ctrl and !kev.cmd and !kev.alt and !kev.shift) {
+                    if (cur > 0) {
+                        st.saveUndo(buf, len.*);
+                        const target = code_editor_mod.prevWordBoundary(s, cur);
+                        const ch = st.deleteRange(buf, len, target, cur);
+                        return .{ .handled = true, .changed = ch, .visual_dirty = ch };
+                    }
+                    return .{ .handled = true, .changed = false, .visual_dirty = false };
+                }
+            },
             .left => {
                 if (!kev.shift and st.hasSelection() and !kev.cmd and !kev.alt) {
                     const target: u32 = @intCast(st.selStart());
@@ -4041,27 +5333,39 @@ pub const Context = struct {
         const pad_x: f32 = opts.pad_x orelse (if (opts.borderless) 2.0 else 9.0);
         const text_font = if (opts.use_body_font) self.font_body else self.font_mono;
         const clamped_len = @min(len.*, buf.len);
+        const prefix_w: f32 = if (opts.prefix.len > 0) self.measureTextCached(text_font, opts.prefix) + 6.0 else 0.0;
+        const content_left = r.left + pad_x + prefix_w;
 
         if (self.pass == .input) {
-            st.syncExternalLen(clamped_len);
+            st.syncExternalContent(buf[0..clamped_len]);
             if (self.select_all_wid == resolved.wid) {
                 self.select_all_wid = 0;
                 st.selectAll(clamped_len);
                 self.markDirty(r);
-                self.invalidateWindow();
+                if (self.reconciler != null) self.notifyStateChanged() else self.invalidateWindow();
             }
             const hovered = self.isHovered(r);
             if (hovered) {
                 self.hot_id = resolved.wid;
                 self.setCursor(.ibeam);
             }
+            if (st.ctx_menu_open) {
+                const cm = self.handleTextInputContextMenu(resolved.wid, st, buf, len, false, false);
+                if (cm.changed) res.changed = true;
+                if (cm.visual_dirty or cm.changed) {
+                    self.markDirty(r);
+                    if (self.reconciler != null) self.notifyStateChanged() else self.invalidateWindow();
+                }
+            }
+
             if (self.mouse_pressed and hovered) {
                 self.focused_id = resolved.wid;
                 self.active_id = resolved.wid;
                 res.focused = true;
+                self.requestSoftKeyboard(true);
 
                 const slice = buf[0..@min(len.*, buf.len)];
-                const rel_x = @max(0.0, (self.mouse_x - (r.left + pad_x)) + st.scroll_x);
+                const rel_x = @max(0.0, (self.mouse_x - content_left) + st.scroll_x);
                 const hit_off = code_editor_mod.findColumnAtX(self, text_font, slice, rel_x);
 
                 if (self.mouse_click_count >= 3) {
@@ -4076,6 +5380,8 @@ pub const Context = struct {
                     st.drag_mode = 2;
                     st.drag_origin_start = @intCast(wr.start);
                     st.drag_origin_end = @intCast(wr.end);
+                } else if (self.isTouchMode() and !self.mouse_shift and st.hasSelection() and hit_off >= st.selStart() and hit_off <= st.selEnd()) {
+                    st.drag_mode = 0;
                 } else {
                     st.cursor = @intCast(hit_off);
                     if (!self.mouse_shift) {
@@ -4084,10 +5390,10 @@ pub const Context = struct {
                     st.drag_mode = 1;
                 }
                 self.markDirty(r);
-                self.invalidateWindow();
-            } else if (self.mouse_down and self.active_id == resolved.wid and !self.mouse_pressed) {
+                if (self.reconciler != null) self.notifyStateChanged() else self.invalidateWindow();
+            } else if (self.mouse_down and self.active_id == resolved.wid and !self.mouse_pressed and st.drag_mode >= 1 and (!self.touch_panning or st.drag_mode >= 2)) {
                 const slice = buf[0..@min(len.*, buf.len)];
-                const rel_x = @max(0.0, (self.mouse_x - (r.left + pad_x)) + st.scroll_x);
+                const rel_x = @max(0.0, (self.mouse_x - content_left) + st.scroll_x);
                 const drag_off = code_editor_mod.findColumnAtX(self, text_font, slice, rel_x);
                 const prev_cur = st.cursor;
                 const prev_anc = st.anchor;
@@ -4108,10 +5414,19 @@ pub const Context = struct {
                 }
                 if (st.cursor != prev_cur or st.anchor != prev_anc) {
                     self.markDirty(r);
-                    self.invalidateWindow();
+                    if (self.reconciler != null) self.notifyStateChanged() else self.invalidateWindow();
                 }
             }
             if (self.mouse_released and self.active_id == resolved.wid) {
+                if (self.isTouchMode() and !self.touch_panning and !st.ctx_menu_open and st.drag_mode == 0 and hovered) {
+                    const slice = buf[0..@min(len.*, buf.len)];
+                    const rel_x = @max(0.0, (self.mouse_x - content_left) + st.scroll_x);
+                    const tap_off = code_editor_mod.findColumnAtX(self, text_font, slice, rel_x);
+                    st.cursor = @intCast(tap_off);
+                    st.anchor = @intCast(tap_off);
+                    self.markDirty(r);
+                    if (self.reconciler != null) self.notifyStateChanged() else self.invalidateWindow();
+                }
                 self.active_id = 0;
                 st.drag_mode = 0;
             }
@@ -4120,28 +5435,20 @@ pub const Context = struct {
                 self.focused_id = resolved.wid;
                 res.focused = true;
                 res.right_clicked = true;
+                self.requestSoftKeyboard(true);
                 st.ctx_menu_open = true;
-                st.ctx_menu_opened_this_frame = true;
+                st.ctx_menu_opened_this_frame = false;
                 st.ctx_menu_x = self.mouse_x;
                 st.ctx_menu_y = self.mouse_y;
                 const slice = buf[0..@min(len.*, buf.len)];
-                const rel_x = @max(0.0, (self.mouse_x - (r.left + pad_x)) + st.scroll_x);
+                const rel_x = @max(0.0, (self.mouse_x - content_left) + st.scroll_x);
                 const hit_off = code_editor_mod.findColumnAtX(self, text_font, slice, rel_x);
                 if (!st.hasSelection() or hit_off < st.selStart() or hit_off > st.selEnd()) {
                     st.cursor = @intCast(hit_off);
                     st.anchor = @intCast(hit_off);
                 }
                 self.markDirty(r);
-                self.invalidateWindow();
-            }
-
-            if (st.ctx_menu_open) {
-                const cm = self.handleTextInputContextMenu(resolved.wid, st, buf, len, false, false);
-                if (cm.changed) res.changed = true;
-                if (cm.visual_dirty or cm.changed) {
-                    self.markDirty(r);
-                    self.invalidateWindow();
-                }
+                if (self.reconciler != null) self.notifyStateChanged() else self.invalidateWindow();
             }
 
             if (self.focused_id == resolved.wid) {
@@ -4198,7 +5505,7 @@ pub const Context = struct {
                 const slice = buf[0..@min(len.*, buf.len)];
                 const cur_clamped = @min(@as(usize, st.cursor), slice.len);
                 const caret_px = if (cur_clamped > 0) self.measureTextCached(text_font, slice[0..cur_clamped]) else 0.0;
-                const avail_w = @max(16.0, (r.right - r.left) - pad_x * 2.0 - 4.0);
+                const avail_w = @max(16.0, (r.right - content_left) - pad_x - 4.0);
                 if (caret_px - st.scroll_x > avail_w) {
                     st.scroll_x = caret_px - avail_w;
                 } else if (caret_px < st.scroll_x) {
@@ -4213,21 +5520,55 @@ pub const Context = struct {
                     res.arrow_up or res.arrow_down or res.tab_pressed or visual_dirty)
                 {
                     self.markDirty(r);
+                    if (self.reconciler != null) self.notifyStateChanged();
                 }
+            }
+            if (self.reconciler != null) {
+                self.recordReconcilerWidget(
+                    resolved.wid,
+                    r,
+                    hashValueFields(.{
+                        buf[0..@min(len.*, buf.len)],
+                        placeholder,
+                        opts.prefix,
+                        st.cursor,
+                        st.anchor,
+                        st.scroll_x,
+                        opts.borderless,
+                        opts.use_body_font,
+                        self.focused_id == resolved.wid,
+                        self.hot_id == resolved.wid,
+                    }),
+                );
             }
         }
 
-        if (self.pass == .paint and self.select_all_wid == resolved.wid) {
-            st.syncExternalLen(clamped_len);
-            st.selectAll(clamped_len);
-            self.select_all_wid = 0;
+        if (self.pass == .paint) {
+            const slice_paint = buf[0..@min(len.*, buf.len)];
+            st.syncExternalContent(slice_paint);
+            if (self.select_all_wid == resolved.wid) {
+                st.selectAll(slice_paint.len);
+                self.select_all_wid = 0;
+            }
+            const cur_clamped = @min(@as(usize, st.cursor), slice_paint.len);
+            const caret_px = if (cur_clamped > 0) self.measureTextCached(text_font, slice_paint[0..cur_clamped]) else 0.0;
+            const avail_w = @max(16.0, (r.right - content_left) - pad_x - 4.0);
+            if (caret_px - st.scroll_x > avail_w) {
+                st.scroll_x = caret_px - avail_w;
+            } else if (caret_px < st.scroll_x) {
+                st.scroll_x = @max(0.0, caret_px - 12.0);
+            }
+            const total_px = if (slice_paint.len > 0) self.measureTextCached(text_font, slice_paint) else 0.0;
+            if (total_px <= avail_w) {
+                st.scroll_x = 0.0;
+            }
         }
 
         if (self.shouldPaint(r)) {
             const is_focused = (self.focused_id == resolved.wid);
             if (!opts.borderless) {
                 self.paint.setStyle(.fill);
-                self.paint.setColor(Color.rgb(13, 17, 24));
+                self.paint.setColor(self.theme.bg_canvas);
                 self.canvas.drawRoundRect(r, 6.0, 6.0, self.paint);
 
                 self.paint.setStyle(.stroke);
@@ -4243,7 +5584,13 @@ pub const Context = struct {
             self.paint.setStyle(.fill);
             const slice = buf[0..@min(len.*, buf.len)];
             const baseline_y = r.top + opts.h * 0.68;
-            const text_x = r.left + pad_x - st.scroll_x;
+            const text_x = content_left - st.scroll_x;
+
+            if (opts.prefix.len > 0) {
+                self.paint.setColor(if (is_focused) self.theme.accent else self.theme.text_muted);
+                self.drawTextCached(text_font, opts.prefix, r.left + pad_x, baseline_y);
+                self.canvas.clipRect(Rect.ltrb(content_left - 1.0, r.top, r.right, r.bottom), .intersect, false);
+            }
 
             if (is_focused and st.hasSelection() and slice.len > 0) {
                 const s_start = @min(st.selStart(), slice.len);
@@ -4253,7 +5600,7 @@ pub const Context = struct {
                     const x1 = text_x + self.measureTextCached(text_font, slice[0..s_end]);
                     const sel_y = r.top + (opts.h - 18.0) * 0.5;
                     self.paint.setColor(Color.argb(95, 56, 139, 253));
-                    self.canvas.drawRoundRect(Rect.xywh(x0, sel_y, @max(2.0, x1 - x0), 18.0), 3.0, 3.0, self.paint);
+                    self.canvas.drawRect(Rect.xywh(x0, @round(sel_y), @max(2.0, x1 - x0), 18.0), self.paint);
                 }
             }
 
@@ -4261,14 +5608,16 @@ pub const Context = struct {
                 self.paint.setColor(self.theme.text_primary);
                 self.drawTextCached(text_font, slice, text_x, baseline_y);
             } else if (placeholder.len > 0) {
-                self.paint.setColor(if (opts.borderless) Color.rgb(110, 118, 129) else self.theme.text_muted);
-                self.drawTextCached(self.font_body, placeholder, r.left + pad_x, baseline_y);
+                self.paint.setColor(self.theme.text_muted);
+                self.drawTextCached(self.font_body, placeholder, content_left, baseline_y);
             }
 
             if (is_focused) {
                 const cur_clamped = @min(@as(usize, st.cursor), slice.len);
                 const text_w = if (cur_clamped > 0) self.measureTextCached(text_font, slice[0..cur_clamped]) else 0.0;
-                const caret_x = std.math.clamp(text_x + 0.5 + text_w, r.left + 2.0, r.right - 4.0);
+                const min_caret_x = @min(content_left, @max(r.left + 2.0, r.right - 4.0));
+                const max_caret_x = @max(min_caret_x, r.right - 4.0);
+                const caret_x = std.math.clamp(text_x + 0.5 + text_w, min_caret_x, max_caret_x);
                 const caret_y = r.top + (opts.h - 16.0) * 0.5;
                 if (self.platform_ctx) |pctx| {
                     pctx.ime_cursor_x = caret_x;
@@ -4479,7 +5828,7 @@ pub const Context = struct {
                 self.select_all_wid = 0;
                 st.selectAll(clamped_len);
                 self.markDirty(r);
-                self.invalidateWindow();
+                if (self.reconciler != null) self.notifyStateChanged() else self.invalidateWindow();
             }
             const hovered = self.isHovered(r);
             if (hovered) {
@@ -4487,20 +5836,50 @@ pub const Context = struct {
                 self.setCursor(.ibeam);
             }
 
+            var scrolled_by_pointer = false;
             if (hovered and @abs(self.scroll_dy) > 0.1) {
                 const slice = buf[0..@min(len.*, buf.len)];
                 const vline_count = self.computeWrappedLines(slice, text_font, max_line_w, &vlines);
                 if (vline_count > max_vis_lines) {
                     const max_scroll = vline_count - max_vis_lines;
-                    const step: i32 = if (self.scroll_dy < 0) 1 else -1;
-                    const cur_s: i32 = @intCast(@min(@as(usize, st.scroll_line), max_scroll));
-                    const next_s: usize = @intCast(std.math.clamp(cur_s + step, 0, @as(i32, @intCast(max_scroll))));
-                    if (next_s != st.scroll_line) {
-                        st.scroll_line = @intCast(next_s);
-                        self.markDirty(r);
-                        self.invalidateWindow();
+                    if (self.isTouchMode()) {
+                        st.scroll_accum_y += self.scroll_dy;
+                        const whole_lines: isize = @intFromFloat(@trunc(st.scroll_accum_y / @max(1.0, line_h)));
+                        if (whole_lines != 0) {
+                            st.scroll_accum_y -= @as(f32, @floatFromInt(whole_lines)) * @max(1.0, line_h);
+                            const cur_s: isize = @intCast(@min(@as(usize, st.scroll_line), max_scroll));
+                            const next_s: usize = @intCast(std.math.clamp(cur_s - whole_lines, 0, @as(i32, @intCast(max_scroll))));
+                            if (next_s != st.scroll_line) {
+                                st.scroll_line = @intCast(next_s);
+                                self.markDirty(r);
+                                if (self.reconciler != null) self.notifyStateChanged() else self.invalidateWindow();
+                            }
+                            if (next_s == 0 or next_s == max_scroll) {
+                                st.scroll_accum_y = 0.0;
+                            }
+                        }
+                    } else {
+                        const step: i32 = if (self.scroll_dy < 0) 1 else -1;
+                        const cur_s: i32 = @intCast(@min(@as(usize, st.scroll_line), max_scroll));
+                        const next_s: usize = @intCast(std.math.clamp(cur_s + step, 0, @as(i32, @intCast(max_scroll))));
+                        if (next_s != st.scroll_line) {
+                            st.scroll_line = @intCast(next_s);
+                            self.markDirty(r);
+                            if (self.reconciler != null) self.notifyStateChanged() else self.invalidateWindow();
+                        }
                     }
+                    scrolled_by_pointer = true;
                     self.scroll_dy = 0;
+                }
+            }
+
+            if (st.ctx_menu_open) {
+                const cm = self.handleTextInputContextMenu(resolved.wid, st, buf, len, true, opts.allow_image_paste);
+                if (cm.pasted_image) |img| res.pasted_image = img;
+                if (cm.changed) res.changed = true;
+                if (cm.visual_dirty or cm.changed) {
+                    self.markDirty(r);
+                    if (self.reconciler != null) self.notifyStateChanged() else self.invalidateWindow();
                 }
             }
 
@@ -4508,6 +5887,7 @@ pub const Context = struct {
                 self.focused_id = resolved.wid;
                 self.active_id = resolved.wid;
                 res.focused = true;
+                self.requestSoftKeyboard(true);
 
                 const slice = buf[0..@min(len.*, buf.len)];
                 const vline_count = self.computeWrappedLines(slice, text_font, max_line_w, &vlines);
@@ -4534,6 +5914,8 @@ pub const Context = struct {
                     st.drag_mode = 2;
                     st.drag_origin_start = @intCast(wr.start);
                     st.drag_origin_end = @intCast(wr.end);
+                } else if (self.isTouchMode() and !self.mouse_shift and st.hasSelection() and hit_off >= st.selStart() and hit_off <= st.selEnd()) {
+                    st.drag_mode = 0;
                 } else {
                     st.cursor = @intCast(hit_off);
                     if (!self.mouse_shift) {
@@ -4542,8 +5924,8 @@ pub const Context = struct {
                     st.drag_mode = 1;
                 }
                 self.markDirty(r);
-                self.invalidateWindow();
-            } else if (self.mouse_down and self.active_id == resolved.wid and !self.mouse_pressed) {
+                if (self.reconciler != null) self.notifyStateChanged() else self.invalidateWindow();
+            } else if (self.mouse_down and self.active_id == resolved.wid and !self.mouse_pressed and st.drag_mode >= 1 and (!self.isTouchMode() or !self.touch_panning or st.drag_mode >= 2)) {
                 const slice = buf[0..@min(len.*, buf.len)];
                 const vline_count = self.computeWrappedLines(slice, text_font, max_line_w, &vlines);
                 const max_scroll = if (vline_count > max_vis_lines) vline_count - max_vis_lines else 0;
@@ -4580,10 +5962,26 @@ pub const Context = struct {
                 }
                 if (st.cursor != prev_cur or st.anchor != prev_anc) {
                     self.markDirty(r);
-                    self.invalidateWindow();
+                    if (self.reconciler != null) self.notifyStateChanged() else self.invalidateWindow();
                 }
             }
             if (self.mouse_released and self.active_id == resolved.wid) {
+                if (self.isTouchMode() and !self.touch_panning and !st.ctx_menu_open and st.drag_mode == 0 and hovered) {
+                    const slice = buf[0..@min(len.*, buf.len)];
+                    const vline_count = self.computeWrappedLines(slice, text_font, max_line_w, &vlines);
+                    const max_scroll = if (vline_count > max_vis_lines) vline_count - max_vis_lines else 0;
+                    const start_line = @min(@as(usize, st.scroll_line), max_scroll);
+                    const rel_y = @max(0.0, self.mouse_y - (r.top + pad_y));
+                    const clicked_vis: usize = @intFromFloat(@floor(rel_y / line_h));
+                    const target_vi = @min(start_line + clicked_vis, vline_count - 1);
+                    const vl = vlines[target_vi];
+                    const rel_x = @max(0.0, self.mouse_x - (r.left + pad_x));
+                    const tap_off = vl.start + code_editor_mod.findColumnAtX(self, text_font, slice[vl.start..vl.end], rel_x);
+                    st.cursor = @intCast(tap_off);
+                    st.anchor = @intCast(tap_off);
+                    self.markDirty(r);
+                    if (self.reconciler != null) self.notifyStateChanged() else self.invalidateWindow();
+                }
                 self.active_id = 0;
                 st.drag_mode = 0;
             }
@@ -4592,8 +5990,9 @@ pub const Context = struct {
                 self.focused_id = resolved.wid;
                 res.focused = true;
                 res.right_clicked = true;
+                self.requestSoftKeyboard(true);
                 st.ctx_menu_open = true;
-                st.ctx_menu_opened_this_frame = true;
+                st.ctx_menu_opened_this_frame = false;
                 st.ctx_menu_x = self.mouse_x;
                 st.ctx_menu_y = self.mouse_y;
                 const slice = buf[0..@min(len.*, buf.len)];
@@ -4611,20 +6010,10 @@ pub const Context = struct {
                     st.anchor = @intCast(hit_off);
                 }
                 self.markDirty(r);
-                self.invalidateWindow();
+                if (self.reconciler != null) self.notifyStateChanged() else self.invalidateWindow();
             }
 
-            if (st.ctx_menu_open) {
-                const cm = self.handleTextInputContextMenu(resolved.wid, st, buf, len, true, opts.allow_image_paste);
-                if (cm.pasted_image) |img| res.pasted_image = img;
-                if (cm.changed) res.changed = true;
-                if (cm.visual_dirty or cm.changed) {
-                    self.markDirty(r);
-                    self.invalidateWindow();
-                }
-            }
-
-            if (self.focused_id == resolved.wid) {
+            if (self.focused_id == resolved.wid and !scrolled_by_pointer) {
                 // Keep active caret visual line scrolled into view
                 const slice = buf[0..@min(len.*, buf.len)];
                 const vline_count = self.computeWrappedLines(slice, text_font, max_line_w, &vlines);
@@ -4642,7 +6031,26 @@ pub const Context = struct {
                     res.arrow_up or res.arrow_down or res.tab_pressed or visual_dirty)
                 {
                     self.markDirty(r);
+                    if (self.reconciler != null) self.notifyStateChanged();
                 }
+            }
+            if (self.reconciler != null) {
+                const eff_ph = if (placeholder.len > 0) placeholder else opts.placeholder;
+                self.recordReconcilerWidget(
+                    resolved.wid,
+                    r,
+                    hashValueFields(.{
+                        buf[0..@min(len.*, buf.len)],
+                        eff_ph,
+                        st.cursor,
+                        st.anchor,
+                        st.scroll_line,
+                        opts.borderless,
+                        opts.use_body_font,
+                        self.focused_id == resolved.wid,
+                        self.hot_id == resolved.wid,
+                    }),
+                );
             }
         }
 
@@ -4656,7 +6064,7 @@ pub const Context = struct {
             const is_focused = (self.focused_id == resolved.wid);
             if (!opts.borderless) {
                 self.paint.setStyle(.fill);
-                self.paint.setColor(Color.rgb(13, 17, 24));
+                self.paint.setColor(self.theme.bg_canvas);
                 self.canvas.drawRoundRect(r, 6.0, 6.0, self.paint);
 
                 self.paint.setStyle(.stroke);
@@ -4676,7 +6084,7 @@ pub const Context = struct {
 
             if (slice.len == 0) {
                 if (eff_placeholder.len > 0) {
-                    self.paint.setColor(if (opts.borderless) Color.rgb(110, 118, 129) else self.theme.text_muted);
+                    self.paint.setColor(self.theme.text_muted);
                     self.drawTextCached(self.font_body, eff_placeholder, r.left + pad_x, first_baseline_y);
                 }
                 if (is_focused) {
@@ -4715,7 +6123,7 @@ pub const Context = struct {
                             var x1 = r.left + pad_x + (if (s1 > 0) self.measureTextCached(text_font, line_str[0..s1]) else 0.0);
                             if (sel_e > vl.end and vl.is_hard_end) x1 += 6.0;
                             self.paint.setColor(Color.argb(95, 56, 139, 253));
-                            self.canvas.drawRoundRect(Rect.xywh(x0, row_top, @max(2.0, x1 - x0), @max(14.5, line_h - 1.0)), 2.5, 2.5, self.paint);
+                            self.canvas.drawRect(Rect.ltrb(x0, @round(row_top), @max(x0 + 2.0, x1), @round(row_top + line_h)), self.paint);
                         }
                     }
 
@@ -4783,6 +6191,20 @@ pub const Context = struct {
     /// Renders a rounded chat/comment bubble with word-wrapped inline Markdown spans.
     pub fn markdownBubble(self: *Context, source: []const u8, options: MarkdownBubbleOptions) MarkdownResult {
         return markdown_mod.renderBubble(self, source, options);
+    }
+
+    /// Renders a full interactive Markdown Document Viewer with toolbar, collapsible outline rail,
+    /// readable prose column width toggle, zoom controls, source sync, and hovered-link pill.
+    pub fn markdownViewer(
+        self: *Context,
+        widget_id_str: []const u8,
+        width: f32,
+        height: f32,
+        source: []const u8,
+        view_state: *MarkdownViewState,
+        options: MarkdownViewerOptions,
+    ) MarkdownViewerResult {
+        return markdown_mod.renderViewer(self, widget_id_str, width, height, source, view_state, options);
     }
 
     // ========================================================================
@@ -4978,6 +6400,18 @@ pub const Context = struct {
         return diff_viewer_mod.renderDiffViewer(self, widget_id_str, width, height, diff_text, view, opts);
     }
 
+    /// Renders a hardware-accelerated Skia Vector VCS Commit DAG & 2D Node Graph Viewer (`VcsGraphViewState`).
+    pub fn vcsGraphViewer(
+        self: *Context,
+        widget_id_str: []const u8,
+        width: f32,
+        height: f32,
+        data: *const VcsGraphData,
+        view: *VcsGraphViewState,
+    ) VcsGraphResult {
+        return vcs_graph_viewer_mod.renderVcsGraphViewer(self, widget_id_str, width, height, data, view);
+    }
+
     /// Renders an interactive PDF Document Viewer (`PdfViewState`) with CoreGraphics page rasterization,
     /// outline navigation rail, live search highlights, and text extraction inspector.
     pub fn pdfViewer(
@@ -5144,6 +6578,25 @@ pub const Context = struct {
         return overlays_mod.filePickerModal(self, capacity, id_scope, modal_rect, buf, selected_idx, config);
     }
 
+    /// Registers a full-window blocking overlay behind an active context menu.
+    pub fn blockContextMenuBackdrop(self: *Context, menu_state: *const ContextMenuState) void {
+        overlays_mod.blockContextMenuBackdrop(self, menu_state);
+    }
+
+    /// Renders an inline top-anchored Find Bar with match count badge and action buttons.
+    pub fn findBar(self: *Context, query_buf: anytype, config: FindBarConfig) FindBarResult {
+        return overlays_mod.findBar(self, query_buf, config);
+    }
+
+    /// Begins a floating searchable overlay card with optional focus capture and outside-click detection.
+    pub fn beginSearchableOverlay(
+        self: *Context,
+        rect: c.sk_rect_t,
+        config: SearchableOverlayConfig,
+    ) SearchableOverlay {
+        return overlays_mod.beginSearchableOverlay(self, rect, config);
+    }
+
     /// Renders a typed-action right-click context menu and returns the clicked `?Action` enum tag.
     pub fn contextMenuActions(
         self: *Context,
@@ -5163,6 +6616,62 @@ pub const Context = struct {
     /// Renders a monospace status bar text segment.
     pub fn statusTextSegment(self: *Context, text: []const u8, text_color: ?u32) void {
         overlays_mod.statusTextSegment(self, text, text_color);
+    }
+
+    // ========================================================================
+    // Cross-Platform Window Chrome, Safe Areas & Menu Bars (`window_chrome_mod`)
+    // ========================================================================
+
+    /// Consumes and fills a bottom safe-area inset strip when `safe_bottom > 0`.
+    pub fn safeAreaBottomBar(self: *Context, safe_bottom: f32, bg_color: u32) void {
+        window_chrome_mod.safeAreaBottomBar(self, safe_bottom, bg_color);
+    }
+
+    /// Renders custom Windows Minimize / Maximize / Close caption buttons flush to the right of `bar_rect`.
+    pub fn windowsCaptionButtons(self: *Context, bar_rect: c.sk_rect_t, button_h: f32) void {
+        window_chrome_mod.windowsCaptionButtons(self, bar_rect, button_h);
+    }
+
+    /// Renders Windows caption buttons only on non-fullscreen Windows builds, returning reserved width.
+    pub fn windowsCaptionButtonsIfNeeded(self: *Context, bar_rect: c.sk_rect_t, button_h: f32) f32 {
+        return window_chrome_mod.windowsCaptionButtonsIfNeeded(self, bar_rect, button_h);
+    }
+
+    /// Renders an interactive vector icon button inside `bar_rect`.
+    pub fn titlebarIconButton(
+        self: *Context,
+        wid_label: []const u8,
+        icon: Icon,
+        r: c.sk_rect_t,
+        damage_r: c.sk_rect_t,
+        active: bool,
+    ) bool {
+        return window_chrome_mod.titlebarIconButton(self, wid_label, icon, r, damage_r, active);
+    }
+
+    /// Renders a top-level titlebar menu bar (`File`, `Edit`, `View`, ...) with hover-switching when open.
+    pub fn menuBar(
+        self: *Context,
+        comptime Target: type,
+        items: []const MenuBarItem(Target),
+        active_open_target: ?Target,
+        start_x: f32,
+        inner_top: f32,
+        inner_h: f32,
+        bar_rect: c.sk_rect_t,
+        out_end_x: ?*f32,
+    ) MenuBarAction(Target) {
+        return window_chrome_mod.menuBar(
+            self,
+            Target,
+            items,
+            active_open_target,
+            start_x,
+            inner_top,
+            inner_h,
+            bar_rect,
+            out_end_x,
+        );
     }
 
     /// Begins laying out and rendering a responsive per-pane mode-line inside `bar_r`.
@@ -5206,6 +6715,14 @@ pub const Context = struct {
         right_badge: []const u8,
     ) InlineStepRowResult {
         return cards_mod.inlineStepRowEx(self, raw_id, icon, icon_color, label_text, right_badge);
+    }
+
+    pub fn inlineStepRowRich(
+        self: *Context,
+        raw_id: []const u8,
+        opts: StepRowOptions,
+    ) StepRowResult {
+        return cards_mod.inlineStepRowRich(self, raw_id, opts);
     }
 
     pub fn thinkingDisclosure(
@@ -5455,10 +6972,24 @@ pub const Context = struct {
 };
 
 pub const overlays_mod = @import("overlays.zig");
+pub const window_chrome_mod = @import("window_chrome.zig");
+pub const SafeAreaInsets = window_chrome_mod.SafeAreaInsets;
+pub const effectiveTitlebarHeight = window_chrome_mod.effectiveTitlebarHeight;
+pub const WindowsCaptionButtonWidth = window_chrome_mod.WindowsCaptionButtonWidth;
+pub const WindowsCaptionTotalWidth = window_chrome_mod.WindowsCaptionTotalWidth;
+pub const MenuBarItem = window_chrome_mod.MenuBarItem;
+pub const MenuBarAction = window_chrome_mod.MenuBarAction;
 pub const PromptModalConfig = overlays_mod.PromptModalConfig;
 pub const PromptModalResult = overlays_mod.PromptModalResult;
 pub const FilePickerModalConfig = overlays_mod.FilePickerModalConfig;
 pub const ActionMenuItem = overlays_mod.ActionMenuItem;
+pub const FindBarAction = overlays_mod.FindBarAction;
+pub const FindBarConfig = overlays_mod.FindBarConfig;
+pub const FindBarResult = overlays_mod.FindBarResult;
+pub const SearchableOverlay = overlays_mod.SearchableOverlay;
+pub const SearchableOverlayConfig = overlays_mod.SearchableOverlayConfig;
+pub const SearchableOverlayItem = overlays_mod.SearchableOverlayItem;
+pub const SearchableOverlayAction = overlays_mod.SearchableOverlayAction;
 
 pub const mode_line_mod = @import("mode_line.zig");
 pub const ModeLine = mode_line_mod.ModeLine;
@@ -5470,10 +7001,16 @@ pub const ModeLineIconKind = mode_line_mod.ModeLineIconKind;
 test {
     _ = layout_mod;
     _ = markdown_mod;
+    _ = mermaid_mod;
     _ = code_editor_mod;
     _ = vterm_mod;
+    _ = native_zsh_mod;
+    _ = posix_sh_mod;
+    _ = wasm_shell_mod;
+    _ = zig_wasm_compiler_mod;
     _ = waveform_mod;
     _ = diff_viewer_mod;
+    _ = vcs_graph_viewer_mod;
     _ = pdf_viewer_mod;
     _ = image_viewer_mod;
     _ = audio_player_mod;
@@ -5494,6 +7031,9 @@ test {
     _ = @import("overlays.zig");
     _ = @import("mode_line.zig");
     _ = @import("command_registry.zig");
+    _ = app_runner_mod;
+    _ = window_chrome_mod;
+    _ = reconciler_mod;
 }
 
 test "DamageList: keeps disjoint dirty rects separate and culls middle widgets in shouldPaint" {
@@ -5770,9 +7310,9 @@ test "widget system layout, SkTextBlob cache, scroll box, and damage-rect calcul
     buildTreeFn(&uic);
     uic.endPass();
 
-    // Middle item 2 is at y = 48..72; verify its button fill color (Color.rgb(24, 32, 46)) is painted at (50, 60)
+    // Middle item 2 is at y = 48..72; verify its neutral charcoal button fill color (uic.theme.control_bg) is painted at (50, 60)
     const item2_before = try surface.peekPixelColor(50, 60);
-    try std.testing.expectEqual(Color.rgb(24, 32, 46), item2_before);
+    try std.testing.expectEqual(uic.theme.control_bg, item2_before);
 
     // Jump mouse hover directly from item 0 (y = 12) to item 4 (y = 108), creating 2 disjoint damage rects
     _ = arena.reset(.retain_capacity);
@@ -5792,7 +7332,7 @@ test "widget system layout, SkTextBlob cache, scroll box, and damage-rect calcul
         uic.endPass();
     }
     const item2_after = try surface.peekPixelColor(50, 60);
-    try std.testing.expectEqual(Color.rgb(24, 32, 46), item2_after);
+    try std.testing.expectEqual(uic.theme.control_bg, item2_after);
 }
 
 test "ui.Context: textFieldEx and textArea hotkeys (Cmd+A, word jump, mid-string edit, undo) and multi-click selection" {
@@ -5907,6 +7447,82 @@ test "ui.Context: textFieldEx and textArea hotkeys (Cmd+A, word jump, mid-string
     uic.endPass();
     try std.testing.expectEqual(@as(u32, 0), uic.fallback_text_input_state.anchor);
     try std.testing.expectEqual(@as(u32, 13), uic.fallback_text_input_state.cursor);
+
+    // 6. Test textFieldEx with inline prefix, Ctrl+E/K/W/U editing, same-frame external update, and 2-phase layout determinism
+    uic.fallback_text_input_state = .{};
+    var pfx_buf: [64]u8 = undefined;
+    var pfx_len: usize = 11;
+    @memcpy(pfx_buf[0..11], "bt full arg");
+
+    // Click inside the prefix region (x = 4, y = 14) -> focuses input and snaps cursor to start of text
+    uic.focused_id = 0;
+    uic.mouse_click_count = 1;
+    uic.key_events = &.{};
+    uic.text_input = "";
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 320, 240), 4, 14, true, true, false);
+    const pfx_focus_res = uic.textFieldEx("##pfx_tf", &pfx_buf, &pfx_len, "cmd...", .{ .w = .pixels(260), .h = 28, .prefix = ">" });
+    uic.endPass();
+    try std.testing.expect(pfx_focus_res.focused);
+    try std.testing.expectEqual(@as(u32, 0), uic.fallback_text_input_state.cursor);
+
+    // Ctrl+E moves to end, Ctrl+W deletes trailing word "arg" -> "bt full "
+    const ctrl_ew = [_]platform.KeyEvent{
+        .{ .key = .key_e, .ctrl = true },
+        .{ .key = .key_w, .ctrl = true },
+    };
+    uic.key_events = &ctrl_ew;
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 320, 240), 0, 0, false, false, false);
+    const ew_res = uic.textFieldEx("##pfx_tf", &pfx_buf, &pfx_len, "cmd...", .{ .w = .pixels(260), .h = 28, .prefix = ">" });
+    uic.endPass();
+    try std.testing.expect(ew_res.changed);
+    try std.testing.expectEqualStrings("bt full ", pfx_buf[0..pfx_len]);
+
+    // Move left 5 chars (cursor = 3, before "full "), Ctrl+K kills to end -> "bt "
+    const left_and_k = [_]platform.KeyEvent{
+        .{ .key = .left },
+        .{ .key = .left },
+        .{ .key = .left },
+        .{ .key = .left },
+        .{ .key = .left },
+        .{ .key = .key_k, .ctrl = true },
+    };
+    uic.key_events = &left_and_k;
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 320, 240), 0, 0, false, false, false);
+    _ = uic.textFieldEx("##pfx_tf", &pfx_buf, &pfx_len, "cmd...", .{ .w = .pixels(260), .h = 28, .prefix = ">" });
+    uic.endPass();
+    try std.testing.expectEqualStrings("bt ", pfx_buf[0..pfx_len]);
+
+    // Ctrl+U clears from cursor to line start -> ""
+    const ctrl_u = [_]platform.KeyEvent{.{ .key = .key_u, .ctrl = true }};
+    uic.key_events = &ctrl_u;
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 320, 240), 0, 0, false, false, false);
+    _ = uic.textFieldEx("##pfx_tf", &pfx_buf, &pfx_len, "cmd...", .{ .w = .pixels(260), .h = 28, .prefix = ">" });
+    uic.endPass();
+    try std.testing.expectEqual(@as(usize, 0), pfx_len);
+
+    // Same-frame external replacement during input -> paint updates cursor in .paint + matches layout rect counts
+    @memcpy(pfx_buf[0..4], "next");
+    pfx_len = 4;
+    uic.key_events = &.{};
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 320, 240), 0, 0, false, false, false);
+    _ = uic.textFieldEx("##pfx_tf", &pfx_buf, &pfx_len, "cmd...", .{ .w = .pixels(260), .h = 28, .prefix = ">" });
+    uic.endPass();
+    uic.fallback_text_input_state.cursor = 1;
+    uic.fallback_text_input_state.anchor = 1;
+    @memcpy(pfx_buf[0..4], "step");
+    uic.invalidateWindow();
+    uic.clip_damage = Rect.xywh(0, 0, 320, 240);
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 320, 240), 0, 0, false, false, false);
+    _ = uic.textFieldEx("##pfx_tf", &pfx_buf, &pfx_len, "cmd...", .{ .w = .pixels(260), .h = 28, .prefix = ">" });
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+    try std.testing.expectEqual(@as(u32, 4), uic.fallback_text_input_state.cursor);
+    try std.testing.expectEqual(@as(u32, 4), uic.fallback_text_input_state.anchor);
     _ = waveform_mod;
     _ = app_runner_mod;
 }
@@ -6001,6 +7617,179 @@ test "ui.Context: right-click contextMenu and built-in textFieldEx right-click m
     uic.clip_damage = uic.dirty_rect;
     uic.beginPass(.paint, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 400, 300), 30, 14, false, false, false);
     _ = uic.textFieldEx("##tf_ctx", &tf_buf, &tf_len, "", .{ .w = .pixels(200), .h = 28 });
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+}
+
+test "ui.Context: touch long-press context menu Copy and Paste in textFieldEx and textAreaInline" {
+    const surface = try skia.Surface.initRasterN32Premul(400, 300);
+    defer surface.deinit();
+    const paint = try skia.Paint.init();
+    defer paint.deinit();
+    const font = try Font.init(null, 13.0);
+    defer font.deinit();
+
+    const MockClip = struct {
+        var buf: [256]u8 = @splat(0);
+        var len: usize = 0;
+
+        fn getClip(out_ptr: ?[*]u8, cap: usize) callconv(.c) usize {
+            if (out_ptr) |dst| {
+                const n = @min(len, cap);
+                if (n > 0) @memcpy(dst[0..n], buf[0..n]);
+            }
+            return len;
+        }
+
+        fn setClip(ptr: [*]const u8, in_len: usize) callconv(.c) void {
+            const n = @min(in_len, buf.len);
+            if (n > 0) @memcpy(buf[0..n], ptr[0..n]);
+            len = n;
+        }
+    };
+    MockClip.len = 0;
+
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{
+        .width = 400.0,
+        .height = 300.0,
+        .is_touch_mode = true,
+        .host_get_clipboard = MockClip.getClip,
+        .host_set_clipboard = MockClip.setClip,
+    };
+    pctx.bindHostStores(&store, &snap);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var uic = Context{
+        .arena = arena.allocator(),
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .font_title = font,
+        .font_body = font,
+        .font_mono = font,
+        .platform_ctx = &pctx,
+        .touch_mode = true,
+    };
+    defer uic.deinit();
+
+    // 1. textFieldEx: touch-down inside an existing selection preserves selection across long-press & Copy
+    var tf_buf: [64]u8 = undefined;
+    var tf_len: usize = 11;
+    @memcpy(tf_buf[0..11], "hello world");
+    const tf_st = uic.getTextInputState("##tf_touch_clip");
+    tf_st.* = .{
+        .initialized = true,
+        .last_len = 11,
+        .anchor = 0,
+        .cursor = 5,
+    };
+
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 400, 300), 20, 14, true, true, false);
+    _ = uic.textFieldEx("##tf_touch_clip", &tf_buf, &tf_len, "", .{ .w = .pixels(220), .h = 28 });
+    uic.endPass();
+    try std.testing.expectEqual(@as(u32, 0), tf_st.anchor);
+    try std.testing.expectEqual(@as(u32, 5), tf_st.cursor);
+
+    // Long-press fires right_mouse_pressed -> opens context menu without collapsing selection
+    pctx.right_mouse_pressed = true;
+    pctx.right_mouse_down = true;
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 400, 300), 20, 14, false, false, false);
+    const tf_open = uic.textFieldEx("##tf_touch_clip", &tf_buf, &tf_len, "", .{ .w = .pixels(220), .h = 28 });
+    uic.endPass();
+    try std.testing.expect(tf_open.right_clicked);
+    try std.testing.expect(tf_st.ctx_menu_open);
+    try std.testing.expectEqual(@as(u32, 0), tf_st.anchor);
+    try std.testing.expectEqual(@as(u32, 5), tf_st.cursor);
+
+    uic.clip_damage = uic.dirty_rect;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 400, 300), 20, 14, false, false, false);
+    _ = uic.textFieldEx("##tf_touch_clip", &tf_buf, &tf_len, "", .{ .w = .pixels(220), .h = 28 });
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+
+    // Tap "Copy" (menu at (20, 14), item 3 at y = 14 + 4 + 34 + 7 + 34 + 17 = 110)
+    pctx.right_mouse_pressed = false;
+    pctx.right_mouse_down = false;
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 400, 300), 60, 110, true, true, false);
+    _ = uic.textFieldEx("##tf_touch_clip", &tf_buf, &tf_len, "", .{ .w = .pixels(220), .h = 28 });
+    uic.endPass();
+    try std.testing.expect(!uic.mouse_pressed);
+
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 400, 300), 60, 110, false, false, true);
+    _ = uic.textFieldEx("##tf_touch_clip", &tf_buf, &tf_len, "", .{ .w = .pixels(220), .h = 28 });
+    uic.endPass();
+    try std.testing.expect(!tf_st.ctx_menu_open);
+    try std.testing.expect(!uic.mouse_released);
+    try std.testing.expectEqualStrings("hello", MockClip.buf[0..MockClip.len]);
+
+    // 2. textAreaInline: tapping "Paste" inserts clipboard text and consumes click without clicking underlying button
+    var ta_str = platform.InlineString(128).init("abc");
+    const ta_st = uic.getTextInputState("##ta_touch_clip");
+    ta_st.* = .{
+        .initialized = true,
+        .last_len = 3,
+        .anchor = 3,
+        .cursor = 3,
+    };
+    MockClip.setClip("!paste", 6);
+    var under_btn_clicks: usize = 0;
+
+    const Scene = struct {
+        fn build(ctx: *Context, ta: *platform.InlineString(128), clicks: *usize) TextFieldResult {
+            var col = ctx.column(.{ .w = .pixels(240), .h = .pixels(220), .gap = 12 });
+            defer col.end();
+            const res = ctx.textAreaInlineEx("##ta_touch_clip", ta, "", .{ .w = .fill, .min_lines = 4, .max_lines = 4 });
+            if (ctx.btn("Under##ta_under_btn", .{ .w = .pixels(160), .h = 70 })) {
+                clicks.* += 1;
+            }
+            return res;
+        }
+    };
+
+    pctx.right_mouse_pressed = true;
+    pctx.right_mouse_down = true;
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 400, 300), 60, 14, false, false, false);
+    const ta_open = Scene.build(&uic, &ta_str, &under_btn_clicks);
+    uic.endPass();
+    try std.testing.expect(ta_open.right_clicked);
+    try std.testing.expect(ta_st.ctx_menu_open);
+
+    uic.clip_damage = uic.dirty_rect;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 400, 300), 60, 14, false, false, false);
+    _ = Scene.build(&uic, &ta_str, &under_btn_clicks);
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+
+    // Tap "Paste" (item 4 at y = 14 + 4 + 34 + 7 + 34 + 34 + 17 = 144, overlapping Under##ta_under_btn)
+    pctx.right_mouse_pressed = false;
+    pctx.right_mouse_down = false;
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 400, 300), 80, 144, true, true, false);
+    _ = Scene.build(&uic, &ta_str, &under_btn_clicks);
+    uic.endPass();
+    try std.testing.expect(!uic.mouse_pressed);
+
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 400, 300), 80, 144, false, false, true);
+    const ta_paste = Scene.build(&uic, &ta_str, &under_btn_clicks);
+    uic.endPass();
+    try std.testing.expect(ta_paste.changed);
+    try std.testing.expectEqualStrings("abc!paste", ta_str.slice());
+    try std.testing.expectEqual(@as(usize, 0), under_btn_clicks);
+    try std.testing.expect(!ta_st.ctx_menu_open);
+
+    uic.clip_damage = uic.dirty_rect;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), Rect.xywh(0, 0, 400, 300), 80, 144, false, false, true);
+    _ = Scene.build(&uic, &ta_str, &under_btn_clicks);
     uic.endPass();
     try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
 }
@@ -6520,5 +8309,748 @@ test "Context: audioPlayer and videoPlayer two-phase execution" {
 
     try std.testing.expectEqual(aud_res1.duration, aud_res2.duration);
     try std.testing.expectEqual(vid_res1.duration, vid_res2.duration);
+}
+
+test "ui.Context: touch mode hit targets, panning click suppression, 34pt context menu, and 2-phase determinism" {
+    const surface = try skia.Surface.initRasterN32Premul(400, 320);
+    defer surface.deinit();
+    const paint = try Paint.init();
+    defer paint.deinit();
+    const font = try Font.init(null, 13.0);
+    defer font.deinit();
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var uic = Context{
+        .arena = arena.allocator(),
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .font_title = font,
+        .font_body = font,
+        .font_mono = font,
+    };
+    defer uic.deinit();
+
+    // 1. Desktop vs Touch contextMenuItemHeight (25pt vs 34pt)
+    try std.testing.expectEqual(@as(f32, 25.0), uic.contextMenuItemHeight());
+    uic.touch_mode = true;
+    try std.testing.expectEqual(@as(f32, 34.0), uic.contextMenuItemHeight());
+
+    // 2. trackInteraction click suppression while touch_panning == true
+    const win_r = Rect.xywh(0, 0, 400, 320);
+    uic.touch_panning = false;
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 40, 18, true, true, false);
+    const press_clicked = uic.btn("PanTest##btn", .{ .w = .pixels(120), .h = 36 });
+    uic.endPass();
+    try std.testing.expect(!press_clicked);
+
+    uic.touch_panning = true;
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 40, 18, false, false, true);
+    const pan_release_clicked = uic.btn("PanTest##btn", .{ .w = .pixels(120), .h = 36 });
+    uic.endPass();
+    try std.testing.expect(!pan_release_clicked);
+
+    // Clean non-panning tap triggers button click
+    uic.touch_panning = false;
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 40, 18, true, true, false);
+    _ = uic.btn("PanTest##btn", .{ .w = .pixels(120), .h = 36 });
+    uic.endPass();
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 40, 18, false, false, true);
+    const tap_clicked = uic.btn("PanTest##btn", .{ .w = .pixels(120), .h = 36 });
+    uic.endPass();
+    try std.testing.expect(tap_clicked);
+
+    // 3. Expanded splitterSash touch grab zone (12pt padding catches 9pt offset in touch mode)
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 9, 80, true, true, false);
+    const sash_touch = uic.splitterSash("##touch_sash", true, 200.0);
+    uic.endPass();
+    try std.testing.expect(sash_touch.dragging);
+
+    uic.touch_mode = false;
+    uic.active_id = 0;
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 9, 80, true, true, false);
+    const sash_desktop = uic.splitterSash("##desktop_sash", true, 200.0);
+    uic.endPass();
+    try std.testing.expect(!sash_desktop.dragging);
+
+    // 4. Touch mode contextMenu 2-phase Pass.input -> Pass.paint rect determinism (34pt rows)
+    uic.touch_mode = true;
+    var menu_st = ContextMenuState{};
+    menu_st.openAt(20, 20, 1);
+    const items = [_]ContextMenuItem{
+        .{ .label = "Copy", .shortcut = "Cmd+C" },
+        .{ .separator = true },
+        .{ .label = "Paste", .shortcut = "Cmd+V" },
+    };
+    const menu_r = uic.contextMenuRect(20, 20, 180, &items);
+    // 8pt padding + 2*34pt items + 7pt separator = 83pt height
+    try std.testing.expectEqual(@as(f32, 83.0), menu_r.bottom - menu_r.top);
+
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 0, 0, false, false, false);
+    _ = uic.contextMenu("touch_ctx_menu", &menu_st, 180.0, &items);
+    uic.endPass();
+
+    uic.clip_damage = win_r;
+    uic.invalidateWindow();
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_r, 0, 0, false, false, false);
+    _ = uic.contextMenu("touch_ctx_menu", &menu_st, 180.0, &items);
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+}
+
+test "ui.Context: windowId and createNewWindow two-phase Pass.input -> Pass.paint determinism" {
+    const surface = try skia.Surface.initRasterN32Premul(320, 120);
+    defer surface.deinit();
+
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+
+    var pctx = platform.PlatformContext{ .window_id = 7, .width = 320, .height = 120 };
+    pctx.bindHostStores(&store, &snap);
+
+    const font_mgr = try skia.FontMgr.initDefault();
+    defer font_mgr.deinit();
+    const tf = try font_mgr.matchFamilyStyle(null, 400, 5, .upright);
+    defer if (tf) |t| t.deinit();
+    const font = try skia.Font.init(tf, 13.0);
+    defer font.deinit();
+    const paint = try skia.Paint.init();
+    defer paint.deinit();
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var uic = Context{
+        .arena = arena.allocator(),
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .font_title = font,
+        .font_body = font,
+        .font_mono = font,
+        .platform_ctx = &pctx,
+    };
+    defer uic.deinit();
+
+    try std.testing.expectEqual(@as(u32, 7), uic.windowId());
+
+    platform.enableTestNewWindowCapture(true);
+    defer platform.enableTestNewWindowCapture(false);
+
+    const win_r = Rect.xywh(0, 0, 320, 120);
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 40, 18, true, true, false);
+    if (uic.btn("New Window##nw_test_btn", .{ .w = .pixels(120), .h = 32 })) {
+        _ = uic.createNewWindow("/tmp/ws_from_ui_btn");
+    }
+    uic.endPass();
+
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 40, 18, false, false, true);
+    if (uic.btn("New Window##nw_test_btn", .{ .w = .pixels(120), .h = 32 })) {
+        _ = uic.createNewWindow("/tmp/ws_from_ui_btn");
+    }
+    uic.endPass();
+
+    try std.testing.expectEqual(@as(usize, 1), platform.getTestNewWindowCount());
+    try std.testing.expectEqualStrings("/tmp/ws_from_ui_btn", platform.getLastTestNewWindowWorkspace());
+
+    _ = arena.reset(.retain_capacity);
+    uic.clip_damage = win_r;
+    uic.invalidateWindow();
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_r, 40, 18, false, false, false);
+    if (uic.btn("New Window##nw_test_btn", .{ .w = .pixels(120), .h = 32 })) {
+        _ = uic.createNewWindow("/tmp/ws_from_ui_btn");
+    }
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+}
+
+test "ui.Context: btn neutral charcoal variants, documentTabEx charcoal, and listItemEx left-elided meta 2-phase determinism" {
+    const surface = try skia.Surface.initRasterN32Premul(280, 260);
+    defer surface.deinit();
+    const paint = try Paint.init();
+    defer paint.deinit();
+    const font = try Font.init(null, 13.0);
+    defer font.deinit();
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var uic = Context{
+        .arena = arena.allocator(),
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .font_title = font,
+        .font_body = font,
+        .font_mono = font,
+    };
+    defer uic.deinit();
+
+    const Scene = struct {
+        fn build(ctx: *Context) void {
+            _ = ctx.btn("Cancel##charcoal", .{ .w = .pixels(100), .h = 28 });
+            _ = ctx.btn("Save##primary", .{ .w = .pixels(100), .h = 28, .variant = .primary });
+            _ = ctx.btn("Delete##danger", .{ .w = .pixels(100), .h = 28, .variant = .danger });
+            _ = ctx.documentTabEx("main.zig##tab1", false, null, false);
+            // Short label + long path meta in 280pt row -> >= 56pt remains, so meta left-elides with "…"
+            _ = ctx.listItemEx(.{
+                .label = "stdalign.h##m1",
+                .meta = "vendor/llvm-project/clang/assets/zig/lib/include/stdalign.h",
+                .meta_color = Color.rgb(255, 180, 90),
+                .icon_text = "H",
+                .height = 24.0,
+            });
+            // Long label in 280pt row -> balanced share guarantees >= 92pt for label while left-eliding meta instead of dropping it
+            _ = ctx.listItemEx(.{
+                .label = "very_long_component_filename_that_fills_nearly_all_width.zig##m2",
+                .meta = "assets/zig/lib/include/stdalign.h",
+                .meta_color = Color.rgb(255, 180, 90),
+                .icon_text = "Z",
+                .height = 24.0,
+            });
+            // Long label + tiny git meta "M" -> short meta stays visible
+            _ = ctx.listItemEx(.{
+                .label = "another_very_long_component_filename_with_git_badge.zig##m3",
+                .meta = "M",
+                .meta_color = Color.rgb(255, 180, 90),
+                .icon_text = "Z",
+                .height = 24.0,
+            });
+        }
+    };
+
+    const win_r = Rect.xywh(0, 0, 280, 260);
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, -100, -100, false, false, false);
+    Scene.build(&uic);
+    uic.endPass();
+
+    surface.canvas().clear(Color.rgb(10, 10, 10));
+    uic.clip_damage = win_r;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_r, -100, -100, false, false, false);
+    Scene.build(&uic);
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+
+    // 1. Verify btn fill colors (root container has gap=0):
+    //    btn 0 (y=0..28) -> control_bg, btn 1 (y=28..56) -> accent, btn 2 (y=56..84) -> danger
+    try std.testing.expectEqual(uic.theme.control_bg, try surface.peekPixelColor(90, 14));
+    try std.testing.expectEqual(uic.theme.accent, try surface.peekPixelColor(90, 42));
+    try std.testing.expectEqual(uic.theme.danger, try surface.peekPixelColor(90, 70));
+
+    // 2. Verify documentTabEx inactive fill uses neutral charcoal bg_panel (y=84..118)
+    try std.testing.expectEqual(uic.theme.bg_panel, try surface.peekPixelColor(80, 101));
+
+    // 3. Verify listItemEx rows 1, 2, and 3 all preserve visible right-aligned meta
+    //    (left-elided for long paths when max_meta_w >= 44pt, intact for short "M").
+    //    `meta_color` is warm orange (R=255, B=90) while label text is neutral gray (R<=B), even with AA.
+    var meta_row1_lit: usize = 0;
+    var meta_row2_lit: usize = 0;
+    var meta_row3_lit: usize = 0;
+    var x: i32 = 240;
+    while (x < 274) : (x += 1) {
+        var y1: i32 = 122;
+        while (y1 < 138) : (y1 += 1) {
+            const c1 = try surface.peekPixelColor(x, y1);
+            if (((c1 >> 16) & 0xFF) > (c1 & 0xFF) + 20) meta_row1_lit += 1;
+        }
+        var y2: i32 = 146;
+        while (y2 < 162) : (y2 += 1) {
+            const c2 = try surface.peekPixelColor(x, y2);
+            if (((c2 >> 16) & 0xFF) > (c2 & 0xFF) + 20) meta_row2_lit += 1;
+        }
+        var y3: i32 = 170;
+        while (y3 < 186) : (y3 += 1) {
+            const c3 = try surface.peekPixelColor(x, y3);
+            if (((c3 >> 16) & 0xFF) > (c3 & 0xFF) + 20) meta_row3_lit += 1;
+        }
+    }
+    try std.testing.expect(meta_row1_lit > 0);
+    try std.testing.expect(meta_row2_lit > 0);
+    try std.testing.expect(meta_row3_lit > 0);
+
+    // 4. Verify hover on btn 0 (y=14) paints control_hover and hover on documentTabEx (y=101) paints control_bg
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 90, 14, false, false, false);
+    Scene.build(&uic);
+    uic.endPass();
+    surface.canvas().clear(Color.rgb(10, 10, 10));
+    uic.clip_damage = win_r;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_r, 90, 14, false, false, false);
+    Scene.build(&uic);
+    uic.endPass();
+    try std.testing.expectEqual(uic.theme.control_hover, try surface.peekPixelColor(90, 14));
+
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 80, 101, false, false, false);
+    Scene.build(&uic);
+    uic.endPass();
+    surface.canvas().clear(Color.rgb(10, 10, 10));
+    uic.clip_damage = win_r;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_r, 80, 101, false, false, false);
+    Scene.build(&uic);
+    uic.endPass();
+    try std.testing.expectEqual(uic.theme.control_bg, try surface.peekPixelColor(80, 101));
+}
+
+test "ui.Context: dropdownSelect and listItemEx elide long labels and balance meta across 2-phase frames" {
+    const surface = try skia.Surface.initRasterN32Premul(240, 200);
+    defer surface.deinit();
+    const paint = try Paint.init();
+    defer paint.deinit();
+    const font = try Font.init(null, 13.0);
+    defer font.deinit();
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var uic = Context{
+        .arena = arena.allocator(),
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .font_title = font,
+        .font_body = font,
+        .font_mono = font,
+    };
+    defer uic.deinit();
+
+    const Scene = struct {
+        fn build(ctx: *Context, dd_clicked_out: *bool, svd_action_out: *bool) void {
+            var root_col = ctx.column(.{ .w = .pixels(220.0), .padding = Padding.xy(8, 6), .gap = 4.0 });
+            defer root_col.end();
+
+            // 1. Long dropdown label in 168pt selector (avail_w=136pt): must elide cleanly before chevron
+            dd_clicked_out.* = ctx.dropdownSelect("##dd_elide", "STM32F407VG (OpenOCD SWD)", 168.0, 24.0, false);
+
+            // 2. Target-dropdown style row (long label + short badge)
+            _ = ctx.listItemEx(.{
+                .label = "Debug Editor (skia-window)##dd_row",
+                .meta = "lldb",
+                .meta_color = Color.rgb(255, 180, 90),
+                .selected = true,
+                .height = 24.0,
+            });
+
+            // 3. SVD indented register row (long label + 0x55000000 meta + action "R")
+            const svd_res = ctx.listItemEx(.{
+                .label = "MODER @ 0x40020C00##svd_moder",
+                .meta = "0x55000000",
+                .meta_color = Color.rgb(255, 180, 90),
+                .icon_text = "▾",
+                .action_label = "R",
+                .indent_level = 1,
+                .height = 24.0,
+            });
+            svd_action_out.* = svd_res.action_clicked;
+
+            // 4. Call stack row (long function name + file:line meta)
+            _ = ctx.listItemEx(.{
+                .label = "#0 EditorState.openFile##fr_0",
+                .meta = "state.zig:42",
+                .meta_color = Color.rgb(255, 180, 90),
+                .height = 24.0,
+            });
+
+            // 5. Ultra-narrow container (<44pt meta budget) drops oversized meta cleanly without crashing or crowding
+            {
+                var narrow_col = ctx.column(.{ .w = .pixels(110.0), .padding = Padding.all(0) });
+                defer narrow_col.end();
+                _ = ctx.listItemEx(.{
+                    .label = "very_long_label_inside_narrow_col##narrow",
+                    .meta = "very/long/meta/path/that_exceeds_44pt.zig",
+                    .meta_color = Color.rgb(255, 180, 90),
+                    .icon_text = "Z",
+                    .height = 24.0,
+                });
+            }
+        }
+    };
+
+    const win_r = Rect.xywh(0, 0, 240, 200);
+    var dd_clicked = false;
+    var svd_action_clicked = false;
+
+    // Frame 1: Idle input + paint
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, -100, -100, false, false, false);
+    Scene.build(&uic, &dd_clicked, &svd_action_clicked);
+    uic.endPass();
+
+    surface.canvas().clear(Color.rgb(18, 18, 20));
+    uic.clip_damage = win_r;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_r, -100, -100, false, false, false);
+    var dummy_dd = false;
+    var dummy_act = false;
+    Scene.build(&uic, &dummy_dd, &dummy_act);
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+    try std.testing.expect(!dd_clicked);
+    try std.testing.expect(!svd_action_clicked);
+
+    // Verify dropdown label elided strictly before chevron gap (r.left=8, r.right=176 -> avail_w=136pt; gap x=153..155 stays control_bg)
+    const elided_dd = elideTextToWidth(&uic, font, "STM32F407VG (OpenOCD SWD)", 168.0 - 32.0);
+    try std.testing.expect(std.mem.endsWith(u8, elided_dd, "…"));
+    try std.testing.expect(uic.measureTextCached(font, elided_dd) <= 168.0 - 32.0);
+    var gy: i32 = 10;
+    while (gy < 26) : (gy += 1) {
+        try std.testing.expectEqual(uic.theme.control_bg, try surface.peekPixelColor(154, gy));
+    }
+
+    // Verify all 3 220pt listItemEx rows painted orange meta on the right, and narrow row dropped oversized meta
+    var dd_meta_lit: usize = 0;
+    var svd_meta_lit: usize = 0;
+    var stack_meta_lit: usize = 0;
+    var narrow_meta_lit: usize = 0;
+    var x: i32 = 135;
+    while (x < 208) : (x += 1) {
+        var y_dd: i32 = 34;
+        while (y_dd < 58) : (y_dd += 1) {
+            const px_dd = try surface.peekPixelColor(x, y_dd);
+            if (((px_dd >> 16) & 0xFF) > (px_dd & 0xFF) + 20) dd_meta_lit += 1;
+        }
+        var y_svd: i32 = 62;
+        while (y_svd < 86) : (y_svd += 1) {
+            const px_svd = try surface.peekPixelColor(x, y_svd);
+            if (((px_svd >> 16) & 0xFF) > (px_svd & 0xFF) + 20) svd_meta_lit += 1;
+        }
+        var y_st: i32 = 90;
+        while (y_st < 114) : (y_st += 1) {
+            const px_st = try surface.peekPixelColor(x, y_st);
+            if (((px_st >> 16) & 0xFF) > (px_st & 0xFF) + 20) stack_meta_lit += 1;
+        }
+    }
+    var nx: i32 = 75;
+    while (nx < 112) : (nx += 1) {
+        var y_nar: i32 = 118;
+        while (y_nar < 142) : (y_nar += 1) {
+            const px_nar = try surface.peekPixelColor(nx, y_nar);
+            if (((px_nar >> 16) & 0xFF) > (px_nar & 0xFF) + 20) narrow_meta_lit += 1;
+        }
+    }
+    try std.testing.expect(dd_meta_lit > 0);
+    try std.testing.expect(svd_meta_lit > 0);
+    try std.testing.expect(stack_meta_lit > 0);
+    try std.testing.expectEqual(@as(usize, 0), narrow_meta_lit);
+
+    // Frame 2: Click dropdownSelect (y=18) in 2-phase input -> paint
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 80, 18, true, true, false);
+    Scene.build(&uic, &dd_clicked, &svd_action_clicked);
+    uic.endPass();
+
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 80, 18, false, false, true);
+    Scene.build(&uic, &dd_clicked, &svd_action_clicked);
+    uic.endPass();
+    try std.testing.expect(dd_clicked);
+
+    surface.canvas().clear(Color.rgb(18, 18, 20));
+    uic.clip_damage = win_r;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_r, 80, 18, false, false, false);
+    Scene.build(&uic, &dummy_dd, &dummy_act);
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+}
+
+test "ringGauge and thinProgressBar render deterministically in 2-phase input and paint" {
+    const surface = try skia.Surface.initRasterN32Premul(240, 120);
+    defer surface.deinit();
+    const paint = try Paint.init();
+    defer paint.deinit();
+    const font = try Font.init(null, 13.0);
+    defer font.deinit();
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var uic = Context{
+        .arena = arena.allocator(),
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .font_title = font,
+        .font_body = font,
+        .font_mono = font,
+    };
+    defer uic.deinit();
+
+    const win_r = Rect.xywh(0, 0, 240, 120);
+    const Scene = struct {
+        fn build(c_ui: *Context) void {
+            var r = c_ui.row(.{ .padding = Padding.all(8), .gap = 12 });
+            defer r.end();
+            c_ui.ringGauge("HEAP", "62%", 0.622, 1, 44.0);
+            c_ui.thinProgressBar(0.425, 2, 72.0, 4.0);
+        }
+    };
+
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 0, 0, false, false, false);
+    Scene.build(&uic);
+    uic.endPass();
+
+    surface.canvas().clear(Color.rgb(18, 18, 20));
+    uic.clip_damage = win_r;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_r, 0, 0, false, false, false);
+    Scene.build(&uic);
+    uic.endPass();
+
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+}
+
+test "ui.Context: treeFolderNodeEx requestNextFrame and scrolled scrollPanel shrink determinism" {
+    const surface = try skia.Surface.initRasterN32Premul(320, 200);
+    defer surface.deinit();
+    const paint = try Paint.init();
+    defer paint.deinit();
+    const font = try Font.init(null, 13.0);
+    defer font.deinit();
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{ .width = 320, .height = 200 };
+    pctx.bindHostStores(&store, &snap);
+
+    var uic = Context{
+        .arena = arena.allocator(),
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .font_title = font,
+        .font_body = font,
+        .font_mono = font,
+        .platform_ctx = &pctx,
+    };
+    defer uic.deinit();
+
+    const win_r = Rect.xywh(0, 0, 320, 200);
+    const State = struct {
+        expanded: bool = false,
+        item_count: usize = 30,
+    };
+    var st = State{};
+    const Scene = struct {
+        fn build(c_ui: *Context, s: *State) void {
+            var sp = c_ui.scrollPanel("test_tree_scroll", .{ .h = .pixels(160) });
+            defer sp.end();
+            _ = c_ui.treeFolderNodeEx("src##dir_src", 0, &s.expanded, "");
+            const vr = c_ui.computeVirtualRange(s.item_count, 22.0, 2);
+            if (vr.top_spacer_h > 0) c_ui.spacer(vr.top_spacer_h);
+            for (vr.first..vr.end) |idx| {
+                var idg = c_ui.scopedId(idx);
+                defer idg.end();
+                _ = c_ui.listItem(.{ .label = "item", .height = 22.0 });
+            }
+            if (vr.bottom_spacer_h > 0) c_ui.spacer(vr.bottom_spacer_h);
+        }
+    };
+
+    // Frame 1: initial layout establishes folder row at y in [0, 22]
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 0, 0, false, false, false);
+    Scene.build(&uic, &st);
+    uic.endPass();
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_r, 0, 0, false, false, false);
+    Scene.build(&uic, &st);
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+
+    // Frame 2: press + release click on `src` toggles expanded & requests next frame
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 40, 11, true, true, false);
+    Scene.build(&uic, &st);
+    uic.endPass();
+
+    _ = arena.reset(.retain_capacity);
+    pctx.needs_continuous_redraw = false;
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 40, 11, false, false, true);
+    Scene.build(&uic, &st);
+    uic.endPass();
+    try std.testing.expect(st.expanded);
+    try std.testing.expect(uic.animating_this_frame);
+    try std.testing.expect(pctx.needs_continuous_redraw);
+    try std.testing.expect(uic.dirty_rect != null);
+
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_r, 40, 11, false, false, false);
+    Scene.build(&uic, &st);
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+
+    // Frame 3: scroll down, then shrink list (simulating collapse) -> Pass.input == Pass.paint
+    const scroll_st = uic.useState(ScrollState, "test_tree_scroll", .{});
+    scroll_st.scroll_y = 320.0;
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 0, 0, false, false, false);
+    Scene.build(&uic, &st);
+    uic.endPass();
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_r, 0, 0, false, false, false);
+    Scene.build(&uic, &st);
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+
+    // Shrink item_count while scroll_y = 320 -> endScrollBox clamps scroll_y to 0 cleanly
+    st.item_count = 2;
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, 0, 0, false, false, false);
+    Scene.build(&uic, &st);
+    uic.endPass();
+    try std.testing.expectEqual(@as(f32, 0.0), scroll_st.scroll_y);
+    try std.testing.expect(uic.animating_this_frame);
+
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_r, 0, 0, false, false, false);
+    Scene.build(&uic, &st);
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+}
+
+test "ui.Context: trackVisualState marks only changed listItemEx rows dirty on data-driven selection change" {
+    const surface = try skia.Surface.initRasterN32Premul(320, 160);
+    defer surface.deinit();
+    const paint = try Paint.init();
+    defer paint.deinit();
+    const font = try Font.init(null, 13.0);
+    defer font.deinit();
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var uic = Context{
+        .arena = arena.allocator(),
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .font_title = font,
+        .font_body = font,
+        .font_mono = font,
+    };
+    defer uic.deinit();
+
+    const win_r = Rect.xywh(0, 0, 320, 160);
+    const Scene = struct {
+        fn build(c_ui: *Context, sel_idx: usize) void {
+            var col = c_ui.column(.{ .padding = Padding.all(8), .gap = 4 });
+            defer col.end();
+            const names = [_][]const u8{ "alpha.zig", "beta.zig", "gamma.zig", "delta.zig" };
+            for (names, 0..) |name, i| {
+                var idg = c_ui.scopedId(i);
+                defer idg.end();
+                _ = c_ui.listItemEx(.{
+                    .label = name,
+                    .selected = (i == sel_idx),
+                    .height = 22.0,
+                });
+            }
+        }
+    };
+
+    // Frame 1: Initial build seeds visual state slots without spurious dirtying after endPass
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, -100, -100, false, false, false);
+    Scene.build(&uic, 0);
+    uic.endPass();
+    uic.clip_damage = win_r;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_r, -100, -100, false, false, false);
+    Scene.build(&uic, 0);
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+
+    // Frame 2: Unchanged items -> 0% idle (dirty_rect == null)
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, -100, -100, false, false, false);
+    Scene.build(&uic, 0);
+    uic.endPass();
+    try std.testing.expect(uic.dirty_rect == null);
+
+    // Frame 3: Programmatic selection move 0 -> 2 marks only rows 0 and 2 dirty (2 damage rects)
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, -100, -100, false, false, false);
+    Scene.build(&uic, 2);
+    uic.endPass();
+    try std.testing.expect(uic.dirty_rect != null);
+    try std.testing.expectEqual(@as(usize, 2), uic.damage_list.len);
+    uic.clip_damage = uic.dirty_rect;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_r, -100, -100, false, false, false);
+    Scene.build(&uic, 2);
+    uic.endPass();
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+
+    // Frame 4: Settled again -> dirty_rect == null
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, -100, -100, false, false, false);
+    Scene.build(&uic, 2);
+    uic.endPass();
+    try std.testing.expect(uic.dirty_rect == null);
+}
+
+test "ui.Context: 2-phase CrashBreadcrumbs tracking across Pass.input and Pass.paint" {
+    const surface = try skia.Surface.initRasterN32Premul(320, 160);
+    defer surface.deinit();
+    const paint = try Paint.init();
+    defer paint.deinit();
+    const font = try Font.init(null, 13.0);
+    defer font.deinit();
+
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform.PlatformContext{ .width = 320.0, .height = 160.0 };
+    pctx.bindHostStores(&store, &snap);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    var uic = Context{
+        .arena = arena.allocator(),
+        .canvas = surface.canvas(),
+        .paint = paint,
+        .font_title = font,
+        .font_body = font,
+        .font_mono = font,
+        .platform_ctx = &pctx,
+    };
+    defer uic.deinit();
+
+    const win_r = Rect.xywh(0, 0, 320, 160);
+    const Scene = struct {
+        fn build(c_ui: *Context, p_ctx: *platform.PlatformContext) !void {
+            var s1 = c_ui.scopedState("root_panel");
+            defer s1.end();
+            var col = c_ui.column(.{ .padding = Padding.all(8), .gap = 4 });
+            defer col.end();
+            var s2 = c_ui.scopedState("toolbar");
+            defer s2.end();
+            try std.testing.expectEqualStrings("root_panel/toolbar", p_ctx.breadcrumbs.uiScope());
+            _ = c_ui.btn("Action##bc_btn", .{ .w = .pixels(100), .h = 28 });
+            try std.testing.expectEqualStrings("Action##bc_btn", p_ctx.breadcrumbs.uiLastWidget());
+            try std.testing.expect(p_ctx.breadcrumbs.ui_top_widget_id != 0);
+            try std.testing.expectEqual(@as(u8, 2), p_ctx.breadcrumbs.ui_id_depth);
+        }
+    };
+
+    _ = arena.reset(.retain_capacity);
+    uic.beginPass(.input, arena.allocator(), surface.canvas(), win_r, -100, -100, false, false, false);
+    try std.testing.expectEqual(@as(u8, 1), pctx.breadcrumbs.ui_pass);
+    try Scene.build(&uic, &pctx);
+    try std.testing.expect(pctx.breadcrumbs.ui_rect_count > 0);
+    uic.endPass();
+    try std.testing.expectEqual(@as(u8, 0), pctx.breadcrumbs.ui_pass);
+
+    uic.clip_damage = win_r;
+    uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_r, -100, -100, false, false, false);
+    try std.testing.expectEqual(@as(u8, 2), pctx.breadcrumbs.ui_pass);
+    try Scene.build(&uic, &pctx);
+    uic.endPass();
+    try std.testing.expectEqual(@as(u8, 0), pctx.breadcrumbs.ui_pass);
+    try std.testing.expectEqual(uic.last_input_rect_count, uic.last_paint_rect_count);
+    try std.testing.expectEqual(@as(u32, @truncate(uic.last_paint_rect_count)), pctx.breadcrumbs.ui_rect_count);
 }
 

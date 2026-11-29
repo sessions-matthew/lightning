@@ -4,11 +4,37 @@ const c = @import("c/root.zig");
 const root = @import("root.zig");
 const Error = root.Error;
 
-pub const DirectContext = struct {
+const GuestDirectContext = struct {
+    ptr: *c.gr_direct_context_t,
+
+    pub fn initMetal(_: *anyopaque, _: *anyopaque) Error!GuestDirectContext {
+        return Error.InvalidSurface;
+    }
+    pub fn initGl() Error!GuestDirectContext {
+        return Error.InvalidSurface;
+    }
+    pub fn deinit(_: GuestDirectContext) void {}
+    pub fn flushAndSubmit(_: GuestDirectContext, _: bool) void {}
+    pub fn setResourceCacheLimit(_: GuestDirectContext, _: usize) void {}
+    pub fn getResourceCacheUsage(_: GuestDirectContext) struct { resources: i32, bytes: usize } {
+        return .{ .resources = 0, .bytes = 0 };
+    }
+    pub fn purgeUnlockedResources(_: GuestDirectContext, _: bool) void {}
+    pub fn performDeferredCleanup(_: GuestDirectContext, _: i64) void {}
+    pub fn freeGpuResources(_: GuestDirectContext) void {}
+    pub fn resetContext(_: GuestDirectContext) void {}
+};
+
+pub const DirectContext = if (root.is_wasm_guest) GuestDirectContext else struct {
     ptr: *c.gr_direct_context_t,
 
     pub fn initMetal(device: *anyopaque, queue: *anyopaque) Error!DirectContext {
         const ptr = c.gr_direct_context_make_metal(device, queue) orelse return Error.InvalidSurface;
+        return .{ .ptr = ptr };
+    }
+
+    pub fn initGl() Error!DirectContext {
+        const ptr = c.gr_direct_context_make_gl(null) orelse return Error.InvalidSurface;
         return .{ .ptr = ptr };
     }
 
@@ -41,5 +67,9 @@ pub const DirectContext = struct {
 
     pub fn freeGpuResources(self: DirectContext) void {
         c.gr_direct_context_free_gpu_resources(self.ptr);
+    }
+
+    pub fn resetContext(self: DirectContext) void {
+        c.gr_direct_context_reset_context(self.ptr, 0xffffffff);
     }
 };

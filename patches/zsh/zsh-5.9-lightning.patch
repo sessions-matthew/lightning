@@ -1,0 +1,1222 @@
+diff -ruN zsh_baseline/Src/builtin.c zsh_target/Src/builtin.c
+--- zsh_baseline/Src/builtin.c	2022-05-14 11:59:21
++++ zsh_target/Src/builtin.c	2026-11-22 21:40:33
+@@ -2210,6 +2210,10 @@
+ 	    zerrnam(cname, "%s: restricted", pname);
+ 	    return pm;
+ 	}
++#ifdef LIGHTNING_EMBEDDED_ZSH
++	if (!(on & PM_LOCAL))
++	    pm = lightning_cow_param_for_subsh(pm);
++#endif
+ 	if ((on & PM_UNIQUE) && !(pm->node.flags & PM_READONLY & ~off)) {
+ 	    Param apm;
+ 	    char **x;
+@@ -5825,6 +5829,21 @@
+      * a later value always overrides an earlier.
+      */
+     exit_val = val;
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    if (subsh) {
++	if (from_where == ZEXIT_DEFERRED)
++	    return;
++	errflag = 0;
++	lastval = val;
++	if (sigtrapped[SIGEXIT]) {
++	    int was_trap = sigtrapped[SIGEXIT];
++	    sigtrapped[SIGEXIT] = 0;
++	    if (was_trap)
++		dotrap(SIGEXIT);
++	}
++	lightning_zsh_exit(val);
++    }
++#endif
+     if (shell_exiting == -1) {
+ 	retflag = 1;
+ 	breaks = loops;
+diff -ruN zsh_baseline/Src/exec.c zsh_target/Src/exec.c
+--- zsh_baseline/Src/exec.c	2022-05-14 11:59:21
++++ zsh_target/Src/exec.c	2026-11-22 21:40:30
+@@ -53,6 +53,156 @@
+     Emulation_options sticky;
+     struct funcstack fstack;
+ };
++
++#ifdef LIGHTNING_EMBEDDED_ZSH
++typedef struct LightningSubshState {
++    int prev_param_scope;
++    Heap saved_heaps;
++    char saved_cwd[PATH_MAX];
++    char *saved_pwd;
++    char *saved_oldpwd;
++    mode_t saved_umask;
++    char saved_opts[OPT_SIZE];
++    int saved_emulation;
++    int saved_subsh;
++    int saved_zsh_subshell;
++    int saved_thisjob;
++    int saved_list_pipe;
++    int saved_cmdsp;
++    int saved_loops;
++    int saved_breaks;
++    int saved_contflag;
++    int saved_retflag;
++    int saved_errflag;
++    int saved_lastval;
++    int saved_queue_level;
++    int saved_exit_val;
++    int saved_noerrexit;
++    int saved_intrap;
++    int saved_sfcontext;
++    Funcstack saved_funcstack;
++    char **saved_env;
++    int saved_forklevel;
++} LightningSubshState;
++
++static void
++lightning_subsh_begin(LightningSubshState *ss)
++{
++    int sig;
++    memset(ss, 0, sizeof(*ss));
++    if (!lightning_zsh_getcwd(ss->saved_cwd, sizeof(ss->saved_cwd)))
++	strcpy(ss->saved_cwd, "/");
++    ss->saved_pwd = ztrdup(pwd);
++    ss->saved_oldpwd = ztrdup(oldpwd);
++    ss->saved_umask = umask(0);
++    umask(ss->saved_umask);
++    memcpy(ss->saved_opts, opts, sizeof(opts));
++    ss->saved_emulation = emulation;
++    ss->saved_subsh = subsh;
++    ss->saved_zsh_subshell = zsh_subshell;
++    ss->saved_thisjob = thisjob;
++    ss->saved_list_pipe = list_pipe;
++    ss->saved_cmdsp = cmdsp;
++    ss->saved_loops = loops;
++    ss->saved_breaks = breaks;
++    ss->saved_contflag = contflag;
++    ss->saved_retflag = retflag;
++    ss->saved_errflag = errflag;
++    ss->saved_lastval = lastval;
++    ss->saved_queue_level = queue_signal_level();
++    ss->saved_exit_val = exit_val;
++    ss->saved_noerrexit = noerrexit;
++    ss->saved_intrap = intrap;
++    ss->saved_sfcontext = sfcontext;
++    ss->saved_funcstack = funcstack;
++    ss->saved_env = zarrdup(environ);
++
++    opts[LOCALTRAPS] = 1;
++    starttrapscope();
++    ss->saved_forklevel = forklevel;
++    ss->prev_param_scope = lightning_enter_subsh_param_scope();
++    forklevel = locallevel;
++    for (sig = 0; sig < SIGCOUNT; sig++) {
++	if (!(sigtrapped[sig] & ZSIG_FUNC) &&
++	    !(isset(POSIXTRAPS) && (sigtrapped[sig] & ZSIG_IGNORED)))
++	    unsettrap(sig);
++    }
++    ss->saved_heaps = new_heaps();
++
++    subsh = 1;
++    zsh_subshell++;
++    opts[MONITOR] = 0;
++    opts[USEZLE] = 0;
++    thisjob = -1;
++    list_pipe = 0;
++    loops = 0;
++    breaks = 0;
++    contflag = 0;
++    retflag = 0;
++    errflag = 0;
++    exit_val = 0;
++    noerrexit = 0;
++}
++
++static void
++lightning_subsh_end(LightningSubshState *ss)
++{
++    lightning_unwind_heaps_and_restore(ss->saved_heaps);
++
++    lightning_leave_subsh_param_scope(ss->prev_param_scope);
++    forklevel = ss->saved_forklevel;
++    endtrapscope();
++
++    while (environ && environ[0]) {
++	char *eq = strchr(environ[0], '=');
++	if (eq) {
++	    size_t klen = (size_t)(eq - environ[0]);
++	    char *kbuf = (char *)malloc(klen + 1);
++	    if (!kbuf)
++		break;
++	    memcpy(kbuf, environ[0], klen);
++	    kbuf[klen] = '\0';
++	    unsetenv(kbuf);
++	    free(kbuf);
++	} else {
++	    break;
++	}
++    }
++    if (ss->saved_env) {
++	char **ep;
++	for (ep = ss->saved_env; *ep; ep++)
++	    zputenv(*ep);
++	freearray(ss->saved_env);
++	ss->saved_env = NULL;
++    }
++
++    (void)lightning_zsh_chdir(ss->saved_cwd);
++    zsfree(pwd);
++    pwd = ss->saved_pwd;
++    zsfree(oldpwd);
++    oldpwd = ss->saved_oldpwd;
++    umask(ss->saved_umask);
++    memcpy(opts, ss->saved_opts, sizeof(opts));
++    emulation = ss->saved_emulation;
++    subsh = ss->saved_subsh;
++    zsh_subshell = ss->saved_zsh_subshell;
++    thisjob = ss->saved_thisjob;
++    list_pipe = ss->saved_list_pipe;
++    cmdsp = ss->saved_cmdsp;
++    loops = ss->saved_loops;
++    breaks = ss->saved_breaks;
++    contflag = ss->saved_contflag;
++    retflag = ss->saved_retflag;
++    errflag = ss->saved_errflag;
++    lastval = ss->saved_lastval;
++    exit_val = ss->saved_exit_val;
++    noerrexit = ss->saved_noerrexit;
++    intrap = ss->saved_intrap;
++    sfcontext = ss->saved_sfcontext;
++    funcstack = ss->saved_funcstack;
++    restore_queue_signals(ss->saved_queue_level);
++}
++#endif
+ typedef struct funcsave *Funcsave;
+ 
+ /*
+@@ -302,6 +452,7 @@
+ /**/
+ #endif /* HAVE_GETRLIMIT */
+ 
++#ifndef LIGHTNING_EMBEDDED_ZSH
+ /* fork and set limits */
+ 
+ /**/
+@@ -340,6 +491,7 @@
+ #endif
+     return pid;
+ }
++#endif /* !LIGHTNING_EMBEDDED_ZSH */
+ 
+ /*
+  *   Allen Edeln gebiet ich Andacht,
+@@ -456,6 +608,9 @@
+     return lastval;
+ }
+ 
++#define MAXCMDLEN (PATH_MAX*4)
++
++#ifndef LIGHTNING_EMBEDDED_ZSH
+ /* execve after handling $_ and #! */
+ 
+ #define POUNDBANGLIMIT 128
+@@ -591,8 +746,6 @@
+     return eno;
+ }
+ 
+-#define MAXCMDLEN (PATH_MAX*4)
+-
+ /* test whether we really want to believe the error number */
+ 
+ /**/
+@@ -606,6 +759,7 @@
+     return ((e != EACCES || !access(dir, X_OK)) &&
+ 	    e != ENOENT && e != ENOTDIR);
+ }
++#endif /* !LIGHTNING_EMBEDDED_ZSH */
+ 
+ /*
+  * Attempt to handle command not found.
+@@ -664,6 +818,7 @@
+     return NULL;
+ }
+ 
++#ifndef LIGHTNING_EMBEDDED_ZSH
+ /* execute an external command */
+ 
+ /**/
+@@ -828,6 +983,7 @@
+ 	zerr("command not found: %s", arg0);
+     _exit((eno == EACCES || eno == ENOEXEC) ? 126 : 127);
+ }
++#endif /* !LIGHTNING_EMBEDDED_ZSH */
+ 
+ #define RET_IF_COM(X) { if (iscom(X)) return docopy ? dupstring(X) : arg0; }
+ 
+@@ -1799,6 +1955,7 @@
+ 		    jn->stat & STAT_DONE &&
+ 		    lastval2 & 0200)
+ 		    killpg(mypgrp, lastval2 & ~0200);
++#ifndef LIGHTNING_EMBEDDED_ZSH
+ 		if (!list_pipe_child && !lpforked && !subsh && jobbing &&
+ 		    (list_pipe || last1 || pline_level) &&
+ 		    ((jn->stat & STAT_STOPPED) ||
+@@ -1899,7 +2056,9 @@
+ 			break;
+ 		    }
+ 		}
+-		else if (subsh && jn->stat & STAT_STOPPED)
++		else
++#endif
++		if (subsh && jn->stat & STAT_STOPPED)
+ 		    thisjob = newjob;
+ 		else
+ 		    break;
+@@ -2231,6 +2390,16 @@
+ 	 * is set up to handle it.
+ 	 */
+ 	child_block();
++#ifdef LIGHTNING_EMBEDDED_ZSH
++	lightning_zsh_spawn_multio_worker(mn->rflag, mn->pipe, mn->fds, mn->ct);
++	for (i = 0; i < mn->ct; i++)
++	    zclose(mn->fds[i]);
++	zclose(mn->pipe);
++	mn->ct = 1;
++	mn->fds[0] = fd;
++	child_unblock();
++	return;
++#else
+ 	if ((pid = zfork(&bgtime))) {
+ 	    for (i = 0; i < mn->ct; i++)
+ 		zclose(mn->fds[i]);
+@@ -2275,6 +2444,7 @@
+ 		}
+ 	}
+ 	_exit(0);
++#endif
+     } else if (fd >= 0 && type == REDIR_CLOSE)
+ 	mfds[fd] = NULL;
+ }
+@@ -2295,6 +2465,7 @@
+ 	}
+ }
+ 
++#ifndef LIGHTNING_EMBEDDED_ZSH
+ /**/
+ static void
+ closeallelse(struct multio *mn)
+@@ -2313,6 +2484,7 @@
+ 		zclose(i);
+ 	}
+ }
++#endif /* !LIGHTNING_EMBEDDED_ZSH */
+ 
+ /*
+  * A multio is a list of fds associated with a certain fd.
+@@ -2735,6 +2907,7 @@
+     }
+ }
+ 
++#ifndef LIGHTNING_EMBEDDED_ZSH
+ /**/
+ static int
+ execcmd_fork(Estate state, int how, int type, Wordcode varspc,
+@@ -2821,6 +2994,7 @@
+ 
+     return 0;
+ }
++#endif /* !LIGHTNING_EMBEDDED_ZSH */
+ 
+ /*
+  * Execute a command at the lowest level of the hierarchy.
+@@ -2844,6 +3018,12 @@
+     /* Various flags to the command. */
+     int cflags = 0, orig_cflags = 0, checked = 0, oautocont = -1;
+     FILE *oxtrerr = xtrerr, *newxtrerr = NULL;
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    int lightning_is_sync_subsh = 0;
++    int lightning_sub_tmp = -1;
++    int lightning_sub_tmp_dup = -1;
++    int lightning_had_multio = 0;
++#endif
+     /*
+      * Retrieve parameters for quick reference (they are unique
+      * to us so we can modify the structure if we want).
+@@ -2907,6 +3087,12 @@
+ 	    pushnode(args, dupstring("fg"));
+     }
+ 
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    if ((how & Z_ASYNC) || output)
++	text = getjobtext(state->prog, eparams->beg);
++    else
++	text = NULL;
++#else
+     if ((how & Z_ASYNC) || output ||
+ 	(last1 == 2 && input && EMULATION(EMULATE_SH))) {
+ 	/*
+@@ -2931,6 +3117,7 @@
+ 	last1 = forked = 1;
+     } else
+ 	text = NULL;
++#endif
+ 
+     /* Check if it's a builtin needing automatic MAGIC_EQUALS_SUBST      *
+      * handling.  Things like typeset need this.  We can't detect the    *
+@@ -3567,6 +3754,16 @@
+      * current shell.                                                         *
+      **************************************************************************/
+ 
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    lightning_is_sync_subsh = ((is_cursh && output) || type == WC_SUBSH);
++    if ((is_cursh || type == WC_SUBSH) && !output) {
++	jobtab[thisjob].stat |= STAT_CURSH;
++	if (!jobtab[thisjob].procs)
++	    jobtab[thisjob].stat |= STAT_NOPRINT;
++	if (is_builtin)
++	    jobtab[thisjob].stat |= STAT_BUILTIN;
++    }
++#else
+     if (!forked) {
+ 	if (!do_exec &&
+ 	    (((is_builtin || is_shfunc) && output) ||
+@@ -3607,6 +3804,7 @@
+ 		forked = 1;
+ 	}
+     }
++#endif
+ 
+     if ((esglob = !(cflags & BINF_NOGLOB)) && args && eparams->htok) {
+ 	LinkList oargs = args;
+@@ -3629,10 +3827,25 @@
+     }
+ 
+     /* Add pipeline input/output to mnodes */
++#ifdef LIGHTNING_EMBEDDED_ZSH
+     if (input)
++	addfd(forked, save, mfds, 0, dup(input), 0, NULL);
++    if (output) {
++	if (lightning_is_sync_subsh) {
++	    lightning_sub_tmp = lightning_zsh_open_temp_rw();
++	    lightning_sub_tmp_dup = (lightning_sub_tmp >= 0) ? dup(lightning_sub_tmp) : -1;
++	    if (lightning_sub_tmp >= 0)
++		addfd(forked, save, mfds, 1, lightning_sub_tmp, 1, NULL);
++	} else {
++	    addfd(forked, save, mfds, 1, dup(output), 1, NULL);
++	}
++    }
++#else
++    if (input)
+ 	addfd(forked, save, mfds, 0, input, 0, NULL);
+     if (output)
+ 	addfd(forked, save, mfds, 1, output, 1, NULL);
++#endif
+ 
+     /* Do process substitutions */
+     if (redir)
+@@ -3872,8 +4085,12 @@
+     /* We are done with redirection.  close the mnodes, *
+      * spawning tee/cat processes as necessary.         */
+     for (i = 0; i < 10; i++)
+-	if (mfds[i] && mfds[i]->ct >= 2)
++	if (mfds[i] && mfds[i]->ct >= 2) {
++#ifdef LIGHTNING_EMBEDDED_ZSH
++	    lightning_had_multio = 1;
++#endif
+ 	    closemn(mfds, i, REDIR_CLOSE);
++	}
+ 
+     if (nullexec) {
+ 	/*
+@@ -3910,6 +4127,27 @@
+ 	}
+     } else if (isset(EXECOPT) && !errflag) {
+ 	int q = queue_signal_level();
++#ifdef LIGHTNING_EMBEDDED_ZSH
++	LightningSubshState lightning_ss;
++	LightningSubshJmp lightning_sub_jmp;
++	Wordcode lightning_subsh_end_pc = NULL;
++	int lightning_sub_active = 0;
++	int lightning_jmp_pushed = 0;
++	int lightning_sub_rc = 0;
++	if (lightning_is_sync_subsh) {
++	    if (type == WC_SUBSH)
++		lightning_subsh_end_pc = state->pc + WC_SUBSH_SKIP(state->pc[-1]);
++	    lightning_subsh_begin(&lightning_ss);
++	    lightning_sub_active = 1;
++	    if (lightning_zsh_push_subsh_jmp(&lightning_sub_jmp) == 0) {
++		lightning_jmp_pushed = 1;
++		if (sigsetjmp(lightning_sub_jmp.buf, 0) != 0) {
++		    lightning_sub_rc = lightning_sub_jmp.exit_code;
++		    goto lightning_sync_subsh_done;
++		}
++	    }
++	}
++#endif
+ 	/*
+ 	 * We delay the entersubsh() to here when we are exec'ing
+ 	 * the current shell (including a fake exec to run a builtin then
+@@ -4189,6 +4427,157 @@
+ 		restore_params(restorelist, removelist);
+ 
+ 	} else {
++#ifdef LIGHTNING_EMBEDDED_ZSH
++	    if (type == WC_SIMPLE || type == WC_TYPESET) {
++		LinkList restorelist = 0, removelist = 0;
++		char *arg0, *cmd_path = NULL, *z, *upth;
++		char **argv, **uargv, **newenvp = NULL;
++		char buf2[MAXCMDLEN + 1];
++		struct timeval bgtime;
++		int spawn_err = 0, pid = -1, argc = 0, i_arg;
++
++		if (varspc) {
++		    save_params(state, varspc, &restorelist, &removelist);
++		    addvars(state, varspc,
++			    ADDVAR_EXPORT | ADDVAR_RESTRICT | ADDVAR_RESTORE);
++		    if (errflag) {
++			if (restorelist)
++			    restore_params(restorelist, removelist);
++			lastval = 1;
++			goto lightning_ext_done;
++		    }
++		}
++
++		arg0 = (char *) peekfirst(args);
++		if (isset(RESTRICTED) && (strchr(arg0, '/') || use_defpath)) {
++		    zerr("%s: restricted", arg0);
++		    spawn_err = EACCES;
++		    lastval = 1;
++		    goto lightning_ext_restore;
++		}
++		if (unset(RESTRICTED) && (z = zgetenv("ARGV0"))) {
++		    setdata(firstnode(args), (void *) ztrdup(z));
++		    unsetenv("ARGV0");
++		} else if (cflags & BINF_DASH) {
++		    snprintf(buf2, sizeof(buf2), "-%s", arg0);
++		    setdata(firstnode(args), (void *) ztrdup(buf2));
++		}
++
++		argv = makecline(args);
++		if (cflags & BINF_CLEARENV)
++		    newenvp = blank_env;
++
++		cmd_path = findcmd(arg0, 1, use_defpath);
++		if (!cmd_path) {
++		    char *uarg0 = dupstring(arg0);
++		    unmetafy(uarg0, NULL);
++		    if (strchr(uarg0, '/') && access(uarg0, F_OK) == 0)
++			spawn_err = EACCES;
++		    if (spawn_err)
++			zerr("%e: %s", spawn_err, arg0);
++		    else if (commandnotfound(arg0, args) == 0)
++			spawn_err = -1;
++		    else
++			zerr("command not found: %s", arg0);
++		} else {
++		    upth = dupstring(cmd_path);
++		    unmetafy(upth, NULL);
++		    while (argv[argc])
++			argc++;
++		    uargv = (char **) hcalloc((argc + 1) * sizeof(char *));
++		    for (i_arg = 0; i_arg < argc; i_arg++) {
++			uargv[i_arg] = dupstring(argv[i_arg]);
++			unmetafy(uargv[i_arg], NULL);
++		    }
++		    uargv[argc] = NULL;
++		    if (!text)
++			text = getjobtext(state->prog, eparams->beg);
++		    gettimeofday(&bgtime, NULL);
++		    pid = lightning_zsh_spawn_external(
++			upth, uargv, newenvp, NULL, 0, 1, 2,
++			!(how & Z_ASYNC), &spawn_err
++		    );
++		    if (pid < 0)
++			zerr("%e: %s", spawn_err ? spawn_err : ENOENT, arg0);
++		}
++
++		if (pid >= 0) {
++		    if (how & Z_ASYNC)
++			lastpid = (zlong) pid;
++		    addproc(pid, text, 0, &bgtime, -1, -1);
++		} else {
++		    int fail_rc = (spawn_err == -1) ? 0 :
++			((spawn_err == EACCES || spawn_err == ENOEXEC) ? 126 : 127);
++		    lastval = fail_rc;
++		    if (output || (how & Z_ASYNC) ||
++			(thisjob != -1 && jobtab[thisjob].procs)) {
++			pid_t spid;
++			gettimeofday(&bgtime, NULL);
++			spid = lightning_zsh_record_completed_proc(fail_rc);
++			addproc(spid, text, 0, &bgtime, -1, -1);
++		    }
++		}
++
++	      lightning_ext_restore:
++		if (restorelist)
++		    restore_params(restorelist, removelist);
++		if (do_exec && pid >= 0) {
++		    if (thisjob != -1)
++			waitjobs();
++		    if (!subsh)
++			zexit(lastval, ZEXIT_NORMAL);
++		    lightning_zsh_exit(lastval);
++		}
++	      lightning_ext_done:
++		restore_queue_signals(q);
++	    } else {		/* ( ... ) */
++		DPUTS(varspc,
++		      "BUG: assignment before complex command");
++		list_pipe = 0;
++		pipecleanfilelist(filelist, 0);
++		DPUTS(type != WC_SUBSH, "Not sure what we're doing.");
++		/* Skip word only used for try/always blocks */
++		state->pc++;
++		execlist(state, 0, 1);
++	    }
++	}
++	if (lightning_sub_active) {
++	    int sub_errflag;
++	    lightning_sub_rc = lastval;
++	  lightning_sync_subsh_done:
++	    if (lightning_subsh_end_pc)
++		state->pc = lightning_subsh_end_pc;
++	    if (lightning_jmp_pushed)
++		lightning_zsh_pop_subsh_jmp(&lightning_sub_jmp);
++	    fflush(stdout);
++	    fflush(stderr);
++	    sub_errflag = errflag;
++	    lightning_subsh_end(&lightning_ss);
++	    if (sub_errflag & ERRFLAG_INT)
++		errflag |= ERRFLAG_INT;
++	    lastval = lightning_sub_rc;
++	    fixfds(save);
++	    if (lightning_had_multio) {
++		lightning_zsh_wait_multio_workers();
++		lightning_had_multio = 0;
++	    }
++	    if (output && lightning_sub_tmp_dup >= 0) {
++		struct timeval bgtime;
++		pid_t spid;
++		if (close_if_forked >= 0) {
++		    lseek(lightning_sub_tmp_dup, 0, SEEK_SET);
++		    dup2(lightning_sub_tmp_dup, close_if_forked);
++		}
++		close(lightning_sub_tmp_dup);
++		lightning_sub_tmp_dup = -1;
++		gettimeofday(&bgtime, NULL);
++		spid = lightning_zsh_record_completed_proc(lightning_sub_rc);
++		addproc(spid, text, 0, &bgtime, -1, -1);
++	    }
++	    goto done;
++	}
++    }
++#else
+ 	    if (!subsh) {
+ 	        /* for either implicit or explicit "exec", decrease $SHLVL
+ 		 * as we're now done as a shell */
+@@ -4241,6 +4630,7 @@
+ 	    }
+ 	}
+     }
++#endif
+ 
+   err:
+     if (forked) {
+@@ -4277,6 +4667,16 @@
+ 	_realexit();
+     }
+     fixfds(save);
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    if (lightning_sub_tmp_dup >= 0) {
++	close(lightning_sub_tmp_dup);
++	lightning_sub_tmp_dup = -1;
++    }
++    if (lightning_had_multio && is_cursh) {
++	lightning_zsh_wait_multio_workers();
++	lightning_had_multio = 0;
++    }
++#endif
+ 
+  done:
+     if (isset(POSIXBUILTINS) &&
+@@ -4658,6 +5058,59 @@
+ 	}
+ 	return retval;
+     }
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    {
++	int sub_fd = lightning_zsh_open_temp_rw();
++	int read_fd, saved_stdout, sub_rc, sub_errflag, pushed;
++	LightningSubshState ss;
++	LightningSubshJmp sub_jmp;
++	LinkList retval;
++	if (sub_fd < 0) {
++	    errflag |= ERRFLAG_ERROR;
++	    cmdoutpid = 0;
++	    return NULL;
++	}
++	read_fd = movefd(dup(sub_fd));
++	if (read_fd < 0) {
++	    close(sub_fd);
++	    errflag |= ERRFLAG_ERROR;
++	    cmdoutpid = 0;
++	    return NULL;
++	}
++	saved_stdout = movefd(dup(1));
++	redup(sub_fd, 1);
++	lightning_subsh_begin(&ss);
++	pushed = (lightning_zsh_push_subsh_jmp(&sub_jmp) == 0);
++	if (!pushed || sigsetjmp(sub_jmp.buf, 0) == 0) {
++	    cmdpush(CS_CMDSUBST);
++	    execode(prog, 0, 1, "cmdsubst");
++	    cmdpop();
++	    sub_rc = lastval;
++	} else {
++	    sub_rc = sub_jmp.exit_code;
++	}
++	if (pushed)
++	    lightning_zsh_pop_subsh_jmp(&sub_jmp);
++	fflush(stdout);
++	fflush(stderr);
++	sub_errflag = errflag;
++	lightning_subsh_end(&ss);
++	if (sub_errflag & ERRFLAG_INT)
++	    errflag |= ERRFLAG_INT;
++	if (saved_stdout >= 0)
++	    redup(saved_stdout, 1);
++	else
++	    zclose(1);
++	lightning_zsh_wait_multio_workers();
++	lseek(read_fd, 0, SEEK_SET);
++	retval = readoutput(read_fd, qt, NULL);
++	fdtable[read_fd] = FDT_UNUSED;
++	cmdoutpid = 0;
++	cmdoutval = sub_rc;
++	lastval = sub_rc;
++	return retval;
++    }
++#else
+     if (mpipe(pipes) < 0) {
+ 	errflag |= ERRFLAG_ERROR;
+ 	cmdoutpid = 0;
+@@ -4696,6 +5149,7 @@
+     zerr("exit returned in child!!");
+     kill(getpid(), SIGKILL);
+     return NULL;
++#endif
+ }
+ 
+ /* read output of command substitution
+@@ -4877,6 +5331,42 @@
+ 	return nam;
+     }
+ 
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    {
++	int saved_stdout = movefd(dup(1));
++	int sub_rc, sub_errflag, pushed;
++	LightningSubshState ss;
++	LightningSubshJmp sub_jmp;
++	child_unblock();
++	redup(fd, 1);
++	lightning_subsh_begin(&ss);
++	pushed = (lightning_zsh_push_subsh_jmp(&sub_jmp) == 0);
++	if (!pushed || sigsetjmp(sub_jmp.buf, 0) == 0) {
++	    cmdpush(CS_CMDSUBST);
++	    execode(prog, 0, 1, "equalsubst");
++	    cmdpop();
++	    sub_rc = lastval;
++	} else {
++	    sub_rc = sub_jmp.exit_code;
++	}
++	if (pushed)
++	    lightning_zsh_pop_subsh_jmp(&sub_jmp);
++	fflush(stdout);
++	fflush(stderr);
++	sub_errflag = errflag;
++	lightning_subsh_end(&ss);
++	if (sub_errflag & ERRFLAG_INT)
++	    errflag |= ERRFLAG_INT;
++	if (saved_stdout >= 0)
++	    redup(saved_stdout, 1);
++	else
++	    zclose(1);
++	lightning_zsh_wait_multio_workers();
++	cmdoutpid = 0;
++	cmdoutval = sub_rc;
++	return nam;
++    }
++#else
+     if ((cmdoutpid = pid = zfork(NULL)) == -1) {
+ 	/* fork error */
+ 	close(fd);
+@@ -4901,6 +5391,7 @@
+     zerr("exit returned in child!!");
+     kill(getpid(), SIGKILL);
+     return NULL;
++#endif
+ }
+ 
+ #if !defined(PATH_DEV_FD) && defined(HAVE_FIFOS)
+@@ -4972,6 +5463,62 @@
+     entersubsh(ESUB_ASYNC|ESUB_PGRP, NULL);
+     redup(fd, out);
+ #else /* PATH_DEV_FD */
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    {
++	int sub_fd, read_fd, saved_stdout, sub_errflag, pushed;
++	LightningSubshState ss;
++	LightningSubshJmp sub_jmp;
++	(void)pid;
++	(void)bgtime;
++	if (thisjob == -1) {
++	    zerr("process substitution %s cannot be used here", cmd);
++	    return NULL;
++	}
++	if (!out) {
++	    zwarn("output process substitution >(...) is not supported without fork");
++	    return NULL;
++	}
++	pnam = zhalloc(strlen(PATH_DEV_FD) + 1 + DIGBUFSIZE);
++	if (!(prog = parsecmd(cmd, eptr)))
++	    return NULL;
++	sub_fd = lightning_zsh_open_temp_rw();
++	if (sub_fd < 0)
++	    return NULL;
++	read_fd = movefd(dup(sub_fd));
++	if (read_fd < 0) {
++	    close(sub_fd);
++	    return NULL;
++	}
++	saved_stdout = movefd(dup(1));
++	redup(sub_fd, 1);
++	lightning_subsh_begin(&ss);
++	pushed = (lightning_zsh_push_subsh_jmp(&sub_jmp) == 0);
++	if (!pushed || sigsetjmp(sub_jmp.buf, 0) == 0) {
++	    cmdpush(CS_CMDSUBST);
++	    execode(prog, 0, 1, "insubst");
++	    cmdpop();
++	}
++	if (pushed)
++	    lightning_zsh_pop_subsh_jmp(&sub_jmp);
++	fflush(stdout);
++	fflush(stderr);
++	sub_errflag = errflag;
++	lightning_subsh_end(&ss);
++	if (sub_errflag & ERRFLAG_INT)
++	    errflag |= ERRFLAG_INT;
++	if (saved_stdout >= 0)
++	    redup(saved_stdout, 1);
++	else
++	    zclose(1);
++	lightning_zsh_wait_multio_workers();
++	lseek(read_fd, 0, SEEK_SET);
++	fdtable[read_fd] = FDT_PROC_SUBST;
++	addfilelist(NULL, read_fd);
++	procsubstpid = 0;
++	sprintf(pnam, "%s/%d", PATH_DEV_FD, read_fd);
++	return pnam;
++    }
++#else
+     int pipes[2], fd;
+ 
+     if (thisjob == -1) {
+@@ -5004,6 +5551,7 @@
+     entersubsh(ESUB_ASYNC|ESUB_PGRP, NULL);
+     redup(pipes[out], out);
+     closem(FDT_UNUSED, 0);   /* this closes pipes[!out] as well */
++#endif /* !LIGHTNING_EMBEDDED_ZSH */
+ #endif /* PATH_DEV_FD */
+ 
+     cmdpush(CS_CMDSUBST);
+@@ -5039,6 +5587,54 @@
+ 	zerr("invalid syntax for process substitution in redirection");
+ 	return -1;
+     }
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    {
++	int sub_fd, read_fd, saved_stdout, sub_errflag, pushed;
++	LightningSubshState ss;
++	LightningSubshJmp sub_jmp;
++	(void)pipes;
++	(void)pid;
++	(void)bgtime;
++	(void)nullexec;
++	if (!out) {
++	    zwarn("output process substitution > >(...) is not supported without fork");
++	    return -1;
++	}
++	sub_fd = lightning_zsh_open_temp_rw();
++	if (sub_fd < 0)
++	    return -1;
++	read_fd = movefd(dup(sub_fd));
++	if (read_fd < 0) {
++	    close(sub_fd);
++	    return -1;
++	}
++	saved_stdout = movefd(dup(1));
++	redup(sub_fd, 1);
++	lightning_subsh_begin(&ss);
++	pushed = (lightning_zsh_push_subsh_jmp(&sub_jmp) == 0);
++	if (!pushed || sigsetjmp(sub_jmp.buf, 0) == 0) {
++	    cmdpush(CS_CMDSUBST);
++	    execode(prog, 0, 1, "insubst");
++	    cmdpop();
++	}
++	if (pushed)
++	    lightning_zsh_pop_subsh_jmp(&sub_jmp);
++	fflush(stdout);
++	fflush(stderr);
++	sub_errflag = errflag;
++	lightning_subsh_end(&ss);
++	if (sub_errflag & ERRFLAG_INT)
++	    errflag |= ERRFLAG_INT;
++	if (saved_stdout >= 0)
++	    redup(saved_stdout, 1);
++	else
++	    zclose(1);
++	lightning_zsh_wait_multio_workers();
++	lseek(read_fd, 0, SEEK_SET);
++	procsubstpid = 0;
++	return read_fd;
++    }
++#else
+     if (mpipe(pipes) < 0)
+ 	return -1;
+     if ((pid = zfork(&bgtime))) {
+@@ -5060,6 +5656,7 @@
+     cmdpop();
+     _realexit();
+     return 0;
++#endif
+ }
+ 
+ /* open pipes with fds >= 10 */
+diff -ruN zsh_baseline/Src/init.c zsh_target/Src/init.c
+--- zsh_baseline/Src/init.c	2022-05-14 11:59:21
++++ zsh_target/Src/init.c	2026-11-22 16:10:30
+@@ -1086,6 +1086,23 @@
+     cached_uid = getuid();
+ 
+     /* Get password entry and set info for `USERNAME' */
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    {
++	char *env_home = zgetenv("HOME");
++	if (env_home && *env_home) {
++	    if (EMULATION(EMULATE_ZSH))
++		home = metafy(env_home, -1, META_DUP);
++# ifdef USE_GETPWUID
++	    if ((pswd = getpwuid(cached_uid)))
++		cached_username = ztrdup(pswd->pw_name);
++	    else
++# endif
++	    {
++		char *env_user = zgetenv("USER");
++		cached_username = ztrdup(env_user ? env_user : "");
++	    }
++	} else
++#endif
+ #ifdef USE_GETPWUID
+     if ((pswd = getpwuid(cached_uid))) {
+ 	if (EMULATION(EMULATE_ZSH))
+@@ -1099,6 +1116,9 @@
+ 	    home = ztrdup("/");
+ 	cached_username = ztrdup("");
+     }
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    }
++#endif
+ 
+     /*
+      * Try a cheap test to see if we can initialize `PWD' from `HOME'.
+diff -ruN zsh_baseline/Src/jobs.c zsh_target/Src/jobs.c
+--- zsh_baseline/Src/jobs.c	2022-05-14 11:59:21
++++ zsh_target/Src/jobs.c	2026-11-22 16:10:34
+@@ -1622,6 +1622,9 @@
+ 	     */
+ 	    pipecleanfilelist(jn->filelist, 0);
+ 	}
++#ifdef LIGHTNING_EMBEDDED_ZSH
++	wait_for_processes();
++#endif
+ 	while (!(errflag & ERRFLAG_ERROR) && jn->stat &&
+ 	       !(jn->stat & STAT_DONE) &&
+ 	       !(interact && (jn->stat & STAT_STOPPED))) {
+@@ -1696,6 +1699,9 @@
+     if (jn->stat & STAT_SUPERJOB)
+ 	waitonejob(jobtab + jn->other);
+     waitonejob(jn);
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    lightning_zsh_wait_multio_workers();
++#endif
+ 
+     thisjob = -1;
+ }
+diff -ruN zsh_baseline/Src/mem.c zsh_target/Src/mem.c
+--- zsh_baseline/Src/mem.c	2022-05-14 11:59:21
++++ zsh_target/Src/mem.c	2026-11-22 16:20:28
+@@ -89,7 +89,7 @@
+ #define MAP_ANONYMOUS MAP_ANON
+ #endif
+ 
+-#if defined(MAP_ANONYMOUS) && defined(MAP_PRIVATE)
++#if defined(MAP_ANONYMOUS) && defined(MAP_PRIVATE) && !defined(LIGHTNING_EMBEDDED_ZSH)
+ 
+ #define USE_MMAP 1
+ #define MMAP_FLAGS (MAP_ANONYMOUS | MAP_PRIVATE)
+@@ -97,6 +97,10 @@
+ #endif
+ #endif
+ 
++#ifdef LIGHTNING_EMBEDDED_ZSH
++# undef USE_MMAP
++#endif
++
+ #ifdef ZSH_MEM_WARNING
+ # ifndef DEBUG
+ #  define DEBUG 1
+@@ -259,6 +263,28 @@
+     fheap = NULL;
+     unqueue_signals();
+ }
++
++#ifdef LIGHTNING_EMBEDDED_ZSH
++/**/
++mod_export void
++lightning_unwind_heaps_and_restore(Heap old)
++{
++    for (;;) {
++	Heap h;
++	int has_sp = 0;
++	for (h = heaps; h; h = h->next) {
++	    if (h->sp) {
++		has_sp = 1;
++		break;
++	    }
++	}
++	if (!has_sp)
++	    break;
++	popheap();
++    }
++    old_heaps(old);
++}
++#endif
+ 
+ /* Temporarily switch to other heaps (or back again). */
+ 
+diff -ruN zsh_baseline/Src/mem.epro zsh_target/Src/mem.epro
+--- zsh_baseline/Src/mem.epro	2026-11-28 20:18:24
++++ zsh_target/Src/mem.epro	2026-11-22 16:19:49
+@@ -7,6 +7,9 @@
+ #endif
+ extern mod_import_function Heap new_heaps _((void));
+ extern mod_import_function void old_heaps _((Heap old));
++#ifdef LIGHTNING_EMBEDDED_ZSH
++extern mod_import_function void lightning_unwind_heaps_and_restore _((Heap old));
++#endif
+ extern mod_import_function Heap switch_heaps _((Heap new));
+ extern mod_import_function void pushheap _((void));
+ extern mod_import_function void freeheap _((void));
+diff -ruN zsh_baseline/Src/params.c zsh_target/Src/params.c
+--- zsh_baseline/Src/params.c	2022-05-14 11:59:21
++++ zsh_target/Src/params.c	2026-11-22 16:02:30
+@@ -53,6 +53,91 @@
+ /**/
+ mod_export int locallevel;
+ 
++#ifdef LIGHTNING_EMBEDDED_ZSH
++static int lightning_subsh_scope_level = 0;
++
++/**/
++mod_export int
++lightning_enter_subsh_param_scope(void)
++{
++    int prev = lightning_subsh_scope_level;
++    startparamscope();
++    lightning_subsh_scope_level = locallevel;
++    return prev;
++}
++
++/**/
++mod_export void
++lightning_leave_subsh_param_scope(int prev_scope)
++{
++    while (locallevel >= lightning_subsh_scope_level && locallevel > 0)
++	endparamscope();
++    lightning_subsh_scope_level = prev_scope;
++}
++
++/**/
++mod_export Param
++lightning_cow_param_for_subsh(Param pm)
++{
++    Param tpm;
++    if (lightning_subsh_scope_level <= 0 || !pm || paramtab != realparamtab)
++	return pm;
++    if (pm->level >= lightning_subsh_scope_level)
++	return pm;
++    if (pm->node.flags & (PM_RO_BY_DESIGN | PM_SINGLE | PM_HASHELEM))
++	return pm;
++    if ((pm->node.flags & (PM_SPECIAL | PM_REMOVABLE)) == (PM_SPECIAL | PM_REMOVABLE))
++	return pm;
++
++    tpm = (Param) zshcalloc(sizeof *tpm);
++    if ((pm->node.flags & (PM_SPECIAL | PM_REMOVABLE)) == PM_SPECIAL) {
++	Param pm2;
++	tpm->node.nam = pm->node.nam;
++	if (pm->ename &&
++	    (pm2 = (Param) paramtab->getnode(paramtab, pm->ename)) &&
++	    pm2->level >= lightning_subsh_scope_level) {
++	    tpm->node.flags = pm->node.flags | PM_NORESTORE;
++	} else if (pm->node.flags & PM_UNSET) {
++	    tpm->node.flags = pm->node.flags;
++	    tpm->base = pm->base;
++	    tpm->width = pm->width;
++	    tpm->level = pm->level;
++	} else {
++	    copyparam(tpm, pm, 1);
++	}
++	tpm->old = pm->old;
++	tpm->level = pm->level;
++	tpm->base = pm->base;
++	tpm->width = pm->width;
++	tpm->env = NULL;
++	pm->old = tpm;
++	pm->level = lightning_subsh_scope_level;
++	if (!strcmp(pm->node.nam, "SECONDS"))
++	    tpm->u.dval = getrawseconds();
++    } else {
++	if (pm->node.flags & PM_UNSET) {
++	    tpm->node.flags = pm->node.flags & ~PM_SPECIAL;
++	    tpm->base = pm->base;
++	    tpm->width = pm->width;
++	    tpm->level = pm->level;
++	    tpm->old = pm->old;
++	    assigngetset(tpm);
++	} else {
++	    copyparam(tpm, pm, 0);
++	}
++	tpm->node.nam = ztrdup(pm->node.nam);
++	if (!(pm->node.flags & PM_SPECIAL))
++	    tpm->ename = pm->ename ? ztrdup(pm->ename) : NULL;
++	tpm->env = NULL;
++	if (pm->env)
++	    delenv(pm);
++	pm->old = tpm;
++	pm->level = lightning_subsh_scope_level;
++    }
++    return pm;
++}
++#endif
++
+ /* Variables holding values of special parameters */
+  
+ /**/
+@@ -1013,6 +1098,10 @@
+ 			 name);
+ 		    return NULL;
+ 		}
++#ifdef LIGHTNING_EMBEDDED_ZSH
++		if (!(flags & PM_LOCAL))
++		    lightning_cow_param_for_subsh(oldpm);
++#endif
+ 		oldpm->node.flags &= ~PM_UNSET;
+ 		if ((oldpm->node.flags & PM_SPECIAL) && oldpm->ename) {
+ 		    Param altpm =
+@@ -1023,6 +1112,10 @@
+ 		return NULL;
+ 	    }
+ 
++#ifdef LIGHTNING_EMBEDDED_ZSH
++	    if (!(flags & PM_LOCAL))
++		lightning_cow_param_for_subsh(oldpm);
++#endif
+ 	    pm = oldpm;
+ 	    pm->base = pm->width = 0;
+ 	    oldpm = pm->old;
+@@ -1038,6 +1131,11 @@
+ 		paramtab->removenode(paramtab, name);
+ 	    }
+ 	    paramtab->addnode(paramtab, ztrdup(name), pm);
++#ifdef LIGHTNING_EMBEDDED_ZSH
++	    if (lightning_subsh_scope_level > 0 && paramtab == realparamtab &&
++		!(flags & PM_LOCAL))
++		pm->level = lightning_subsh_scope_level;
++#endif
+ 	}
+ 
+ 	if (isset(ALLEXPORT) && !(flags & PM_HASHELEM))
+@@ -2541,6 +2639,9 @@
+ 	zsfree(val);
+ 	return;
+     }
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    v->pm = lightning_cow_param_for_subsh(v->pm);
++#endif
+     v->pm->node.flags &= ~PM_UNSET;
+     switch (PM_TYPE(v->pm->node.flags)) {
+     case PM_SCALAR:
+@@ -2696,6 +2797,9 @@
+ 	zerr("%s: restricted", v->pm->node.nam);
+ 	return;
+     }
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    v->pm = lightning_cow_param_for_subsh(v->pm);
++#endif
+     switch (PM_TYPE(v->pm->node.flags)) {
+     case PM_SCALAR:
+     case PM_ARRAY:
+@@ -2749,6 +2853,9 @@
+ 	freearray(val);
+ 	return;
+     }
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    v->pm = lightning_cow_param_for_subsh(v->pm);
++#endif
+ 
+     if (v->start == 0 && v->end == -1) {
+ 	if (PM_TYPE(v->pm->node.flags) == PM_HASHED)
+@@ -3630,6 +3737,9 @@
+     else
+ 	altremove = NULL;
+ 
++#ifdef LIGHTNING_EMBEDDED_ZSH
++    pm = lightning_cow_param_for_subsh(pm);
++#endif
+     pm->node.flags &= ~PM_DECLARED;	/* like ksh, not like bash */
+     if (!(pm->node.flags & PM_UNSET))
+ 	pm->gsu.s->unsetfn(pm, exp);
+diff -ruN zsh_baseline/Src/params.epro zsh_target/Src/params.epro
+--- zsh_baseline/Src/params.epro	2026-11-28 20:18:24
++++ zsh_target/Src/params.epro	2026-11-22 16:02:18
+@@ -200,5 +200,10 @@
+ extern mod_import_function void endparamscope _((void));
+ extern void freeparamnode _((HashNode hn));
+ extern mod_import_function void printparamnode _((HashNode hn,int printflags));
++#ifdef LIGHTNING_EMBEDDED_ZSH
++extern int lightning_enter_subsh_param_scope _((void));
++extern void lightning_leave_subsh_param_scope _((int prev_scope));
++extern Param lightning_cow_param_for_subsh _((Param pm));
++#endif
+ 
+ #endif /* !have_Src_params_globals */
+diff -ruN zsh_baseline/config.h zsh_target/config.h
+--- zsh_baseline/config.h	2026-11-28 20:18:28
++++ zsh_target/config.h	2026-11-22 16:47:12
+@@ -1155,7 +1155,7 @@
+ /* #undef USE_DEV_PTMX */
+ 
+ /* Define to 1 if you need to use the native getcwd. */
+-/* #undef USE_GETCWD */
++#define USE_GETCWD 1
+ 
+ /* Define to 1 if h_errno is not defined by the system. */
+ /* #undef USE_LOCAL_H_ERRNO */
+@@ -1265,7 +1265,6 @@
+ 
+ 
+ /* === Lightning Cross-Platform Embedded Zsh Additions === */
+-#define USE_GETCWD 1
+ #define USE_SET_UNSET_ENV 1
+ #define DEFAULT_TMPPREFIX "/tmp/zsh"
+ #define TGOTO_PROTO_MISSING 1

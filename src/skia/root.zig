@@ -2,6 +2,15 @@
 //! Domain-split under `src/skia/` with zero `@cImport` dependencies.
 
 const std = @import("std");
+const builtin = @import("builtin");
+
+pub const is_wasm = builtin.cpu.arch.isWasm();
+pub const is_wasi = (builtin.os.tag == .wasi);
+pub const is_emscripten = (builtin.os.tag == .emscripten);
+pub const is_wasm_guest = is_wasm and !is_emscripten;
+
+pub const wasm_cmd = @import("wasm_cmd.zig");
+pub const wasm_guest_skia = if (is_wasm_guest) @import("wasm_guest_skia.zig") else struct {};
 pub const c = @import("c/root.zig");
 
 const color_mod = @import("color.zig");

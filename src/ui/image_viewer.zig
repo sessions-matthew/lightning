@@ -101,16 +101,17 @@ pub const SAMPLE_SVG_IMAGE: []const u8 =
 ;
 
 // ============================================================================
-// 8-Slot LRU Decoded `skia.Image` Cache
+// 16-Slot LRU Decoded `skia.Image` Cache
 // ============================================================================
 
-const CacheSlots: usize = 8;
+const CacheSlots: usize = 16;
 
 const CachedImageEntry = struct {
     key: u64 = 0,
     image: ?skia.Image = null,
     file_bytes: usize = 0,
     last_used: u64 = 0,
+    attempted: bool = false,
 };
 
 var g_image_cache: [CacheSlots]CachedImageEntry = @splat(.{});
@@ -157,10 +158,12 @@ fn endsWithIgnoreCase(haystack: []const u8, suffix: []const u8) bool {
     return std.ascii.eqlIgnoreCase(haystack[haystack.len - suffix.len ..], suffix);
 }
 
-fn computeCacheKey(file_path: []const u8, raw_bytes: []const u8, disk_stat_out: *usize) u64 {
+fn computeCacheKey(file_path: []const u8, raw_bytes: []const u8, disk_stat_out: *usize, source_exists_out: *bool) u64 {
+    source_exists_out.* = false;
     var h = std.hash.Wyhash.init(0x71A6_E001_55AA_33CC);
     h.update(file_path);
     if (raw_bytes.len > 0) {
+        source_exists_out.* = true;
         var len_b: [8]u8 = undefined;
         std.mem.writeInt(u64, &len_b, raw_bytes.len, .little);
         h.update(&len_b);
@@ -170,13 +173,17 @@ fn computeCacheKey(file_path: []const u8, raw_bytes: []const u8, disk_stat_out: 
             h.update(raw_bytes[raw_bytes.len - 256 ..]);
         }
         disk_stat_out.* = raw_bytes.len;
+    } else if (std.ascii.startsWithIgnoreCase(file_path, "data:image/") or isShieldsBadgeUrl(file_path)) {
+        source_exists_out.* = true;
+        disk_stat_out.* = file_path.len;
     } else if (file_path.len > 0 and file_path.len < 500) {
         var path_z: [512:0]u8 = @splat(0);
         @memcpy(path_z[0..file_path.len], file_path);
         path_z[file_path.len] = 0;
         if (comptime @import("builtin").os.tag == .macos) {
             var st: std.c.Stat = undefined;
-            if (std.c.stat(&path_z, &st) == 0) {
+            if (std.c.stat(&path_z, &st) == 0 and (st.mode & 0o170000) == 0o100000) {
+                source_exists_out.* = true;
                 const sz: usize = if (st.size > 0) @intCast(st.size) else 0;
                 disk_stat_out.* = sz;
                 const mt = st.mtime();
@@ -190,6 +197,7 @@ fn computeCacheKey(file_path: []const u8, raw_bytes: []const u8, disk_stat_out: 
             }
         } else {
             if (platform.fs_util.regularFileSizeOnDisk(&path_z)) |sz| {
+                source_exists_out.* = true;
                 disk_stat_out.* = sz;
                 var meta_b: [16]u8 = @splat(0);
                 std.mem.writeInt(u64, meta_b[0..8], sz, .little);
@@ -209,7 +217,7 @@ pub const ImageDimensions = struct {
     file_bytes: usize = 0,
 };
 
-/// Decodes (or retrieves from the 8-slot LRU cache) an image from `file_path` or `raw_bytes`
+/// Decodes (or retrieves from the 16-slot LRU cache) an image from `file_path` or `raw_bytes`
 /// and returns its pixel dimensions and byte size.
 pub fn queryImageDimensions(file_path: []const u8, raw_bytes: []const u8) ?ImageDimensions {
     var file_bytes: usize = 0;
@@ -222,7 +230,7 @@ pub fn queryImageDimensions(file_path: []const u8, raw_bytes: []const u8) ?Image
 }
 
 /// Renders an aspect-preserving thumbnail preview of `file_path` / `raw_bytes` inside `rect`
-/// using the 8-slot LRU decoded `skia.Image` cache. Safe to call in `Pass.paint`.
+/// using the 16-slot LRU decoded `skia.Image` cache. Safe to call in `Pass.paint`.
 pub fn drawImageThumbnail(
     uic: *Context,
     rect: c.sk_rect_t,
@@ -266,27 +274,69 @@ pub fn drawImageThumbnail(
     return true;
 }
 
+/// Renders a decoded image into `dst_rect` with optional rounded corner clipping
+/// using the 16-slot LRU decoded `skia.Image` cache. Safe to call in `Pass.paint`.
+pub fn drawMarkdownImage(
+    uic: *Context,
+    dst_rect: c.sk_rect_t,
+    file_path: []const u8,
+    raw_bytes: []const u8,
+    corner_radius: f32,
+) bool {
+    if (uic.pass != .paint or !uic.shouldPaint(dst_rect)) return false;
+
+    var file_bytes: usize = 0;
+    const img = getOrDecodeImage(file_path, raw_bytes, &file_bytes) orelse return false;
+
+    const save_cnt = uic.canvas.save();
+    defer uic.canvas.restoreToCount(save_cnt);
+    if (corner_radius > 0.0) {
+        if (skia.PathBuilder.init()) |pb| {
+            defer pb.deinit();
+            var r = dst_rect;
+            c.sk_pathbuilder_add_rounded_rect(pb.ptr, &r, corner_radius, corner_radius, .cw);
+            if (pb.detach()) |clip_path| {
+                defer clip_path.deinit();
+                uic.canvas.clipPath(clip_path, .intersect, true);
+            } else |_| {
+                uic.canvas.clipRect(dst_rect, .intersect, false);
+            }
+        } else |_| {
+            uic.canvas.clipRect(dst_rect, .intersect, false);
+        }
+    } else {
+        uic.canvas.clipRect(dst_rect, .intersect, false);
+    }
+
+    uic.canvas.drawImageRectSampling(img, dst_rect, false, null);
+    return true;
+}
+
 fn getOrDecodeImage(file_path: []const u8, raw_bytes: []const u8, file_bytes_out: *usize) ?skia.Image {
     var disk_size: usize = raw_bytes.len;
-    const key = computeCacheKey(file_path, raw_bytes, &disk_size);
+    var source_exists: bool = false;
+    const key = computeCacheKey(file_path, raw_bytes, &disk_size, &source_exists);
 
     g_image_cache_clock +%= 1;
     for (&g_image_cache) |*slot| {
-        if (slot.key == key and slot.image != null) {
+        if (slot.key == key and slot.attempted) {
             slot.last_used = g_image_cache_clock;
             file_bytes_out.* = slot.file_bytes;
             return slot.image;
         }
     }
 
-    const decoded = decodeImageFromSource(file_path, raw_bytes, &disk_size) orelse return null;
-    file_bytes_out.* = disk_size;
+    const decoded: ?skia.Image = if (source_exists)
+        decodeImageFromSource(file_path, raw_bytes, &disk_size)
+    else
+        null;
+    file_bytes_out.* = if (decoded != null) disk_size else 0;
 
-    // Insert into LRU cache slot
+    // Insert into LRU cache slot (caching negative lookups as well to avoid repeated disk I/O)
     var victim_idx: usize = 0;
     var oldest_tick: u64 = std.math.maxInt(u64);
     for (g_image_cache, 0..) |slot, i| {
-        if (slot.image == null) {
+        if (!slot.attempted) {
             victim_idx = i;
             break;
         }
@@ -302,8 +352,9 @@ fn getOrDecodeImage(file_path: []const u8, raw_bytes: []const u8, file_bytes_out
     g_image_cache[victim_idx] = .{
         .key = key,
         .image = decoded,
-        .file_bytes = disk_size,
+        .file_bytes = if (decoded != null) disk_size else 0,
         .last_used = g_image_cache_clock,
+        .attempted = true,
     };
     return decoded;
 }
@@ -314,6 +365,14 @@ fn decodeImageFromSource(file_path: []const u8, raw_bytes: []const u8, file_byte
         file_bytes_inout.* = raw_bytes.len;
         if (decodeSpecialFormatBytes(file_path, raw_bytes)) |img| return img;
         if (skia.Image.initFromEncodedBytes(raw_bytes)) |img| return img else |_| {}
+    }
+
+    // 1b. Inline `data:image/...` URI or Shields.io badge URL
+    if (std.ascii.startsWithIgnoreCase(file_path, "data:image/")) {
+        return decodeDataUriImage(file_path, file_bytes_inout);
+    }
+    if (isShieldsBadgeUrl(file_path)) {
+        return rasterizeShieldsBadge(file_path, file_bytes_inout);
     }
 
     // 2. Load from disk file if `file_path` exists
@@ -354,6 +413,295 @@ fn decodeImageFromSource(file_path: []const u8, raw_bytes: []const u8, file_byte
     }
 
     return null;
+}
+
+fn hexDigitValue(ch: u8) ?u8 {
+    return switch (ch) {
+        '0'...'9' => ch - '0',
+        'a'...'f' => ch - 'a' + 10,
+        'A'...'F' => ch - 'A' + 10,
+        else => null,
+    };
+}
+
+fn percentDecodeInto(alloc: std.mem.Allocator, input: []const u8) ?[]u8 {
+    const out = alloc.alloc(u8, input.len) catch return null;
+    var out_len: usize = 0;
+    var i: usize = 0;
+    while (i < input.len) {
+        if (input[i] == '%' and i + 2 < input.len) {
+            if (hexDigitValue(input[i + 1])) |hi| {
+                if (hexDigitValue(input[i + 2])) |lo| {
+                    out[out_len] = (hi << 4) | lo;
+                    out_len += 1;
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out[out_len] = input[i];
+        out_len += 1;
+        i += 1;
+    }
+    return alloc.realloc(out, out_len) catch out[0..out_len];
+}
+
+fn decodeDataUriImage(data_uri: []const u8, file_bytes_inout: *usize) ?skia.Image {
+    const comma = std.mem.indexOfScalar(u8, data_uri, ',') orelse return null;
+    const meta = data_uri[0..comma];
+    const payload = data_uri[comma + 1 ..];
+    if (payload.len == 0) return null;
+
+    const alloc = std.heap.c_allocator;
+    const hint: []const u8 = if (root.indexOfIgnoreCasePos(meta, 0, "svg") != null) ".svg" else "";
+
+    if (root.indexOfIgnoreCasePos(meta, 0, ";base64") != null) {
+        const clean_buf = alloc.alloc(u8, payload.len) catch return null;
+        defer alloc.free(clean_buf);
+        var clean_len: usize = 0;
+        for (payload) |ch| {
+            if (ch != ' ' and ch != '\t' and ch != '\r' and ch != '\n') {
+                clean_buf[clean_len] = ch;
+                clean_len += 1;
+            }
+        }
+        const clean_b64 = clean_buf[0..clean_len];
+        const decoder = std.base64.standard.Decoder;
+        const decoded_len = decoder.calcSizeForSlice(clean_b64) catch return null;
+        if (decoded_len == 0) return null;
+        const decoded = alloc.alloc(u8, decoded_len) catch return null;
+        defer alloc.free(decoded);
+        decoder.decode(decoded, clean_b64) catch return null;
+
+        file_bytes_inout.* = decoded.len;
+        if (decodeSpecialFormatBytes(hint, decoded)) |img| return img;
+        if (skia.Image.initFromEncodedBytes(decoded)) |img| return img else |_| return null;
+    } else {
+        const unescaped = percentDecodeInto(alloc, payload) orelse return null;
+        defer alloc.free(unescaped);
+        if (unescaped.len == 0) return null;
+
+        file_bytes_inout.* = unescaped.len;
+        if (decodeSpecialFormatBytes(hint, unescaped)) |img| return img;
+        if (skia.Image.initFromEncodedBytes(unescaped)) |img| return img else |_| return null;
+    }
+}
+
+pub fn isShieldsBadgeUrl(url: []const u8) bool {
+    return root.indexOfIgnoreCasePos(url, 0, "img.shields.io/badge/") != null;
+}
+
+fn decodeShieldsToken(alloc: std.mem.Allocator, raw: []const u8) ?[]u8 {
+    const pct = percentDecodeInto(alloc, raw) orelse return null;
+    defer alloc.free(pct);
+    const out = alloc.alloc(u8, pct.len) catch return null;
+    var out_len: usize = 0;
+    var i: usize = 0;
+    while (i < pct.len) {
+        if (pct[i] == '-' and i + 1 < pct.len and pct[i + 1] == '-') {
+            out[out_len] = '-';
+            out_len += 1;
+            i += 2;
+        } else if (pct[i] == '_' and i + 1 < pct.len and pct[i + 1] == '_') {
+            out[out_len] = '_';
+            out_len += 1;
+            i += 2;
+        } else if (pct[i] == '_') {
+            out[out_len] = ' ';
+            out_len += 1;
+            i += 1;
+        } else {
+            out[out_len] = pct[i];
+            out_len += 1;
+            i += 1;
+        }
+    }
+    return alloc.realloc(out, out_len) catch out[0..out_len];
+}
+
+fn parseShieldsColor(raw_opt: []const u8) u32 {
+    const trimmed = std.mem.trim(u8, raw_opt, " \t#");
+    if (trimmed.len == 0) return Color.rgb(0, 126, 198);
+    if (std.ascii.eqlIgnoreCase(trimmed, "brightgreen") or std.ascii.eqlIgnoreCase(trimmed, "green") or std.ascii.eqlIgnoreCase(trimmed, "success")) {
+        return Color.rgb(68, 204, 17);
+    }
+    if (std.ascii.eqlIgnoreCase(trimmed, "yellowgreen")) return Color.rgb(164, 166, 29);
+    if (std.ascii.eqlIgnoreCase(trimmed, "yellow")) return Color.rgb(223, 179, 23);
+    if (std.ascii.eqlIgnoreCase(trimmed, "orange") or std.ascii.eqlIgnoreCase(trimmed, "important")) {
+        return Color.rgb(254, 125, 55);
+    }
+    if (std.ascii.eqlIgnoreCase(trimmed, "red") or std.ascii.eqlIgnoreCase(trimmed, "critical")) {
+        return Color.rgb(224, 93, 68);
+    }
+    if (std.ascii.eqlIgnoreCase(trimmed, "blue") or std.ascii.eqlIgnoreCase(trimmed, "informational")) {
+        return Color.rgb(0, 126, 198);
+    }
+    if (std.ascii.eqlIgnoreCase(trimmed, "lightgrey") or std.ascii.eqlIgnoreCase(trimmed, "lightgray") or
+        std.ascii.eqlIgnoreCase(trimmed, "inactive") or std.ascii.eqlIgnoreCase(trimmed, "gray") or
+        std.ascii.eqlIgnoreCase(trimmed, "grey"))
+    {
+        return Color.rgb(159, 159, 159);
+    }
+    if (std.ascii.eqlIgnoreCase(trimmed, "blueviolet")) return Color.rgb(138, 43, 226);
+    if (trimmed.len == 6) {
+        if (std.fmt.parseInt(u32, trimmed, 16)) |v| {
+            return 0xFF00_0000 | v;
+        } else |_| {}
+    } else if (trimmed.len == 3) {
+        const r = std.fmt.parseInt(u32, trimmed[0..1], 16) catch return Color.rgb(0, 126, 198);
+        const g = std.fmt.parseInt(u32, trimmed[1..2], 16) catch return Color.rgb(0, 126, 198);
+        const b = std.fmt.parseInt(u32, trimmed[2..3], 16) catch return Color.rgb(0, 126, 198);
+        return Color.argb(255, @intCast(r * 17), @intCast(g * 17), @intCast(b * 17));
+    }
+    return Color.rgb(0, 126, 198);
+}
+
+fn findQueryParam(query: []const u8, key: []const u8) ?[]const u8 {
+    var it = std.mem.tokenizeScalar(u8, query, '&');
+    while (it.next()) |kv| {
+        if (std.mem.indexOfScalar(u8, kv, '=')) |eq| {
+            if (std.ascii.eqlIgnoreCase(kv[0..eq], key)) {
+                return kv[eq + 1 ..];
+            }
+        }
+    }
+    return null;
+}
+
+fn rasterizeShieldsBadge(url: []const u8, file_bytes_inout: *usize) ?skia.Image {
+    const marker = "img.shields.io/badge/";
+    const idx = root.indexOfIgnoreCasePos(url, 0, marker) orelse return null;
+    const after_marker = url[idx + marker.len ..];
+    const query_start = std.mem.indexOfAny(u8, after_marker, "?#") orelse after_marker.len;
+    const spec = after_marker[0..query_start];
+    if (spec.len == 0) return null;
+
+    var query_slice: []const u8 = "";
+    if (query_start < after_marker.len and after_marker[query_start] == '?') {
+        const frag_pos = std.mem.indexOfScalarPos(u8, after_marker, query_start + 1, '#') orelse after_marker.len;
+        query_slice = after_marker[query_start + 1 .. frag_pos];
+    }
+
+    var segs: [8][]const u8 = undefined;
+    var seg_count: usize = 0;
+    var seg_start: usize = 0;
+    var i: usize = 0;
+    while (i < spec.len) {
+        if (spec[i] == '-') {
+            if (i + 1 < spec.len and spec[i + 1] == '-') {
+                i += 2;
+                continue;
+            }
+            if (seg_count < segs.len - 1) {
+                segs[seg_count] = spec[seg_start..i];
+                seg_count += 1;
+                seg_start = i + 1;
+            }
+        }
+        i += 1;
+    }
+    segs[seg_count] = spec[seg_start..];
+    seg_count += 1;
+
+    const alloc = std.heap.c_allocator;
+    var raw_label: []const u8 = "";
+    var raw_msg: []const u8 = "";
+    var raw_color: []const u8 = "informational";
+
+    if (seg_count >= 3) {
+        raw_color = segs[seg_count - 1];
+        raw_msg = segs[seg_count - 2];
+        const label_end_off = @intFromPtr(segs[seg_count - 2].ptr) - @intFromPtr(spec.ptr);
+        raw_label = if (label_end_off > 0) spec[0 .. label_end_off - 1] else segs[0];
+    } else if (seg_count == 2) {
+        raw_msg = segs[0];
+        raw_color = segs[1];
+    } else {
+        raw_msg = segs[0];
+    }
+
+    if (findQueryParam(query_slice, "label")) |ql| raw_label = ql;
+    if (findQueryParam(query_slice, "color")) |qc| raw_color = qc;
+
+    const label_dec = decodeShieldsToken(alloc, raw_label) orelse return null;
+    defer alloc.free(label_dec);
+    const msg_dec = decodeShieldsToken(alloc, raw_msg) orelse return null;
+    defer alloc.free(msg_dec);
+    const color_dec = percentDecodeInto(alloc, raw_color) orelse return null;
+    defer alloc.free(color_dec);
+
+    var color_clean: []const u8 = color_dec;
+    if (endsWithIgnoreCase(color_clean, ".svg") or endsWithIgnoreCase(color_clean, ".png")) {
+        color_clean = color_clean[0 .. color_clean.len - 4];
+    }
+    const badge_color = parseShieldsColor(color_clean);
+    const font = skia.Font.init(null, 11.5) catch return null;
+    defer font.deinit();
+    font.setEdging(.antialias);
+    font.setSubpixel(true);
+
+    const pad_x: f32 = 8.0;
+    const label_tw = if (label_dec.len > 0) font.measureText(label_dec) else 0.0;
+    const msg_tw = if (msg_dec.len > 0) font.measureText(msg_dec) else 0.0;
+    const left_w: f32 = if (label_dec.len > 0) @ceil(label_tw + pad_x * 2.0) else 0.0;
+    const right_w: f32 = @max(18.0, @ceil(msg_tw + pad_x * 2.0));
+    const total_w: i32 = @intFromFloat(std.math.clamp(left_w + right_w, 24.0, 1024.0));
+    const badge_h: i32 = 22;
+
+    const surface = skia.Surface.initRasterN32Premul(total_w, badge_h) catch return null;
+    defer surface.deinit();
+    const canvas = surface.canvas();
+    canvas.clear(Color.transparent);
+
+    const paint = skia.Paint.init() catch return null;
+    defer paint.deinit();
+    paint.setAntiAlias(true);
+
+    const full_r = Rect.xywh(0.0, 0.0, @floatFromInt(total_w), @floatFromInt(badge_h));
+    if (skia.PathBuilder.init()) |pb| {
+        defer pb.deinit();
+        var r_cp = full_r;
+        c.sk_pathbuilder_add_rounded_rect(pb.ptr, &r_cp, 4.0, 4.0, .cw);
+        if (pb.detach()) |clip_path| {
+            defer clip_path.deinit();
+            canvas.clipPath(clip_path, .intersect, true);
+        } else |_| {}
+    } else |_| {}
+
+    paint.setStyle(.fill);
+    if (left_w > 0.0) {
+        paint.setColor(Color.rgb(75, 81, 90));
+        canvas.drawRect(Rect.xywh(0.0, 0.0, left_w, @floatFromInt(badge_h)), paint);
+    }
+    paint.setColor(badge_color);
+    canvas.drawRect(Rect.xywh(left_w, 0.0, @as(f32, @floatFromInt(total_w)) - left_w, @floatFromInt(badge_h)), paint);
+
+    // Subtle top sheen
+    paint.setColor(Color.argb(28, 255, 255, 255));
+    canvas.drawRect(Rect.xywh(0.0, 0.0, @floatFromInt(total_w), @as(f32, @floatFromInt(badge_h)) * 0.5), paint);
+
+    // Crisp dark text shadow + white foreground text
+    const baseline_y: f32 = 15.0;
+    if (label_dec.len > 0) {
+        paint.setColor(Color.argb(120, 0, 0, 0));
+        canvas.drawSimpleText(label_dec, pad_x, baseline_y + 1.0, font, paint);
+        paint.setColor(Color.white);
+        canvas.drawSimpleText(label_dec, pad_x, baseline_y, font, paint);
+    }
+    if (msg_dec.len > 0) {
+        paint.setColor(Color.argb(120, 0, 0, 0));
+        canvas.drawSimpleText(msg_dec, left_w + pad_x, baseline_y + 1.0, font, paint);
+        paint.setColor(Color.white);
+        canvas.drawSimpleText(msg_dec, left_w + pad_x, baseline_y, font, paint);
+    }
+
+    paint.setStyle(.stroke);
+    paint.setStrokeWidth(1.0);
+    paint.setColor(Color.argb(65, 0, 0, 0));
+    canvas.drawRoundRect(Rect.xywh(0.5, 0.5, @as(f32, @floatFromInt(total_w)) - 1.0, @as(f32, @floatFromInt(badge_h)) - 1.0), 4.0, 4.0, paint);
+
+    file_bytes_inout.* = url.len;
+    return surface.makeImageSnapshot() catch null;
 }
 
 fn decodeSpecialFormatBytes(file_path: []const u8, bytes: []const u8) ?skia.Image {
@@ -545,8 +893,14 @@ pub fn rasterizeSvgBytes(bytes: []const u8) ?skia.Image {
         if (it.next()) |s2| vb_w = @max(1.0, std.fmt.parseFloat(f32, s2) catch 256.0);
         if (it.next()) |s3| vb_h = @max(1.0, std.fmt.parseFloat(f32, s3) catch 256.0);
     }
-    const raw_w = if (extractXmlAttr(svg_tag, "width")) |ws| (parseSvgNumber(ws) orelse vb_w) else vb_w;
-    const raw_h = if (extractXmlAttr(svg_tag, "height")) |hs| (parseSvgNumber(hs) orelse vb_h) else vb_h;
+    const raw_w = if (extractXmlAttr(svg_tag, "width")) |ws|
+        (if (std.mem.indexOfScalar(u8, ws, '%') == null) (parseSvgNumber(ws) orelse vb_w) else vb_w)
+    else
+        vb_w;
+    const raw_h = if (extractXmlAttr(svg_tag, "height")) |hs|
+        (if (std.mem.indexOfScalar(u8, hs, '%') == null) (parseSvgNumber(hs) orelse vb_h) else vb_h)
+    else
+        vb_h;
     if (extractXmlAttr(svg_tag, "viewBox") == null) {
         vb_w = @max(1.0, raw_w);
         vb_h = @max(1.0, raw_h);
@@ -634,6 +988,97 @@ pub fn rasterizeSvgBytes(bytes: []const u8) ?skia.Image {
                 paint.setStrokeWidth(stroke_w);
                 paint.setColor(sc);
                 canvas.drawLine(x1, y1, x2, y2, paint);
+            }
+        } else if (std.mem.eql(u8, tag_name, "ellipse")) {
+            const cx = if (extractXmlAttr(tag, "cx")) |v| (parseSvgNumber(v) orelse 0.0) else 0.0;
+            const cy = if (extractXmlAttr(tag, "cy")) |v| (parseSvgNumber(v) orelse 0.0) else 0.0;
+            const rx = if (extractXmlAttr(tag, "rx")) |v| (parseSvgNumber(v) orelse 0.0) else 0.0;
+            const ry = if (extractXmlAttr(tag, "ry")) |v| (parseSvgNumber(v) orelse 0.0) else 0.0;
+            if (rx > 0 and ry > 0) {
+                const r = Rect.xywh(cx - rx, cy - ry, rx * 2.0, ry * 2.0);
+                if (fill_opt) |fc| {
+                    paint.setStyle(.fill);
+                    paint.setColor(fc);
+                    canvas.drawRoundRect(r, rx, ry, paint);
+                }
+                if (stroke_opt) |sc| {
+                    paint.setStyle(.stroke);
+                    paint.setStrokeWidth(stroke_w);
+                    paint.setColor(sc);
+                    canvas.drawRoundRect(r, rx, ry, paint);
+                }
+            }
+        } else if (std.mem.eql(u8, tag_name, "polygon") or std.mem.eql(u8, tag_name, "polyline")) {
+            const is_poly_closed = std.mem.eql(u8, tag_name, "polygon");
+            if (extractXmlAttr(tag, "points")) |pts_attr| {
+                if (skia.PathBuilder.init()) |pb| {
+                    defer pb.deinit();
+                    var pt_it = std.mem.tokenizeAny(u8, pts_attr, " ,\t\r\n");
+                    var pt_count: usize = 0;
+                    while (pt_it.next()) |xs| {
+                        const ys = pt_it.next() orelse break;
+                        const px = std.fmt.parseFloat(f32, xs) catch continue;
+                        const py = std.fmt.parseFloat(f32, ys) catch continue;
+                        if (pt_count == 0) {
+                            pb.moveTo(px, py);
+                        } else {
+                            pb.lineTo(px, py);
+                        }
+                        pt_count += 1;
+                    }
+                    if (pt_count >= 2) {
+                        if (is_poly_closed) pb.close();
+                        if (pb.detach()) |sk_path| {
+                            defer sk_path.deinit();
+                            if (is_poly_closed) {
+                                if (fill_opt) |fc| {
+                                    paint.setStyle(.fill);
+                                    paint.setColor(fc);
+                                    canvas.drawPath(sk_path, paint);
+                                }
+                            }
+                            if (stroke_opt) |sc| {
+                                paint.setStyle(.stroke);
+                                paint.setStrokeWidth(stroke_w);
+                                paint.setColor(sc);
+                                canvas.drawPath(sk_path, paint);
+                            }
+                        } else |_| {}
+                    }
+                } else |_| {}
+            }
+        } else if (std.mem.eql(u8, tag_name, "text")) {
+            const is_self_closing = (tag.len >= 2 and tag[tag.len - 2] == '/');
+            if (!is_self_closing) {
+                const text_start = pos;
+                const close_pos = root.indexOfIgnoreCasePos(bytes, text_start, "</text>") orelse bytes.len;
+                const inner_txt = std.mem.trim(u8, bytes[text_start..close_pos], " \t\r\n");
+                if (close_pos < bytes.len) {
+                    pos = close_pos + "</text>".len;
+                }
+                if (inner_txt.len > 0) {
+                    const tx_raw = if (extractXmlAttr(tag, "x")) |v| (parseSvgNumber(v) orelse 0.0) else 0.0;
+                    const ty = if (extractXmlAttr(tag, "y")) |v| (parseSvgNumber(v) orelse 0.0) else 0.0;
+                    const fsize = if (extractXmlAttr(tag, "font-size")) |v| std.math.clamp(parseSvgNumber(v) orelse 13.0, 4.0, 128.0) else 13.0;
+                    const text_col = parseSvgColor(extractXmlAttr(tag, "fill"), Color.rgb(226, 232, 240)) orelse Color.rgb(226, 232, 240);
+                    if (skia.Font.init(null, fsize)) |svg_font| {
+                        defer svg_font.deinit();
+                        svg_font.setEdging(.antialias);
+                        svg_font.setSubpixel(true);
+                        var tx = tx_raw;
+                        if (extractXmlAttr(tag, "text-anchor")) |anchor| {
+                            const tw = svg_font.measureText(inner_txt);
+                            if (std.ascii.eqlIgnoreCase(anchor, "middle")) {
+                                tx -= tw * 0.5;
+                            } else if (std.ascii.eqlIgnoreCase(anchor, "end")) {
+                                tx -= tw;
+                            }
+                        }
+                        paint.setStyle(.fill);
+                        paint.setColor(text_col);
+                        canvas.drawSimpleText(inner_txt, tx, ty, svg_font, paint);
+                    } else |_| {}
+                }
             }
         } else if (std.mem.eql(u8, tag_name, "path")) {
             if (extractXmlAttr(tag, "d")) |d_attr| {
@@ -883,6 +1328,37 @@ pub fn renderImageViewer(
             view.hovered_px_y = new_px_y;
             view.hovered_color = new_px_col;
             uic.markDirty(Rect.xywh(full_r.left, full_r.top, w, toolbar_h));
+        }
+
+        if (uic.reconciler != null) {
+            uic.recordReconcilerWidget(
+                resolved.wid,
+                full_r,
+                root.hashValueFields(.{
+                    view.zoom,
+                    view.fit_to_view,
+                    view.pan_x,
+                    view.pan_y,
+                    view.backdrop,
+                    view.nearest_sampling,
+                    view.quarter_turns,
+                    view.has_hovered_pixel,
+                    view.hovered_px_x,
+                    view.hovered_px_y,
+                    view.hovered_color,
+                    raw_img_w,
+                    raw_img_h,
+                    options.file_path,
+                    uic.hot_id == resolved.wid,
+                    uic.isHovered(fit_btn_r),
+                    uic.isHovered(one_btn_r),
+                    uic.isHovered(z_out_r),
+                    uic.isHovered(z_in_r),
+                    uic.isHovered(bg_btn_r),
+                    uic.isHovered(filt_btn_r),
+                    uic.isHovered(rot_btn_r),
+                }),
+            );
         }
     }
 
@@ -1207,4 +1683,42 @@ test "ImageViewer decodes PNG, Netpbm PPM, and SVG and executes 2-phase Pass.inp
     uic.endPass();
     try std.testing.expect(!view_state.fit_to_view);
     try std.testing.expectApproxEqAbs(zoom_before * 1.5, view_state.zoom, 0.01);
+
+    // 5. Test SVG <ellipse>, <polygon>, <text> + data:image/svg+xml + data:image/png;base64 + Shields.io badge
+    const rich_svg =
+        \\<svg width="160" height="80" viewBox="0 0 160 80">
+        \\  <ellipse cx="40" cy="40" rx="28" ry="18" fill="#0EA5E9"/>
+        \\  <polygon points="90,20 140,40 90,60" fill="#22C55E" stroke="#FFFFFF" stroke-width="1.5"/>
+        \\  <text x="80" y="72" font-size="11" text-anchor="middle" fill="#E2E8F0">Pipeline</text>
+        \\</svg>
+    ;
+    const rich_img = rasterizeSvgBytes(rich_svg) orelse return error.InvalidOperation;
+    defer rich_img.deinit();
+    try std.testing.expectEqual(@as(i32, 160), rich_img.width());
+    try std.testing.expectEqual(@as(i32, 80), rich_img.height());
+
+    const svg_uri = "data:image/svg+xml;utf8,%3Csvg%20width%3D%2248%22%20height%3D%2232%22%3E%3Crect%20x%3D%220%22%20y%3D%220%22%20width%3D%2248%22%20height%3D%2232%22%20fill%3D%22%2338BDF8%22/%3E%3C/svg%3E";
+    const svg_dims = queryImageDimensions(svg_uri, "") orelse return error.InvalidOperation;
+    try std.testing.expectEqual(@as(u32, 48), svg_dims.width);
+    try std.testing.expectEqual(@as(u32, 32), svg_dims.height);
+
+    // Base64-encoded PNG data URI
+    const b64_len = std.base64.standard.Encoder.calcSize(png_data.slice().len);
+    const b64_buf = try std.testing.allocator.alloc(u8, b64_len);
+    defer std.testing.allocator.free(b64_buf);
+    const b64_str = std.base64.standard.Encoder.encode(b64_buf, png_data.slice());
+    const png_uri = try std.fmt.allocPrint(std.testing.allocator, "data:image/png;base64,{s}", .{b64_str});
+    defer std.testing.allocator.free(png_uri);
+    const png_uri_dims = queryImageDimensions(png_uri, "") orelse return error.InvalidOperation;
+    try std.testing.expectEqual(@as(u32, 64), png_uri_dims.width);
+    try std.testing.expectEqual(@as(u32, 48), png_uri_dims.height);
+
+    // Shields.io badge URL rasterization
+    const badge_dims = queryImageDimensions("https://img.shields.io/badge/Discord-Zig%20LLM%20Group-5865F2?logo=discord&logoColor=white", "") orelse return error.InvalidOperation;
+    try std.testing.expect(badge_dims.width > 60);
+    try std.testing.expectEqual(@as(u32, 22), badge_dims.height);
+
+    // Negative lookup cache for non-existent local file
+    try std.testing.expect(queryImageDimensions("/tmp/__does_not_exist_md_img_test__.png", "") == null);
+    try std.testing.expect(queryImageDimensions("/tmp/__does_not_exist_md_img_test__.png", "") == null);
 }

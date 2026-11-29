@@ -16,7 +16,7 @@ pub fn build(state: *EditorState, ctx: *const PlatformContext) void {
         .h = .pixels(22),
         .padding = ui.Padding{ .left = 12, .top = 2, .right = 12, .bottom = 2 },
         .gap = 16,
-        .bg_color = skia.Color.rgb(16, 20, 28),
+        .bg_color = uic.theme.bg_panel,
         .border_color = uic.theme.border_subtle,
         .border_width = 1.0,
         .border_edges = .top_only,
@@ -37,6 +37,7 @@ pub fn build(state: *EditorState, ctx: *const PlatformContext) void {
     }
 
     if (active_opt) |idx| {
+        state.ensureFileLoaded(idx);
         const file = state.workspaceFiles()[idx];
         const active_buf = &state.buffers[idx];
         const sel = active_buf.selectionRange();

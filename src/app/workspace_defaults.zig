@@ -9,7 +9,12 @@ pub const BufferKind = enum {
     waveform_preview,
     pdf_preview,
     git_diff_preview,
+    vcs_graph_preview,
     app_preview,
+    debug_disassembly,
+    debug_memory_hex,
+    debug_svd,
+    debug_freertos,
     terminal,
     agent,
 
@@ -20,7 +25,12 @@ pub const BufferKind = enum {
             .waveform_preview,
             .pdf_preview,
             .git_diff_preview,
+            .vcs_graph_preview,
             .app_preview,
+            .debug_disassembly,
+            .debug_memory_hex,
+            .debug_svd,
+            .debug_freertos,
             => true,
             .file, .terminal, .agent => false,
         };
@@ -33,9 +43,14 @@ pub const BufferKind = enum {
             .waveform_preview => "W",
             .pdf_preview => "PDF",
             .git_diff_preview => "D",
+            .vcs_graph_preview => "G",
             .app_preview => "APP",
+            .debug_disassembly => "ASM",
+            .debug_memory_hex => "HEX",
+            .debug_svd => "SVD",
+            .debug_freertos => "RTOS",
             .terminal => "T",
-            .agent => "✦",
+            .agent => "AI",
         };
     }
 };
@@ -51,7 +66,12 @@ pub const SampleFile = struct {
     is_waveform_preview: bool = false,
     is_pdf_preview: bool = false,
     is_git_diff_preview: bool = false,
+    is_vcs_graph_preview: bool = false,
     is_app_preview: bool = false,
+    is_debug_disasm: bool = false,
+    is_debug_mem_hex: bool = false,
+    is_debug_svd: bool = false,
+    is_debug_freertos: bool = false,
     is_terminal: bool = false,
     terminal_slot: u16 = 0,
     is_agent: bool = false,
@@ -61,7 +81,12 @@ pub const SampleFile = struct {
     pub fn kind(self: SampleFile) BufferKind {
         if (self.is_agent) return .agent;
         if (self.is_terminal) return .terminal;
+        if (self.is_debug_disasm) return .debug_disassembly;
+        if (self.is_debug_mem_hex) return .debug_memory_hex;
+        if (self.is_debug_svd) return .debug_svd;
+        if (self.is_debug_freertos) return .debug_freertos;
         if (self.is_app_preview) return .app_preview;
+        if (self.is_vcs_graph_preview) return .vcs_graph_preview;
         if (self.is_git_diff_preview) return .git_diff_preview;
         if (self.is_pdf_preview) return .pdf_preview;
         if (self.is_waveform_preview) return .waveform_preview;
@@ -86,6 +111,65 @@ pub const WORKSPACE_FILES = [_]SampleFile{
         \\//! Main Editor Application (`libeditor_app.dylib`).
         \\const std = @import("std");
         \\const ui = @import("ui");
+        \\const platform = @import("platform");
+        \\
+        \\pub const WorkbenchConfig = struct {
+        \\    show_sidebar: bool = true,
+        \\    show_minimap: bool = true,
+        \\    tab_size: u8 = 4,
+        \\    touch_coding_bar_h: f32 = 38.0,
+        \\};
+        \\
+        \\pub fn effectiveBodyHeight(ctx: *const platform.PlatformContext, tb_h: f32) f32 {
+        \\    const safe_bottom = if (ctx.is_touch_mode) @max(0.0, ctx.safe_area_bottom) else 0.0;
+        \\    return @max(100.0, ctx.height - tb_h - safe_bottom);
+        \\}
+        \\
+        \\pub fn buildWorkbench(state: anytype, ctx: *platform.PlatformContext) void {
+        \\    const uic = &state.ui_ctx;
+        \\    var scope = uic.scopedState("vscode_workbench");
+        \\    defer scope.end();
+        \\
+        \\    const body_h = effectiveBodyHeight(ctx, 44.0 + ctx.safe_area_top);
+        \\    var body = uic.row(.{
+        \\        .h = .pixels(body_h),
+        \\        .padding = .{ .left = ctx.safe_area_left, .right = ctx.safe_area_right, .top = 0, .bottom = 0 },
+        \\        .gap = 0,
+        \\    });
+        \\    defer body.end();
+        \\    _ = state.paneCount();
+        \\}
+        ,
+    },
+    .{
+        .name = "hello.zig",
+        .path = "src/hello.zig",
+        .folder = "src",
+        .language = .zig,
+        .initial_source =
+        \\const std = @import("std");
+        \\
+        \\pub export fn computeFib(n: i32) i32 {
+        \\    var a: i32 = 0;
+        \\    var b: i32 = 1;
+        \\    var i: i32 = 0;
+        \\    while (i < n) : (i += 1) {
+        \\        const next = a + b;
+        \\        a = b;
+        \\        b = next;
+        \\    }
+        \\    return a;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    const ans = computeFib(12);
+        \\    std.debug.print("Zig -> WASM: fib({d}) = {d}\n", .{ 12, ans });
+        \\}
+        \\
+        \\test "computeFib" {
+        \\    try std.testing.expectEqual(144, computeFib(12));
+        \\}
+        \\
         ,
     },
     .{
@@ -272,6 +356,14 @@ pub const WORKSPACE_FILES = [_]SampleFile{
         .folder = "*special*",
         .language = .zig,
         .is_git_diff_preview = true,
+        .initial_source = "",
+    },
+    .{
+        .name = "*VCS Graph*",
+        .path = "*VCS Graph*",
+        .folder = "*special*",
+        .language = .zig,
+        .is_vcs_graph_preview = true,
         .initial_source = "",
     },
     .{

@@ -18,11 +18,12 @@ const platform = @import("platform");
 const agy_client = @import("agy_client.zig");
 
 const is_windows = (builtin.os.tag == .windows);
+const is_wasm = builtin.cpu.arch.isWasm();
 const popen = platform.fs_util.popen;
 const pclose = platform.fs_util.pclose;
 extern "c" fn fgets(s: [*]u8, n: c_int, stream: *std.c.FILE) ?[*]u8;
 
-const posix_net = if (!is_windows) struct {
+const posix_net = if (!is_windows and !is_wasm) struct {
     pub const AF_INET: c_int = 2;
     pub const SOCK_STREAM: c_int = 1;
     pub const F_GETFL: c_int = 3;
@@ -87,7 +88,7 @@ const posix_net = if (!is_windows) struct {
 };
 
 fn openLoopbackSocket(port: u16) c_int {
-    if (comptime is_windows) {
+    if (comptime is_wasm) return -1 else if (comptime is_windows) {
         if (!posix_net.wsa_initialized) {
             var wsa: posix_net.WSADATA = .{};
             if (posix_net.WSAStartup(0x0202, &wsa) == 0) {
@@ -123,7 +124,7 @@ fn openLoopbackSocket(port: u16) c_int {
 }
 
 fn writeLoopbackSocket(fd: c_int, ptr: [*]const u8, len: usize) isize {
-    if (comptime is_windows) {
+    if (comptime is_wasm) return -1 else if (comptime is_windows) {
         const n = posix_net.send(@intCast(fd), ptr, @intCast(@min(len, 65536)), 0);
         if (n < 0) return -1;
         return @intCast(n);
@@ -133,7 +134,7 @@ fn writeLoopbackSocket(fd: c_int, ptr: [*]const u8, len: usize) isize {
 }
 
 fn readLoopbackSocket(fd: c_int, ptr: [*]u8, len: usize) isize {
-    if (comptime is_windows) {
+    if (comptime is_wasm) return 0 else if (comptime is_windows) {
         const n = posix_net.recv(@intCast(fd), ptr, @intCast(@min(len, 65536)), 0);
         if (n < 0) {
             const err = posix_net.WSAGetLastError();
@@ -153,7 +154,7 @@ fn readLoopbackSocket(fd: c_int, ptr: [*]u8, len: usize) isize {
 }
 
 fn closeLoopbackSocket(fd: c_int) void {
-    if (comptime is_windows) {
+    if (comptime is_wasm) return else if (comptime is_windows) {
         _ = posix_net.closesocket(@intCast(fd));
     } else {
         _ = std.c.close(fd);
@@ -177,6 +178,7 @@ pub const SupercompleteClient = struct {
     csrf_buf: [96]u8 = @splat(0),
     csrf_len: u8 = 0,
     last_attach_attempt_ms: i64 = 0,
+    async_hub_managed: bool = false,
 
     // Interaction guards (from Theia extension)
     suppress_until_next_input: bool = false,
@@ -344,6 +346,14 @@ pub const SupercompleteClient = struct {
 
     pub fn attach(self: *SupercompleteClient, now_ms: i64) bool {
         self.last_attach_attempt_ms = now_ms;
+        if (self.async_hub_managed) {
+            return agy_client.discoverRunningHubDaemonFiles(
+                &self.ls_port,
+                &self.alt_port,
+                &self.csrf_buf,
+                &self.csrf_len,
+            );
+        }
         return agy_client.discoverRunningHub(
             &self.ls_port,
             &self.alt_port,

@@ -20,61 +20,73 @@ pub const HotDylib = struct {
     app_on_reload: ?app_api.AppOnReloadFn = null,
     app_tick: ?app_api.AppTickFn = null,
     app_deinit: ?app_api.AppDeinitFn = null,
+    app_dump_crash_recovery: ?app_api.AppDumpCrashRecoveryFn = null,
 
     fn queryMtime(self: *const HotDylib) f64 {
         return fs_util.fileMtimeSec(self.watch_path) orelse 0;
     }
 
     pub fn checkAndReload(self: *HotDylib, ctx: *app_api.PlatformContext) bool {
+        const contexts = [_]*app_api.PlatformContext{ctx};
+        return self.checkAndReloadMulti(&contexts);
+    }
+
+    pub fn checkAndReloadMulti(self: *HotDylib, contexts: []const *app_api.PlatformContext) bool {
+        if (comptime (fs_util.is_ios or fs_util.is_android or fs_util.is_wasm)) return false;
         const mtime = self.queryMtime();
         if (mtime == 0 or mtime == self.last_mtime) return false;
 
         self.generation += 1;
-        var temp_buf: [256]u8 = undefined;
-        const temp_raw = std.fmt.bufPrint(
-            &temp_buf,
-            "{s}/libeditor_app_hot_{d}{s}\x00",
-            .{ fs_util.tempDirPath(), self.generation, fs_util.SharedLibExt },
-        ) catch return false;
-        const temp_slice: [:0]const u8 = temp_raw[0 .. temp_raw.len - 1 :0];
+        var temp_buf: [256:0]u8 = @splat(0);
+        const temp_slice = fs_util.stageCachedDylib(self.watch_path, &temp_buf) orelse return false;
 
-        if (!fs_util.copyFileAtomic(self.watch_path, temp_slice.ptr)) return false;
-
-        const new_handle = objc.dlopen(temp_slice.ptr, objc.RTLD_NOW | objc.RTLD_LOCAL) orelse return false;
+        const new_handle = objc.dlopen(temp_slice.ptr, objc.RTLD_NOW | objc.RTLD_LOCAL) orelse {
+            _ = fs_util.unlink(temp_slice.ptr);
+            return false;
+        };
 
         const init_sym = objc.dlsym(new_handle, "app_init") orelse {
             _ = objc.dlclose(new_handle);
+            _ = fs_util.unlink(temp_slice.ptr);
             return false;
         };
         const before_reload_sym = objc.dlsym(new_handle, "app_before_reload");
         const reload_sym = objc.dlsym(new_handle, "app_on_reload") orelse {
             _ = objc.dlclose(new_handle);
+            _ = fs_util.unlink(temp_slice.ptr);
             return false;
         };
         const tick_sym = objc.dlsym(new_handle, "app_tick") orelse {
             _ = objc.dlclose(new_handle);
+            _ = fs_util.unlink(temp_slice.ptr);
             return false;
         };
         const deinit_sym = objc.dlsym(new_handle, "app_deinit") orelse {
             _ = objc.dlclose(new_handle);
+            _ = fs_util.unlink(temp_slice.ptr);
             return false;
         };
+        const crash_rec_sym = objc.dlsym(new_handle, "app_dump_crash_recovery");
 
         const is_first_load = (self.handle == null);
 
-        // Give the outgoing `.dylib` a chance to serialize global state to JSON and release its resources
+        // Give every outgoing `.dylib` window instance a chance to serialize global state to JSON and release its resources
         if (!is_first_load) {
             if (self.app_before_reload) |before_fn| {
-                before_fn(ctx);
+                for (contexts) |ctx| {
+                    before_fn(ctx);
+                }
             }
         }
 
         if (self.handle) |old_handle| {
             _ = objc.dlclose(old_handle);
         }
-        if (self.has_temp_path) {
+        if (!is_first_load and self.has_temp_path) {
             const old_path: [*:0]const u8 = @ptrCast(&self.loaded_temp_path);
-            _ = fs_util.unlink(old_path);
+            if (!std.mem.eql(u8, std.mem.sliceTo(old_path, 0), temp_slice)) {
+                _ = fs_util.unlink(old_path);
+            }
         }
 
         @memcpy(self.loaded_temp_path[0 .. temp_slice.len + 1], temp_slice[0 .. temp_slice.len + 1]);
@@ -87,27 +99,77 @@ pub const HotDylib = struct {
         self.app_on_reload = @ptrCast(@alignCast(reload_sym));
         self.app_tick = @ptrCast(@alignCast(tick_sym));
         self.app_deinit = @ptrCast(@alignCast(deinit_sym));
+        self.app_dump_crash_recovery = if (crash_rec_sym) |s| @ptrCast(@alignCast(s)) else null;
 
         if (is_first_load) {
-            self.app_init.?(ctx);
+            for (contexts) |ctx| {
+                self.app_init.?(ctx);
+            }
         } else {
-            ctx.reload_count += 1;
-            self.app_on_reload.?(ctx);
+            for (contexts) |ctx| {
+                ctx.reload_count += 1;
+                self.app_on_reload.?(ctx);
+            }
+            const first_hooks = if (contexts.len > 0) contexts[0].stateEntryCount() else 0;
+            const first_gen = if (contexts.len > 0) contexts[0].reload_count else 0;
             std.debug.print(
-                "[hot-reload] Reloaded libeditor_app.dylib (gen #{d}, {d} useState hooks preserved)\n",
-                .{ ctx.reload_count, ctx.stateEntryCount() },
+                "[hot-reload] Reloaded libeditor_app.dylib across {d} window(s) (gen #{d}, {d} useState hooks preserved)\n",
+                .{ contexts.len, first_gen, first_hooks },
             );
         }
         return true;
     }
 
-    pub fn unload(self: *HotDylib, ctx: *app_api.PlatformContext) void {
+    /// Initializes a newly created window instance against the already-loaded `.dylib`,
+    /// or performs the initial load if no handle is open yet.
+    pub fn initInstance(self: *HotDylib, ctx: *app_api.PlatformContext) bool {
+        if (self.handle == null) {
+            return self.checkAndReload(ctx);
+        }
+        if (self.app_init) |init_fn| {
+            init_fn(ctx);
+            return true;
+        }
+        return false;
+    }
+
+    /// Tears down a single window instance without unloading the shared `.dylib` handle.
+    pub fn deinitInstance(self: *HotDylib, ctx: *app_api.PlatformContext) void {
         if (self.app_deinit) |deinit_fn| {
             deinit_fn(ctx);
         }
-        // Keep `self.handle` mapped and `/tmp/libeditor_app_hot_{gen}.dylib` on disk at process exit
+    }
+
+    /// Cleanly unloads any running instance and forces a cold reload from disk,
+    /// invoking `app_init` rather than `app_on_reload` and without calling `app_before_reload`.
+    pub fn reinitialize(self: *HotDylib, ctx: *app_api.PlatformContext) bool {
+        if (self.handle != null) {
+            if (self.app_deinit) |deinit_fn| {
+                deinit_fn(ctx);
+            }
+            _ = objc.dlclose(self.handle.?);
+            self.handle = null;
+        }
+        // Keep cached dylib binary on disk to preserve XNU code-signature validation cache.
+        self.has_temp_path = false;
+        self.last_mtime = 0;
+        return self.checkAndReload(ctx);
+    }
+
+    pub fn unloadMulti(self: *HotDylib, contexts: []const *app_api.PlatformContext) void {
+        if (self.app_deinit) |deinit_fn| {
+            for (contexts) |ctx| {
+                deinit_fn(ctx);
+            }
+        }
+        // Keep `self.handle` mapped and `/tmp/libeditor_app_hot_{pid}_{gen}.dylib` on disk at process exit
         // so Apple Instruments (`xctrace`) and macOS crash reporters can symbolicate all plugin frames.
         self.handle = null;
         self.has_temp_path = false;
+    }
+
+    pub fn unload(self: *HotDylib, ctx: *app_api.PlatformContext) void {
+        const contexts = [_]*app_api.PlatformContext{ctx};
+        self.unloadMulti(&contexts);
     }
 };

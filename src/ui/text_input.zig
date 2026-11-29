@@ -14,6 +14,7 @@ pub const TextFieldOptions = struct {
     borderless: bool = false,
     use_body_font: bool = false,
     pad_x: ?f32 = null,
+    prefix: []const u8 = "",
 };
 
 pub const TextFieldResult = struct {
@@ -92,7 +93,10 @@ pub const TextInputState = struct {
     anchor: u32 = 0,
     scroll_x: f32 = 0,
     scroll_line: u32 = 0,
+    scroll_accum_y: f32 = 0,
     last_len: u32 = 0,
+    last_content_hash: u64 = 0,
+    has_content_hash: bool = false,
     initialized: bool = false,
     drag_mode: u8 = 0, // 0 = none, 1 = char, 2 = word, 3 = line/all
     drag_origin_start: u32 = 0,
@@ -113,6 +117,25 @@ pub const TextInputState = struct {
             self.cursor = clen;
             self.anchor = clen;
             self.last_len = clen;
+            self.initialized = true;
+        }
+    }
+
+    pub fn syncExternalContent(self: *TextInputState, slice: []const u8) void {
+        const clen: u32 = @intCast(slice.len);
+        const h = std.hash.Fnv1a_64.hash(slice);
+        if (self.initialized and !self.has_content_hash and self.last_len == clen and self.cursor <= clen and self.anchor <= clen) {
+            self.last_content_hash = h;
+            self.has_content_hash = true;
+            return;
+        }
+        if (!self.initialized or self.last_len != clen or self.last_content_hash != h or self.cursor > clen or self.anchor > clen) {
+            self.cursor = clen;
+            self.anchor = clen;
+            self.last_len = clen;
+            self.last_content_hash = h;
+            self.has_content_hash = true;
+            if (clen == 0) self.scroll_x = 0.0;
             self.initialized = true;
         }
     }
@@ -155,6 +178,8 @@ pub const TextInputState = struct {
         self.cursor = @min(self.undo_cursor, @as(u32, @intCast(restore_n)));
         self.anchor = self.cursor;
         self.last_len = @intCast(restore_n);
+        self.last_content_hash = std.hash.Fnv1a_64.hash(buf[0..restore_n]);
+        self.has_content_hash = true;
 
         @memcpy(self.undo_buf[0..cur_n], tmp[0..cur_n]);
         self.undo_len = @intCast(cur_n);
@@ -178,6 +203,8 @@ pub const TextInputState = struct {
         self.cursor = @intCast(s);
         self.anchor = @intCast(s);
         self.last_len = @intCast(len.*);
+        self.last_content_hash = std.hash.Fnv1a_64.hash(buf[0..len.*]);
+        self.has_content_hash = true;
         return true;
     }
 
@@ -251,6 +278,8 @@ pub const TextInputState = struct {
         self.cursor = @intCast(write_idx);
         self.anchor = @intCast(write_idx);
         self.last_len = @intCast(len.*);
+        self.last_content_hash = std.hash.Fnv1a_64.hash(buf[0..len.*]);
+        self.has_content_hash = true;
         return true;
     }
 };
@@ -286,4 +315,36 @@ test "TextInputState: selection, insertBytes, deleteSelection, undo swap, and st
     try std.testing.expectEqual(@as(usize, 0), sel_idx);
     try std.testing.expect(stepListSelection(&sel_idx, 3, .{ .arrow_up = true }));
     try std.testing.expectEqual(@as(usize, 2), sel_idx);
+}
+
+test "TextInputState: syncExternalContent tracks equal-length replacements and resets scroll on clear" {
+    var st = TextInputState{};
+    var buf: [32]u8 = undefined;
+    var len: usize = 4;
+    @memcpy(buf[0..4], "next");
+
+    st.syncExternalContent(buf[0..len]);
+    try std.testing.expectEqual(@as(u32, 4), st.cursor);
+    try std.testing.expectEqual(@as(u32, 4), st.anchor);
+
+    // Move caret inside existing string without mutating content: syncExternalContent preserves it
+    st.cursor = 1;
+    st.anchor = 1;
+    st.scroll_x = 12.0;
+    st.syncExternalContent(buf[0..len]);
+    try std.testing.expectEqual(@as(u32, 1), st.cursor);
+    try std.testing.expectEqual(@as(u32, 1), st.anchor);
+
+    // External equal-length replacement ("next" -> "step") snaps caret to end
+    @memcpy(buf[0..4], "step");
+    st.syncExternalContent(buf[0..len]);
+    try std.testing.expectEqual(@as(u32, 4), st.cursor);
+    try std.testing.expectEqual(@as(u32, 4), st.anchor);
+
+    // External clear resets scroll_x to 0
+    len = 0;
+    st.syncExternalContent(buf[0..len]);
+    try std.testing.expectEqual(@as(u32, 0), st.cursor);
+    try std.testing.expectEqual(@as(u32, 0), st.anchor);
+    try std.testing.expectEqual(@as(f32, 0.0), st.scroll_x);
 }

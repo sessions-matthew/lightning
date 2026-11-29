@@ -7,19 +7,27 @@ const skia = @import("skia");
 const app_api = @import("../app_api.zig");
 const state_store = @import("../state_store.zig");
 const HotDylib = @import("../hot_dylib.zig").HotDylib;
+const fs_util = @import("../fs_util.zig");
 const profiler = @import("../profiler.zig");
+const watchdog = @import("../watchdog.zig");
 
 pub const Config = struct {
     title: [*:0]const u8 = "Lightning",
     width: f64 = 1080,
     height: f64 = 700,
     dylib_path: [*:0]const u8 = "zig-out/bin/editor_app.dll",
+    wasm_path: ?[*:0]const u8 = null,
+    hot_wasm: bool = false,
     max_frames: ?usize = null,
     bench: bool = false,
     metrics_json_path: ?[]const u8 = null,
     trace_path: ?[]const u8 = null,
     scenario: ?[]const u8 = null,
     screenshot_path: ?[]const u8 = null,
+    empty_workspace: bool = false,
+    initial_workspace: ?[]const u8 = null,
+    stall_panic_ms: ?u32 = null,
+    stall_warn_ms: ?u32 = null,
 };
 
 // ============================================================================
@@ -273,6 +281,46 @@ extern "kernel32" fn GlobalUnlock(hMem: HGLOBAL) callconv(.c) BOOL;
 extern "kernel32" fn GlobalFree(hMem: HGLOBAL) callconv(.c) HGLOBAL;
 extern "kernel32" fn Sleep(dwMilliseconds: DWORD) callconv(.c) void;
 
+const WIN32_STARTUPINFOA = extern struct {
+    cb: DWORD = @sizeOf(WIN32_STARTUPINFOA),
+    lpReserved: ?[*:0]u8 = null,
+    lpDesktop: ?[*:0]u8 = null,
+    lpTitle: ?[*:0]u8 = null,
+    dwX: DWORD = 0,
+    dwY: DWORD = 0,
+    dwXSize: DWORD = 0,
+    dwYSize: DWORD = 0,
+    dwXCountChars: DWORD = 0,
+    dwYCountChars: DWORD = 0,
+    dwFillAttribute: DWORD = 0,
+    dwFlags: DWORD = 0,
+    wShowWindow: u16 = 0,
+    cbReserved2: u16 = 0,
+    lpReserved2: ?*u8 = null,
+    hStdInput: ?HANDLE = null,
+    hStdOutput: ?HANDLE = null,
+    hStdError: ?HANDLE = null,
+};
+const WIN32_PROCESS_INFORMATION = extern struct {
+    hProcess: ?HANDLE = null,
+    hThread: ?HANDLE = null,
+    dwProcessId: DWORD = 0,
+    dwThreadId: DWORD = 0,
+};
+extern "kernel32" fn CreateProcessA(
+    lpApplicationName: ?[*:0]const u8,
+    lpCommandLine: [*:0]u8,
+    lpProcessAttributes: ?*anyopaque,
+    lpThreadAttributes: ?*anyopaque,
+    bInheritHandles: BOOL,
+    dwCreationFlags: DWORD,
+    lpEnvironment: ?*anyopaque,
+    lpCurrentDirectory: ?[*:0]const u8,
+    lpStartupInfo: *const WIN32_STARTUPINFOA,
+    lpProcessInformation: *WIN32_PROCESS_INFORMATION,
+) callconv(.winapi) BOOL;
+extern "kernel32" fn CloseHandle(hObject: HANDLE) callconv(.winapi) BOOL;
+
 extern "user32" fn RegisterClassExA(lpWndClass: *const WNDCLASSEXA) callconv(.c) ATOM;
 extern "user32" fn CreateWindowExA(
     dwExStyle: DWORD,
@@ -443,6 +491,7 @@ extern "shell32" fn SHGetPathFromIDListA(pidl: ?*const anyopaque, pszPath: [*]u8
 
 const Win32EventState = struct {
     ctx: *app_api.PlatformContext,
+    dylib_path: [*:0]const u8 = "zig-out/bin/editor_app.dll",
     hwnd: HWND = null,
     file_menu: HMENU = null,
     edit_menu: HMENU = null,
@@ -665,6 +714,8 @@ fn win32WndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(
             st.ctx.mouse_x = @as(f32, @floatFromInt(x_px)) / scale;
             st.ctx.mouse_y = @as(f32, @floatFromInt(y_px)) / scale;
             st.ctx.mouse_shift = isKeyDown(VK_SHIFT);
+            st.ctx.mouse_ctrl = isKeyDown(VK_CONTROL);
+            st.ctx.mouse_alt = isKeyDown(VK_MENU);
             st.had_event = true;
             return 0;
         },
@@ -674,6 +725,8 @@ fn win32WndProc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) callconv(
             st.ctx.mouse_x = @as(f32, @floatFromInt(x_px)) / scale;
             st.ctx.mouse_y = @as(f32, @floatFromInt(y_px)) / scale;
             st.ctx.mouse_shift = isKeyDown(VK_SHIFT);
+            st.ctx.mouse_ctrl = isKeyDown(VK_CONTROL);
+            st.ctx.mouse_alt = isKeyDown(VK_MENU);
             st.ctx.mouse_click_count = if (msg == WM_LBUTTONDBLCLK) 2 else 1;
             st.saw_left_down = true;
             st.mouse_down = true;
@@ -833,6 +886,8 @@ fn copyAndNormalizeWinPath(src: []const u8, buf_ptr: [*]u8, buf_cap: usize) usiz
 
 fn winPickFileImpl(buf_ptr: [*]u8, buf_cap: usize) callconv(.c) usize {
     if (buf_cap == 0) return 0;
+    watchdog.pauseModalGlobal();
+    defer watchdog.resumeModalGlobal();
     var file_buf: [1024]u8 = @splat(0);
     var ofn = OPENFILENAMEA{
         .hwndOwner = if (g_win32_state) |st| st.hwnd else null,
@@ -849,6 +904,8 @@ fn winPickFileImpl(buf_ptr: [*]u8, buf_cap: usize) callconv(.c) usize {
 
 fn winPickFolderImpl(buf_ptr: [*]u8, buf_cap: usize) callconv(.c) usize {
     if (buf_cap == 0) return 0;
+    watchdog.pauseModalGlobal();
+    defer watchdog.resumeModalGlobal();
     const owner_hwnd: HWND = if (g_win32_state) |st| st.hwnd else null;
 
     // 1. Primary: Modern Windows Explorer Folder Picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`)
@@ -912,6 +969,8 @@ fn winPickFolderImpl(buf_ptr: [*]u8, buf_cap: usize) callconv(.c) usize {
 
 fn winSaveFileImpl(buf_ptr: [*]u8, buf_cap: usize) callconv(.c) usize {
     if (buf_cap == 0) return 0;
+    watchdog.pauseModalGlobal();
+    defer watchdog.resumeModalGlobal();
     var file_buf: [1024]u8 = @splat(0);
     var ofn = OPENFILENAMEA{
         .hwndOwner = if (g_win32_state) |st| st.hwnd else null,
@@ -924,6 +983,36 @@ fn winSaveFileImpl(buf_ptr: [*]u8, buf_cap: usize) callconv(.c) usize {
     if (GetSaveFileNameA(&ofn) == 0) return 0;
     const slice = std.mem.sliceTo(&file_buf, 0);
     return copyAndNormalizeWinPath(slice, buf_ptr, buf_cap);
+}
+
+fn spawnWin32SiblingWindow(dylib_path: [*:0]const u8, workspace: []const u8) bool {
+    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var exe_len: u32 = exe_buf.len;
+    if (fs_util._NSGetExecutablePath(&exe_buf, &exe_len) != 0) return false;
+    const exe_slice = exe_buf[0..exe_len];
+    const dylib_slice = std.mem.sliceTo(dylib_path, 0);
+
+    var cmd_buf: [2048:0]u8 = @splat(0);
+    const cmd_slice = if (workspace.len > 0)
+        std.fmt.bufPrint(&cmd_buf, "\"{s}\" --dylib \"{s}\" --workspace \"{s}\"", .{ exe_slice, dylib_slice, workspace }) catch return false
+    else
+        std.fmt.bufPrint(&cmd_buf, "\"{s}\" --dylib \"{s}\" --empty-workspace", .{ exe_slice, dylib_slice }) catch return false;
+    cmd_buf[cmd_slice.len] = 0;
+
+    var si = WIN32_STARTUPINFOA{};
+    var pi = WIN32_PROCESS_INFORMATION{};
+    if (CreateProcessA(null, &cmd_buf, null, null, 0, 0, null, null, &si, &pi) == 0) {
+        return false;
+    }
+    if (pi.hThread) |th| _ = CloseHandle(th);
+    if (pi.hProcess) |ph| _ = CloseHandle(ph);
+    return true;
+}
+
+fn winNewWindowImpl(workspace_ptr: ?[*]const u8, workspace_len: usize) callconv(.c) bool {
+    const st = g_win32_state orelse return false;
+    const ws = if (workspace_ptr) |p| p[0..workspace_len] else "";
+    return spawnWin32SiblingWindow(st.dylib_path, ws);
 }
 
 fn winWindowActionImpl(action: u32, x: f32, y: f32) callconv(.c) void {
@@ -972,6 +1061,9 @@ fn executePendingWindowAction(st: *Win32EventState) void {
         12 => {
             st.quit_requested = true;
             PostQuitMessage(0);
+        },
+        app_api.PlatformContext.ActionNewWindow => {
+            _ = spawnWin32SiblingWindow(st.dylib_path, "");
         },
         else => {},
     }
@@ -1046,8 +1138,18 @@ pub fn run(config: Config) !void {
         .host_pick_file = &winPickFileImpl,
         .host_save_file = &winSaveFileImpl,
         .host_window_action = &winWindowActionImpl,
+        .host_new_window = &winNewWindowImpl,
+        .host_watchdog_ctl = &watchdog.hostWatchdogCtlImpl,
+        .start_empty_workspace = config.empty_workspace,
     };
     ctx.bindHostStores(&host_store, &host_snapshot);
+    if (config.initial_workspace) |ws| {
+        if (ws.len > 0) {
+            ctx.setInitialWorkspace(ws);
+            ctx.setActiveWorkspace(ws);
+            ctx.start_empty_workspace = false;
+        }
+    }
 
     var hot_lib = HotDylib{
         .watch_path = config.dylib_path,
@@ -1078,6 +1180,17 @@ pub fn run(config: Config) !void {
         metrics_collector.deinit();
     }
 
+    var render_watchdog = watchdog.RenderWatchdog.init(.{
+        .panic_ms = config.stall_panic_ms,
+        .warn_ms = config.stall_warn_ms,
+    });
+    render_watchdog.start();
+    render_watchdog.registerWindow(&ctx, &host_snapshot, &metrics_collector, hot_lib.app_dump_crash_recovery);
+    defer {
+        render_watchdog.unregisterWindow(&ctx);
+        render_watchdog.deinit();
+    }
+
     const scenario = if (config.scenario) |s| profiler.ScenarioKind.fromString(s) else .none;
     const effective_max_frames: ?usize = config.max_frames orelse if (config.bench) 300 else null;
 
@@ -1094,6 +1207,7 @@ pub fn run(config: Config) !void {
 
     var event_state = Win32EventState{
         .ctx = &ctx,
+        .dylib_path = config.dylib_path,
         .current_cursor = wc.hCursor,
     };
     g_win32_state = &event_state;
@@ -1263,7 +1377,14 @@ pub fn run(config: Config) !void {
 
         const t_tick_start = profiler.nowNs();
         profiler.signpostStart(.app_tick, @intCast(ctx.frame_count));
-        const did_paint = if (hot_lib.app_tick) |tick_fn| tick_fn(&ctx) else false;
+        const did_paint = blk_tick: {
+            render_watchdog.bindWindow(&ctx, &host_snapshot, &metrics_collector, hot_lib.app_dump_crash_recovery);
+            defer render_watchdog.unbindWindow(&ctx);
+            ctx.beginWatchdogPhase(.pass_input);
+            const res = if (hot_lib.app_tick) |tick_fn| tick_fn(&ctx) else false;
+            render_watchdog.finishTickPhase(&ctx);
+            break :blk_tick res;
+        };
         profiler.signpostEnd(.app_tick, @intCast(ctx.frame_count));
         const t_tick_end = profiler.nowNs();
 

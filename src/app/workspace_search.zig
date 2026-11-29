@@ -13,7 +13,7 @@ const isImageCandidatePath = workspace_fs.isImageCandidatePath;
 const isAudioCandidatePath = workspace_fs.isAudioCandidatePath;
 const isVideoCandidatePath = workspace_fs.isVideoCandidatePath;
 const isBinaryExtension = workspace_fs.isBinaryExtension;
-const isBinaryFileOnDisk = workspace_fs.isBinaryFileOnDisk;
+const isBinaryFileInWorkspace = workspace_fs.isBinaryFileInWorkspace;
 const isDatalessFileOnDisk = workspace_fs.isDatalessFileOnDisk;
 
 pub const MaxWorkspaceSearchMatches: usize = 32;
@@ -97,11 +97,14 @@ pub fn workspaceSearchMatches(self: *EditorState) []const WorkspaceSearchMatch {
         if (!self.isBufferOpen(f_idx) and self.bufferVisibleInPane(f_idx) == null) continue;
 
         const is_direct = !file.is_pdf_preview and isPdfCandidatePath(file.path);
-        if (is_direct and isDatalessFileOnDisk(file.path.ptr)) continue;
-        const eff_path = if (is_direct) file.path else self.pdf_custom_path.slice();
-        const eff_bytes = if (is_direct)
-            self.buffers[f_idx].slice()
-        else if (self.pdf_custom_bytes.len > 0)
+        var pdf_path_z_buf: [512:0]u8 = @splat(0);
+        const direct_full = if (is_direct) (self.resolveWorkspacePathZ(file.path, &pdf_path_z_buf) orelse continue) else "";
+        if (is_direct and isDatalessFileOnDisk(direct_full.ptr)) continue;
+        const eff_path = if (is_direct) direct_full else self.resolveWorkspacePathArena(self.pdf_custom_path.slice());
+        const eff_bytes = if (is_direct) blk: {
+            self.ensureFileLoaded(f_idx);
+            break :blk self.buffers[f_idx].slice();
+        } else if (self.pdf_custom_bytes.len > 0)
             self.pdf_custom_bytes.slice()
         else if (eff_path.len > 0)
             ""
@@ -141,7 +144,11 @@ pub fn workspaceSearchMatches(self: *EditorState) []const WorkspaceSearchMatch {
             if (file.isSpecial() or isPdfCandidatePath(file.path) or isImageCandidatePath(file.path) or isAudioCandidatePath(file.path) or isVideoCandidatePath(file.path) or isBinaryExtension(file.path)) continue;
             const is_docs_file = std.mem.startsWith(u8, file.path, "docs/");
             if ((search_pass == 0 and is_docs_file) or (search_pass == 1 and !is_docs_file)) continue;
-            if (!self.loaded_from_disk[f_idx] and (isDatalessFileOnDisk(file.path.ptr) or isBinaryFileOnDisk(file.path))) continue;
+            if (!self.loaded_from_disk[f_idx]) {
+                var full_path_buf: [512:0]u8 = @splat(0);
+                const full_slice = self.resolveWorkspacePathZ(file.path, &full_path_buf) orelse continue;
+                if (isDatalessFileOnDisk(full_slice.ptr) or isBinaryFileInWorkspace(self.workspaceRoot(), file.path)) continue;
+            }
 
             self.ensureFileLoaded(f_idx);
             const text = self.buffers[f_idx].slice();

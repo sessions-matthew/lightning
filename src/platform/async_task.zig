@@ -5,6 +5,8 @@
 //! `Pass.input` without spawning `/bin/sh` subprocesses.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const is_wasm = builtin.cpu.arch.isWasm();
 
 /// Generic single-flight background worker task.
 ///
@@ -63,11 +65,16 @@ pub fn AsyncTask(comptime Context: type, comptime Result: type) type {
                 }
             };
 
-            self.thread = std.Thread.spawn(.{}, Runner.run, .{self}) catch {
+            if (comptime is_wasm) {
                 self.state.store(@intFromEnum(State.idle), .release);
                 return false;
-            };
-            return true;
+            } else {
+                self.thread = std.Thread.spawn(.{}, Runner.run, .{self}) catch {
+                    self.state.store(@intFromEnum(State.idle), .release);
+                    return false;
+                };
+                return true;
+            }
         }
 
         /// Non-blocking $O(1)$ poll (`< 5 ns` when idle or running).

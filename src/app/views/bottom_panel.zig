@@ -1,7 +1,8 @@
 //! Workbench Bottom Panel (`Cmd+J`): Integrated VTerm Terminal, Problems/Diagnostics list,
-//! and multi-channel Output Console.
+//! multi-channel Output Console, and active plugin Debug Console (`Shift+Cmd+Y`).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const skia = @import("skia");
 const ui = @import("ui");
 const state_mod = @import("../state.zig");
@@ -18,12 +19,23 @@ pub fn buildBottomPanel(
     const uic = &state.ui_ctx;
     const wfs = state.workspaceFiles();
     const active_file_name = if (wfs.len > 0) wfs[file_idx % wfs.len].name else "*scratch*";
-    const active_buf = if (wfs.len > 0) &state.buffers[file_idx % wfs.len] else &state.scratch_buf;
+    const active_buf = if (wfs.len > 0) blk: {
+        const clamped = file_idx % wfs.len;
+        state.ensureFileLoaded(clamped);
+        break :blk &state.buffers[clamped];
+    } else &state.scratch_buf;
+
+    const has_debug_console = uic.latch(bool, state.plugins.hasBottomPanelPlugin());
+    const latched_dbg_active = uic.latch(bool, state.plugins.debug_active);
+    if (!has_debug_console and active_tab.* == 3) {
+        active_tab.* = 0;
+    }
+    const latched_tab = uic.latch(u8, active_tab.*);
 
     var panel = uic.column(.{
         .h = .pixels(height),
         .gap = 0,
-        .bg_color = skia.Color.rgb(16, 20, 28),
+        .bg_color = uic.theme.bg_panel,
     });
     defer panel.end();
 
@@ -37,30 +49,92 @@ pub fn buildBottomPanel(
         });
         defer header.end();
 
-        const problems_label = uic.fmt("PROBLEMS ({d})##prob_tab", .{diags.len});
-        if (uic.panelTab("TERMINAL", active_tab.* == 0)) {
+        if (uic.panelTabWithBadge("Problems##prob_tab", latched_tab == 1, diags.len)) active_tab.* = 1;
+        if (uic.panelTab("Output##output_tab", latched_tab == 2)) active_tab.* = 2;
+        if (uic.panelTab("Terminal##term_tab", latched_tab == 0)) {
             active_tab.* = 0;
             uic.focused_id = ui.id("workbench_vterm");
         }
-        if (uic.panelTab(problems_label, active_tab.* == 1)) active_tab.* = 1;
-        const output_label = if (state.output_line_count > 0)
-            uic.fmt("OUTPUT ({d})##output_tab", .{state.output_line_count})
-        else
-            "OUTPUT##output_tab";
-        if (uic.panelTab(output_label, active_tab.* == 2)) active_tab.* = 2;
+        if (has_debug_console) {
+            const dbg_label = if (latched_dbg_active) "Debug Console ●##debug_console_tab" else "Debug Console##debug_console_tab";
+            if (uic.panelTab(dbg_label, latched_tab == 3)) {
+                active_tab.* = 3;
+                state.plugins.requestBottomPanelInputFocus(state);
+            }
+        }
+
+        if (latched_tab == 0) {
+            const is_wasm_sh = uic.latch(bool, state.vterm.wasm_shell_active);
+            const is_wasm_busy = uic.latch(bool, state.vterm.wasm_shell_active and state.vterm.wasm_shell.isBusy());
+            const latched_ctrl_armed = uic.latch(bool, state.vterm.ctrl_armed);
+            const is_mobile = comptime (builtin.os.tag == .ios or (builtin.os.tag == .linux and builtin.abi == .android));
+            // `zsh` (~28px), `wasm-sh` (~56px), or `● wasm-sh` (~70px) + 4 x 20px buttons + optional mobile Ctrl chip
+            uic.fillSpacer((if (is_wasm_busy) @as(f32, 180.0) else if (is_wasm_sh) @as(f32, 168.0) else @as(f32, 140.0)) + (if (is_mobile) @as(f32, 50.0) else @as(f32, 0.0)));
+            uic.monoLabel(
+                if (is_wasm_busy) "● wasm-sh" else if (is_wasm_sh) "wasm-sh" else "zsh",
+                if (is_wasm_busy) skia.Color.rgb(251, 191, 36) else uic.theme.text_muted,
+            );
+            if (comptime is_mobile) {
+                if (uic.chip("Ctrl##bp_ctrl_btn", .{
+                    .h = 20.0,
+                    .mono = true,
+                    .bordered = true,
+                    .active = latched_ctrl_armed,
+                    .pad_x = 7.0,
+                })) {
+                    state.vterm.ctrl_armed = !state.vterm.ctrl_armed;
+                    uic.focused_id = ui.id("workbench_vterm");
+                    if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+                }
+            }
+            if (uic.toolbarIconBtn("##term_new_btn", .plus, 20.0, 20.0, true, null)) {
+                state.createTerminalBuffer(false);
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+            }
+            if (uic.toolbarIconBtn("##term_split_btn", .split_horizontal, 20.0, 20.0, true, null)) {
+                state.createTerminalBuffer(true);
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+            }
+            if (uic.toolbarIconBtn("##term_clear_btn", .trash, 20.0, 20.0, true, null)) {
+                state.vterm.clearScreen();
+                if (state.vterm.wasm_shell_active and !state.vterm.wasm_shell.isBusy()) {
+                    state.vterm.wasm_shell.writePrompt(&state.vterm);
+                }
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+            }
+            if (uic.toolbarIconBtn("##bp_close_btn", .close, 20.0, 20.0, true, null)) {
+                state.doc.show_bottom_panel = false;
+                uic.focused_id = state.activeEditorWidgetId();
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+            }
+        } else if (latched_tab == 3 and has_debug_console) {
+            state.plugins.renderActiveBottomPanelHeader(state);
+            if (uic.toolbarIconBtn("##bp_close_btn", .close, 20.0, 20.0, true, null)) {
+                state.doc.show_bottom_panel = false;
+                uic.focused_id = state.activeEditorWidgetId();
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+            }
+        } else {
+            uic.fillSpacer(24.0);
+            if (uic.toolbarIconBtn("##bp_close_btn", .close, 20.0, 20.0, true, null)) {
+                state.doc.show_bottom_panel = false;
+                uic.focused_id = state.activeEditorWidgetId();
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
+            }
+        }
     }
 
     uic.divider();
 
-    const body_h = @max(60.0, height - 30.0);
-    if (active_tab.* == 0) {
+    const body_h = @max(40.0, height - 30.0);
+    if (latched_tab == 0) {
         const term_top = panel.rect.top + 30.0;
         const term_rect = skia.Rect.xywh(panel.rect.left, term_top, panel.rect.right - panel.rect.left, body_h);
         _ = uic.vterm("workbench_vterm", 0, 0, &state.vterm, state.font_mono);
         if (uic.rightClicked(term_rect)) {
             state.openContextMenu(.terminal, state.activePaneIndex(), null, true);
         }
-    } else if (active_tab.* == 1) {
+    } else if (latched_tab == 1) {
         var prob_scroll = uic.scrollPanel("bottom_problems_scroll", .{
             .padding = ui.Padding.xy(14, 6),
             .gap = 3,
@@ -106,6 +180,8 @@ pub fn buildBottomPanel(
             }
             if (vr.bottom_spacer_h > 0) uic.spacer(vr.bottom_spacer_h);
         }
+    } else if (latched_tab == 3 and has_debug_console) {
+        state.plugins.renderActiveBottomPanel(state, body_h);
     } else {
         // Output Console: Channel filtering, live task execution status, copy/clear controls, and monospace log stream
         const filter_slice = state.output_channel_filter.slice();
@@ -127,23 +203,23 @@ pub fn buildBottomPanel(
 
             if (uic.chip("ALL##out_ch_all", .{ .active = is_all, .h = 20 })) {
                 state.output_channel_filter.set("ALL");
-                uic.invalidateWindow();
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
             }
             if (uic.chip("Tasks##out_ch_tasks", .{ .active = is_tasks, .h = 20 })) {
                 state.output_channel_filter.set("Tasks");
-                uic.invalidateWindow();
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
             }
             if (uic.chip("Git##out_ch_git", .{ .active = is_git, .h = 20 })) {
                 state.output_channel_filter.set("Git");
-                uic.invalidateWindow();
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
             }
             if (uic.chip("Editor##out_ch_editor", .{ .active = is_editor, .h = 20 })) {
                 state.output_channel_filter.set("Editor");
-                uic.invalidateWindow();
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
             }
             if (uic.chip("Notice##out_ch_notice", .{ .active = is_notice, .h = 20 })) {
                 state.output_channel_filter.set("Notice");
-                uic.invalidateWindow();
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
             }
 
             if (state.task_runner.is_running) {
@@ -157,7 +233,7 @@ pub fn buildBottomPanel(
                 if (uic.btn("Stop Task##stop_task_btn", .{ .w = .pixels(76), .h = 20 })) {
                     state.task_runner.terminate();
                     state.appendOutput("Tasks", "[Tasks] Stopped by user.");
-                    uic.invalidateWindow();
+                    if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
                 }
             }
 
@@ -180,12 +256,12 @@ pub fn buildBottomPanel(
                         state.setStatusNotice("Output copied to clipboard.");
                     }
                 }
-                uic.invalidateWindow();
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
             }
 
             if (uic.btn("Clear Output##clear_out_btn", .{ .w = .pixels(86), .h = 20 })) {
                 state.clearOutput();
-                uic.invalidateWindow();
+                if (uic.reconciler != null) uic.notifyStateChanged() else uic.invalidateWindow();
             }
         }
 

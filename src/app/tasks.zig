@@ -15,8 +15,11 @@ const state_mod = @import("state.zig");
 const EditorState = state_mod.EditorState;
 
 const is_windows = (builtin.os.tag == .windows);
+const is_ios = (builtin.os.tag == .ios);
+const is_wasm = builtin.cpu.arch.isWasm();
+const is_android = (builtin.os.tag == .linux) and (builtin.abi == .android or builtin.abi == .androideabi);
 
-const posix_c = struct {
+const posix_c = if (!is_windows and !is_ios and !is_android and !is_wasm) struct {
     extern "c" fn pipe(fds: *[2]c_int) c_int;
     extern "c" fn fork() c_int;
     extern "c" fn dup2(oldfd: c_int, newfd: c_int) c_int;
@@ -29,7 +32,7 @@ const posix_c = struct {
     extern "c" fn kill(pid: c_int, sig: c_int) c_int;
     extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
     extern "c" fn _exit(status: c_int) noreturn;
-};
+} else struct {};
 
 const F_GETFL: c_int = 3;
 const F_SETFL: c_int = 4;
@@ -89,102 +92,7 @@ pub const TaskEntry = struct {
 
 /// Strips line comments (`// ...`), block comments (`/* ... */`), and trailing commas from JSONC text,
 /// returning standard RFC 8259 JSON accepted by `std.json.parseFromSlice`.
-pub fn cleanJsonc(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
-    var out = try allocator.alloc(u8, input.len);
-    errdefer allocator.free(out);
-
-    var i: usize = 0;
-    var out_len: usize = 0;
-    var in_string = false;
-    var escaped = false;
-
-    while (i < input.len) {
-        const c = input[i];
-
-        if (in_string) {
-            out[out_len] = c;
-            out_len += 1;
-            if (escaped) {
-                escaped = false;
-            } else if (c == '\\') {
-                escaped = true;
-            } else if (c == '"') {
-                in_string = false;
-            }
-            i += 1;
-            continue;
-        }
-
-        if (c == '"') {
-            in_string = true;
-            escaped = false;
-            out[out_len] = c;
-            out_len += 1;
-            i += 1;
-            continue;
-        }
-
-        // Line comment: // ...
-        if (c == '/' and i + 1 < input.len and input[i + 1] == '/') {
-            i += 2;
-            while (i < input.len and input[i] != '\n') : (i += 1) {}
-            if (i < input.len and input[i] == '\n') {
-                out[out_len] = '\n';
-                out_len += 1;
-                i += 1;
-            }
-            continue;
-        }
-
-        // Block comment: /* ... */
-        if (c == '/' and i + 1 < input.len and input[i + 1] == '*') {
-            i += 2;
-            while (i + 1 < input.len and !(input[i] == '*' and input[i + 1] == '/')) {
-                if (input[i] == '\n') {
-                    out[out_len] = '\n';
-                    out_len += 1;
-                }
-                i += 1;
-            }
-            if (i + 1 < input.len) i += 2;
-            continue;
-        }
-
-        // Trailing comma before '}' or ']'
-        if (c == ',') {
-            var j = i + 1;
-            while (j < input.len) : (j += 1) {
-                const jc = input[j];
-                if (jc == ' ' or jc == '\t' or jc == '\r' or jc == '\n') continue;
-                if (jc == '/' and j + 1 < input.len and input[j + 1] == '/') {
-                    j += 2;
-                    while (j < input.len and input[j] != '\n') : (j += 1) {}
-                    continue;
-                }
-                if (jc == '/' and j + 1 < input.len and input[j + 1] == '*') {
-                    j += 2;
-                    while (j + 1 < input.len and !(input[j] == '*' and input[j + 1] == '/')) : (j += 1) {}
-                    if (j + 1 < input.len) j += 1;
-                    continue;
-                }
-                break;
-            }
-            if (j < input.len and (input[j] == '}' or input[j] == ']')) {
-                // Skip the trailing comma
-                out[out_len] = ' ';
-                out_len += 1;
-                i += 1;
-                continue;
-            }
-        }
-
-        out[out_len] = c;
-        out_len += 1;
-        i += 1;
-    }
-
-    return out[0..out_len];
-}
+pub const cleanJsonc = platform.cleanJsonc;
 
 /// Parses a `.vscode/launch.json` document looking for `preLaunchTask` or build commands.
 /// Copies the task name into `out_buf` and returns the slice.
@@ -372,8 +280,10 @@ fn copyToOutBuf(src: []const u8, out_buf: []u8) ?[]const u8 {
 /// Reads the contents of a workspace file either from an open editor buffer or from disk.
 pub fn readWorkspaceFileText(state: *const EditorState, rel_path: []const u8, disk_read_buf: []u8) ?[]const u8 {
     if (state.findWorkspaceFileIndexByPath(rel_path)) |idx| {
-        const text = state.buffers[idx].slice();
-        if (text.len > 0) return text;
+        if (idx < state.buffer_initialized.len and state.buffer_initialized[idx]) {
+            const text = state.buffers[idx].slice();
+            if (text.len > 0) return text;
+        }
     }
 
     var disk_path_buf: [512]u8 = undefined;
@@ -826,13 +736,28 @@ fn appendPathSegment(buf: []u8, len: *usize, seg: []const u8) void {
     }
 }
 
+pub const EmbeddedTaskJob = struct {
+    command: [512]u8 = @splat(0),
+    command_len: usize = 0,
+    cwd: [512:0]u8 = @splat(0),
+    cwd_len: u16 = 0,
+};
+
+fn embeddedTaskWorker(job: *EmbeddedTaskJob, stream: platform.StreamWriter) i32 {
+    const cwd = if (job.cwd_len > 0) job.cwd[0..job.cwd_len] else ".";
+    return ui.WasmShell.runCommandStreaming(cwd, job.command[0..job.command_len], stream);
+}
+
 /// Asynchronous non-blocking subprocess task execution context.
-/// Spawns tasks in an isolated process with redirected stdout/stderr pipes,
+/// Spawns tasks in an isolated process with redirected stdout/stderr pipes on desktop,
+/// or on an isolated `AsyncCommandStream` worker via `WasmShell` on iOS/Android,
 /// draining log lines incrementally into the Workbench Output Console tab without blocking the UI.
 pub const TaskRunner = struct {
     child_pid: c_int = -1,
     pipe_fd: c_int = -1,
     is_running: bool = false,
+    using_embedded: bool = false,
+    embedded_stream: platform.AsyncCommandStream(EmbeddedTaskJob, i32) = .{},
     task_name: platform.InlineString(64) = .{},
     command_line: platform.InlineString(256) = .{},
     source_info: platform.InlineString(64) = .{},
@@ -841,8 +766,7 @@ pub const TaskRunner = struct {
     line_buf: [1024]u8 = undefined,
     line_buf_len: usize = 0,
 
-    /// Starts a task in its own isolated execution context.
-    pub fn start(self: *TaskRunner, state: *EditorState, task_name: []const u8, command: []const u8, source: []const u8) bool {
+    fn prepareTaskHeader(self: *TaskRunner, state: *EditorState, task_name: []const u8, command: []const u8, source: []const u8) void {
         if (self.is_running) {
             self.terminate();
             state.appendOutput("Tasks", "[Tasks] Terminated previous task.");
@@ -865,12 +789,60 @@ pub const TaskRunner = struct {
 
         state.output_scroll_to_bottom = true;
         state.output_channel_filter.set("Tasks");
+    }
 
-        if (comptime is_windows) {
-            // Fallback for Windows if needed
+    fn startEmbeddedInternal(self: *TaskRunner, state: *EditorState, command: []const u8) bool {
+        var job = EmbeddedTaskJob{};
+        const cmd_n = @min(command.len, job.command.len);
+        @memcpy(job.command[0..cmd_n], command[0..cmd_n]);
+        job.command_len = cmd_n;
+
+        const ws_root = state.workspaceRoot();
+        const eff_cwd = if (ws_root.len > 0 and !std.mem.eql(u8, ws_root, "."))
+            ws_root
+        else if (comptime (is_ios or is_android))
+            platform.bundle.ensureActiveMobileWorkspaceDir()
+        else
+            ".";
+        const cwd_n = @min(eff_cwd.len, job.cwd.len - 1);
+        @memcpy(job.cwd[0..cwd_n], eff_cwd[0..cwd_n]);
+        job.cwd[cwd_n] = 0;
+        job.cwd_len = @intCast(cwd_n);
+
+        if (!self.embedded_stream.spawn(job, embeddedTaskWorker)) {
             self.is_running = false;
+            self.using_embedded = false;
+            state.appendOutput("Tasks", "[Error] Failed to spawn background task worker.");
             return false;
         }
+
+        self.using_embedded = true;
+        self.is_running = true;
+        if (state.ui_ctx.platform_ctx) |pctx| {
+            pctx.needs_continuous_redraw = true;
+        }
+        if (state.ui_ctx.reconciler != null) state.ui_ctx.notifyStateChanged() else state.ui_ctx.invalidateWindow();
+        return true;
+    }
+
+    /// Starts a task asynchronously using the in-process embedded shell/compiler worker.
+    pub fn startEmbedded(self: *TaskRunner, state: *EditorState, task_name: []const u8, command: []const u8, source: []const u8) bool {
+        self.prepareTaskHeader(state, task_name, command, source);
+        return self.startEmbeddedInternal(state, command);
+    }
+
+    /// Starts a task in its own isolated execution context.
+    pub fn start(self: *TaskRunner, state: *EditorState, task_name: []const u8, command: []const u8, source: []const u8) bool {
+        self.prepareTaskHeader(state, task_name, command, source);
+
+        if (comptime (is_ios or is_android)) {
+            return self.startEmbeddedInternal(state, command);
+        }
+        if (comptime (is_windows or is_wasm)) {
+            // Subprocess shell execution is not available on Windows/Wasm targets
+            self.is_running = false;
+            return false;
+        } else {
 
         var fds: [2]c_int = undefined;
         if (posix_c.pipe(&fds) != 0) {
@@ -992,45 +964,93 @@ pub const TaskRunner = struct {
         }
         state.ui_ctx.invalidateWindow();
         return true;
+        }
     }
 
-    /// Polls the active task subprocess pipe incrementally during `Pass.input`.
+    fn ingestOutputBytes(self: *TaskRunner, state: *EditorState, bytes: []const u8) void {
+        for (bytes) |b| {
+            if (b == '\n') {
+                state.appendOutput("Tasks", self.line_buf[0..self.line_buf_len]);
+                self.line_buf_len = 0;
+            } else if (b != '\r') {
+                if (self.line_buf_len < self.line_buf.len) {
+                    self.line_buf[self.line_buf_len] = b;
+                    self.line_buf_len += 1;
+                } else {
+                    state.appendOutput("Tasks", self.line_buf[0..self.line_buf_len]);
+                    self.line_buf[0] = b;
+                    self.line_buf_len = 1;
+                }
+            }
+        }
+        state.output_scroll_to_bottom = true;
+        if (state.ui_ctx.reconciler != null) state.ui_ctx.notifyStateChanged() else state.ui_ctx.invalidateWindow();
+    }
+
+    fn finishTask(self: *TaskRunner, state: *EditorState, exit_code: c_int) void {
+        if (self.line_buf_len > 0) {
+            state.appendOutput("Tasks", self.line_buf[0..self.line_buf_len]);
+            self.line_buf_len = 0;
+        }
+        self.exit_code = exit_code;
+        if (exit_code == 0) {
+            state.appendOutput("Tasks", "[Done] Task finished successfully.");
+            state.setStatusNotice("Task finished successfully.");
+        } else {
+            var msg_buf: [64]u8 = undefined;
+            const msg = std.fmt.bufPrint(&msg_buf, "[Failed] Task exited with code {d}", .{exit_code}) catch "[Failed]";
+            state.appendOutput("Tasks", msg);
+            state.setStatusNotice(msg);
+        }
+        self.is_running = false;
+        state.output_scroll_to_bottom = true;
+        if (state.has_opened_workspace) {
+            state.refreshWorkspaceFiles(false);
+        }
+        if (state.ui_ctx.reconciler != null) state.ui_ctx.notifyStateChanged() else state.ui_ctx.invalidateWindow();
+    }
+
+    /// Polls the active task subprocess pipe or embedded worker stream incrementally during `Pass.input`.
     /// Streams complete lines into `state.output_lines` under the `"Tasks"` channel.
     pub fn poll(self: *TaskRunner, state: *EditorState) void {
-        if (!self.is_running or self.pipe_fd < 0) return;
+        if (!self.is_running) return;
+
+        if (self.using_embedded) {
+            var read_buf: [2048]u8 = undefined;
+            var loops: usize = 0;
+            while (loops < 16) : (loops += 1) {
+                const n = self.embedded_stream.readOutput(&read_buf);
+                if (n == 0) break;
+                self.ingestOutputBytes(state, read_buf[0..n]);
+            }
+
+            if (self.embedded_stream.pollFinished()) |exit_code| {
+                self.using_embedded = false;
+                self.finishTask(state, @intCast(exit_code));
+                return;
+            }
+
+            if (self.is_running) {
+                if (state.ui_ctx.platform_ctx) |pctx| {
+                    pctx.needs_continuous_redraw = true;
+                }
+            }
+            return;
+        }
+
+        if (comptime (is_windows or is_ios or is_android or is_wasm)) return else {
+        if (self.pipe_fd < 0) return;
 
         var read_buf: [2048]u8 = undefined;
         while (true) {
             const n = posix_c.read(self.pipe_fd, &read_buf, read_buf.len);
             if (n > 0) {
-                const bytes = read_buf[0..@intCast(n)];
-                for (bytes) |b| {
-                    if (b == '\n') {
-                        state.appendOutput("Tasks", self.line_buf[0..self.line_buf_len]);
-                        self.line_buf_len = 0;
-                    } else if (b != '\r') {
-                        if (self.line_buf_len < self.line_buf.len) {
-                            self.line_buf[self.line_buf_len] = b;
-                            self.line_buf_len += 1;
-                        } else {
-                            state.appendOutput("Tasks", self.line_buf[0..self.line_buf_len]);
-                            self.line_buf[0] = b;
-                            self.line_buf_len = 1;
-                        }
-                    }
-                }
-                state.output_scroll_to_bottom = true;
-                state.ui_ctx.invalidateWindow();
+                self.ingestOutputBytes(state, read_buf[0..@intCast(n)]);
                 continue;
             }
 
             if (n == 0) {
                 // EOF: child finished
-                if (self.line_buf_len > 0) {
-                    state.appendOutput("Tasks", self.line_buf[0..self.line_buf_len]);
-                    self.line_buf_len = 0;
-                }
-
                 var status: c_int = 0;
                 _ = posix_c.waitpid(self.child_pid, &status, 0);
                 const exit_code: c_int = if ((status & 0x7f) == 0)
@@ -1038,23 +1058,10 @@ pub const TaskRunner = struct {
                 else
                     @intCast(status & 0x7f);
 
-                self.exit_code = exit_code;
-                if (exit_code == 0) {
-                    state.appendOutput("Tasks", "[Done] Task finished successfully.");
-                    state.setStatusNotice("Task finished successfully.");
-                } else {
-                    var msg_buf: [64]u8 = undefined;
-                    const msg = std.fmt.bufPrint(&msg_buf, "[Failed] Task exited with code {d}", .{exit_code}) catch "[Failed]";
-                    state.appendOutput("Tasks", msg);
-                    state.setStatusNotice(msg);
-                }
-
                 _ = posix_c.close(self.pipe_fd);
                 self.pipe_fd = -1;
                 self.child_pid = -1;
-                self.is_running = false;
-                state.output_scroll_to_bottom = true;
-                state.ui_ctx.invalidateWindow();
+                self.finishTask(state, exit_code);
                 return;
             }
 
@@ -1077,21 +1084,38 @@ pub const TaskRunner = struct {
                 pctx.needs_continuous_redraw = true;
             }
         }
+        }
     }
 
-    /// Terminates the running task process if active.
+    /// Terminates the running task process or background worker if active.
     pub fn terminate(self: *TaskRunner) void {
-        if (self.child_pid > 0) {
-            _ = posix_c.kill(self.child_pid, SIGTERM);
-            _ = posix_c.waitpid(self.child_pid, null, WNOHANG);
-            self.child_pid = -1;
+        if (self.using_embedded) {
+            self.embedded_stream.cancelAndWait();
+            self.using_embedded = false;
         }
-        if (self.pipe_fd >= 0) {
-            _ = posix_c.close(self.pipe_fd);
-            self.pipe_fd = -1;
+        if (comptime (!is_windows and !is_ios and !is_android and !is_wasm)) {
+            if (self.child_pid > 0) {
+                _ = posix_c.kill(self.child_pid, SIGTERM);
+                _ = posix_c.waitpid(self.child_pid, null, WNOHANG);
+                self.child_pid = -1;
+            }
+            if (self.pipe_fd >= 0) {
+                _ = posix_c.close(self.pipe_fd);
+                self.pipe_fd = -1;
+            }
         }
         self.is_running = false;
         self.line_buf_len = 0;
+    }
+
+    pub fn deinit(self: *TaskRunner) void {
+        self.terminate();
+        self.embedded_stream.deinit();
+    }
+
+    pub fn resetInPlace(self: *TaskRunner) void {
+        self.deinit();
+        self.* = .{};
     }
 };
 
@@ -1312,7 +1336,7 @@ test "tasks: subprocess execution inherits augmented developer toolchain PATH" {
     defer state.deinitResources();
 
     var runner: TaskRunner = .{};
-    defer runner.terminate();
+    defer runner.deinit();
 
     // Verify zig executable is found and executes cleanly via TaskRunner
     try std.testing.expect(runner.start(state, "zig version", "zig version", "test"));
@@ -1328,4 +1352,82 @@ test "tasks: subprocess execution inherits augmented developer toolchain PATH" {
 
     try std.testing.expect(!runner.is_running);
     try std.testing.expectEqual(@as(?c_int, 0), runner.exit_code);
+}
+
+test "tasks: startEmbedded streams zig version output asynchronously and terminate cancels cleanly" {
+    const platform_mod = @import("platform");
+    var store = platform_mod.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform_mod.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = platform_mod.PlatformContext{ .width = 1280.0, .height = 800.0 };
+    pctx.bindHostStores(&store, &snap);
+
+    const state = try std.testing.allocator.create(EditorState);
+    defer std.testing.allocator.destroy(state);
+    state.* = .{
+        .frame_arena = std.heap.ArenaAllocator.init(std.testing.allocator),
+        .fonts = undefined,
+        .ui_ctx = undefined,
+    };
+    state.initResources(&pctx);
+    defer state.deinitResources();
+
+    var runner: TaskRunner = .{};
+    defer runner.deinit();
+
+    try std.testing.expect(runner.startEmbedded(state, "zig version", "zig version", "mobile-test"));
+    try std.testing.expect(runner.is_running);
+    try std.testing.expect(runner.using_embedded);
+
+    const ts = std.c.timespec{ .sec = 0, .nsec = 10_000_000 };
+    for (0..200) |_| {
+        _ = std.c.nanosleep(&ts, null);
+        runner.poll(state);
+        if (!runner.is_running) break;
+    }
+
+    try std.testing.expect(!runner.is_running);
+    try std.testing.expectEqual(@as(?c_int, 0), runner.exit_code);
+
+    var found_version = false;
+    for (state.output_lines[0..state.output_line_count]) |line| {
+        if (std.mem.eql(u8, line.channel.slice(), "Tasks") and
+            std.mem.indexOf(u8, line.text.slice(), "0.17.0") != null)
+        {
+            found_version = true;
+            break;
+        }
+    }
+    try std.testing.expect(found_version);
+
+    // 2. Verify terminate() cancels an active infinite WASM loop cleanly
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    var abs_buf: [512]u8 = undefined;
+    const abs_len = try std.Io.Dir.realPathFile(tmp_dir.dir, std.testing.io, ".", &abs_buf);
+    const tmp_path = abs_buf[0..abs_len];
+    if (tmp_path.len < state.doc.workspace_root_buf.len) {
+        @memcpy(state.doc.workspace_root_buf[0..tmp_path.len], tmp_path);
+        state.doc.workspace_root_buf[tmp_path.len] = 0;
+        state.doc.workspace_root_len = @intCast(tmp_path.len);
+    }
+
+    const inf_loop_wasm = [_]u8{
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x04, 0x01, 0x60, 0x00, 0x00,
+        0x03, 0x02, 0x01, 0x00,
+        0x07, 0x0A, 0x01, 0x06, '_', 's', 't', 'a', 'r', 't', 0x00, 0x00,
+        0x0A, 0x09, 0x01, 0x07, 0x00, 0x03, 0x40, 0x0C, 0x00, 0x0B, 0x0B,
+    };
+    var loop_path_buf: [1024]u8 = undefined;
+    const loop_path_z = try platform_mod.bundle.bufPrintZ(&loop_path_buf, "{s}/loop.wasm", .{tmp_path});
+    try platform_mod.bundle.writeFileZ(loop_path_z.ptr, &inf_loop_wasm);
+
+    try std.testing.expect(runner.startEmbedded(state, "loop", "wasm loop.wasm", "mobile-test"));
+    try std.testing.expect(runner.is_running);
+    _ = std.c.nanosleep(&ts, null);
+    runner.terminate();
+    try std.testing.expect(!runner.is_running);
+    try std.testing.expect(!runner.using_embedded);
 }

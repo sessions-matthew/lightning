@@ -30,6 +30,10 @@ var g_test_clipboard_image: ?ClipboardImage = null;
 var g_test_picked_folder: ?[]const u8 = null;
 var g_test_picked_file: ?[]const u8 = null;
 var g_test_saved_file: ?[]const u8 = null;
+var g_test_new_window_intercept: bool = false;
+var g_test_new_window_count: usize = 0;
+var g_test_new_window_ws_buf: [512]u8 = @splat(0);
+var g_test_new_window_ws_len: usize = 0;
 
 /// Allows headless unit tests to simulate a copied screenshot or image file on the system clipboard.
 pub fn setTestClipboardImage(img: ?ClipboardImage) void {
@@ -49,6 +53,24 @@ pub fn setTestPickedFile(path: ?[]const u8) void {
 /// Allows headless unit tests to simulate choosing a destination path in the native file-save dialog.
 pub fn setTestSavedFile(path: ?[]const u8) void {
     g_test_saved_file = path;
+}
+
+/// Enables or disables headless interception of `PlatformContext.createNewWindow` calls and resets counters.
+pub fn enableTestNewWindowCapture(enable: bool) void {
+    g_test_new_window_intercept = enable;
+    g_test_new_window_count = 0;
+    g_test_new_window_ws_len = 0;
+    g_test_new_window_ws_buf = @splat(0);
+}
+
+/// Returns the number of `PlatformContext.createNewWindow` calls captured while headless interception is enabled.
+pub fn getTestNewWindowCount() usize {
+    return g_test_new_window_count;
+}
+
+/// Returns the workspace path passed to the most recent captured `PlatformContext.createNewWindow` call.
+pub fn getLastTestNewWindowWorkspace() []const u8 {
+    return g_test_new_window_ws_buf[0..g_test_new_window_ws_len];
 }
 
 pub const StateStore = state_store.StateStore;
@@ -190,6 +212,7 @@ pub const HostUseStateRawFn = *const fn (
 ) callconv(.c) [*]u8;
 pub const HostRemoveStateFn = *const fn (store: *anyopaque, key_ptr: [*]const u8, key_len: usize) callconv(.c) bool;
 pub const HostStateCountFn = *const fn (store: *const anyopaque) callconv(.c) usize;
+pub const HostStateDigestFn = *const fn (store: *const anyopaque, excluded_type_hash: u64) callconv(.c) u64;
 
 pub const HostWriteSnapshotFn = *const fn (snap: *anyopaque, ptr: [*]const u8, len: usize) callconv(.c) void;
 pub const HostReadSnapshotFn = *const fn (snap: *const anyopaque, len_out: *usize) callconv(.c) ?[*]const u8;
@@ -198,6 +221,118 @@ pub const HostGetClipboardFn = *const fn (buf_ptr: ?[*]u8, buf_cap: usize) callc
 pub const HostSetClipboardFn = *const fn (ptr: [*]const u8, len: usize) callconv(.c) void;
 pub const HostPickFolderFn = *const fn (buf_ptr: [*]u8, buf_cap: usize) callconv(.c) usize;
 pub const HostWindowActionFn = *const fn (action: u32, x: f32, y: f32) callconv(.c) void;
+pub const HostNewWindowFn = *const fn (workspace_ptr: ?[*]const u8, workspace_len: usize) callconv(.c) bool;
+pub const HostWatchdogCtlFn = *const fn (action: u32, panic_ms: u32, warn_ms: u32, out_ptr: ?[*]u8, out_cap: usize) callconv(.c) usize;
+pub const AppDumpCrashRecoveryFn = *const fn (ctx: *PlatformContext, dir_ptr: [*]const u8, dir_len: usize) callconv(.c) usize;
+
+/// Coarse render pipeline phase monitored by the background stall watchdog.
+pub const WatchdogPhase = enum(u32) {
+    idle = 0,
+    events = 1,
+    pass_input = 2,
+    pass_paint = 3,
+    next_drawable = 4,
+    gpu_flush = 5,
+    metal_present = 6,
+    live_resize_tick = 7,
+
+    pub fn name(self: WatchdogPhase) []const u8 {
+        return switch (self) {
+            .idle => "idle",
+            .events => "events",
+            .pass_input => "pass_input",
+            .pass_paint => "pass_paint",
+            .next_drawable => "next_drawable",
+            .gpu_flush => "gpu_flush",
+            .metal_present => "metal_present",
+            .live_resize_tick => "live_resize_tick",
+        };
+    }
+
+    pub fn fromRaw(raw: u32) WatchdogPhase {
+        return switch (raw) {
+            0 => .idle,
+            1 => .events,
+            2 => .pass_input,
+            3 => .pass_paint,
+            4 => .next_drawable,
+            5 => .gpu_flush,
+            6 => .metal_present,
+            7 => .live_resize_tick,
+            else => .idle,
+        };
+    }
+};
+
+/// Zero-allocation flight-recorder breadcrumbs updated in-place during UI/app execution
+/// so a watchdog thread can capture rich app context mid-stall without allocating.
+pub const CrashBreadcrumbs = extern struct {
+    pub const FlagShowSidebar: u16 = 1 << 0;
+    pub const FlagShowBottomPanel: u16 = 1 << 1;
+    pub const FlagShowAgentPanel: u16 = 1 << 2;
+    pub const FlagShowMinimap: u16 = 1 << 3;
+    pub const FlagShowCommandPalette: u16 = 1 << 4;
+    pub const FlagContextMenuOpen: u16 = 1 << 5;
+    pub const FlagAgyActive: u16 = 1 << 6;
+    pub const FlagGitBusy: u16 = 1 << 7;
+    pub const FlagTaskRunning: u16 = 1 << 8;
+    pub const FlagSupercompleteActive: u16 = 1 << 9;
+
+    subphase_buf: [64]u8 = @splat(0),
+    subphase_len: u8 = 0,
+    ui_pass: u8 = 0,
+    ui_id_depth: u8 = 0,
+    ui_scope_depth: u8 = 0,
+    ui_rect_count: u32 = 0,
+    ui_top_widget_id: u64 = 0,
+    ui_scope_prev_lens: [32]u8 = @splat(0),
+    ui_scope_buf: [128]u8 = @splat(0),
+    ui_scope_len: u8 = 0,
+    ui_last_widget_buf: [64]u8 = @splat(0),
+    ui_last_widget_len: u8 = 0,
+    active_file_buf: [256]u8 = @splat(0),
+    active_file_len: u16 = 0,
+    active_buffer_bytes: u32 = 0,
+    active_buffer_lines: u32 = 0,
+    active_cursor_offset: u32 = 0,
+    open_file_count: u16 = 0,
+    dirty_buffer_count: u16 = 0,
+    workspace_file_count: u32 = 0,
+    active_pane: u8 = 0,
+    pane_count: u8 = 1,
+    active_sidebar_view: u8 = 0,
+    _pad0: u8 = 0,
+    app_flags: u16 = 0,
+    subphase_enter_ns: u64 = 0,
+    slowest_subphase_us: u32 = 0,
+    slowest_subphase_len: u8 = 0,
+    slowest_subphase_buf: [64]u8 = @splat(0),
+
+    pub fn subphase(self: *const CrashBreadcrumbs) []const u8 {
+        const n = @min(@as(usize, self.subphase_len), self.subphase_buf.len);
+        return self.subphase_buf[0..n];
+    }
+
+    pub fn slowestSubphase(self: *const CrashBreadcrumbs) []const u8 {
+        const n = @min(@as(usize, self.slowest_subphase_len), self.slowest_subphase_buf.len);
+        return self.slowest_subphase_buf[0..n];
+    }
+
+    pub fn uiScope(self: *const CrashBreadcrumbs) []const u8 {
+        const n = @min(@as(usize, self.ui_scope_len), self.ui_scope_buf.len);
+        return self.ui_scope_buf[0..n];
+    }
+
+    pub fn uiLastWidget(self: *const CrashBreadcrumbs) []const u8 {
+        const n = @min(@as(usize, self.ui_last_widget_len), self.ui_last_widget_buf.len);
+        return self.ui_last_widget_buf[0..n];
+    }
+
+    pub fn activeFile(self: *const CrashBreadcrumbs) []const u8 {
+        const n = @min(@as(usize, self.active_file_len), self.active_file_buf.len);
+        return self.active_file_buf[0..n];
+    }
+};
 
 /// Normalized mouse cursor shapes across the host platform boundary.
 pub const CursorShape = enum(u8) {
@@ -230,6 +365,7 @@ pub const PlatformContext = extern struct {
     host_use_state_raw: ?HostUseStateRawFn = null,
     host_remove_state: ?HostRemoveStateFn = null,
     host_state_count: ?HostStateCountFn = null,
+    host_state_digest: ?HostStateDigestFn = null,
     host_write_snapshot: ?HostWriteSnapshotFn = null,
     host_read_snapshot: ?HostReadSnapshotFn = null,
     host_get_clipboard: ?HostGetClipboardFn = null,
@@ -238,6 +374,22 @@ pub const PlatformContext = extern struct {
     host_pick_file: ?HostPickFolderFn = null,
     host_save_file: ?HostPickFolderFn = null,
     host_window_action: ?HostWindowActionFn = null,
+    host_new_window: ?HostNewWindowFn = null,
+    host_watchdog_ctl: ?HostWatchdogCtlFn = null,
+
+    /// Stable per-window identifier assigned by the native host (0 for primary window).
+    window_id: u32 = 0,
+
+    /// When true (e.g. a fresh `Cmd+N` window), the app opens without a folder rather than inheriting process CWD.
+    start_empty_workspace: bool = false,
+
+    /// Optional workspace path requested for this specific window instance on startup.
+    initial_workspace_len: u16 = 0,
+    initial_workspace_buf: [512]u8 = @splat(0),
+
+    /// Authoritative workspace directory path currently open in this window (synced by EditorState).
+    active_workspace_len: u16 = 0,
+    active_workspace_buf: [512]u8 = @splat(0),
 
     /// Incremented every time the host reloads `libeditor_app.dylib`.
     reload_count: u32 = 0,
@@ -262,6 +414,8 @@ pub const PlatformContext = extern struct {
     mouse_click_count: u8 = 0,
     mouse_shift: bool = false,
     mouse_alt: bool = false,
+    mouse_cmd: bool = false,
+    mouse_ctrl: bool = false,
     right_mouse_down: bool = false,
     right_mouse_pressed: bool = false,
     right_mouse_released: bool = false,
@@ -305,8 +459,38 @@ pub const PlatformContext = extern struct {
     text_cache_misses: usize = 0,
     text_cache_evictions: usize = 0,
 
-    /// Trackpad pinch-to-zoom magnification delta (`NSEventTypeMagnify`) for the current frame
+    /// Trackpad or touch pinch-to-zoom magnification delta (`NSEventTypeMagnify`) for the current frame
     magnify_delta: f32 = 0,
+
+    /// Touch & Mobile Safe-Area State (automatically enabled on iOS/Android; may be toggled for testing)
+    is_touch_mode: bool = (builtin.os.tag == .ios or (builtin.os.tag == .linux and (builtin.abi == .android or builtin.abi == .androideabi))),
+    touch_panning: bool = false,
+    soft_keyboard_visible: bool = false,
+    safe_area_top: f32 = 0,
+    safe_area_bottom: f32 = 0,
+    safe_area_left: f32 = 0,
+    safe_area_right: f32 = 0,
+
+    /// Render stall watchdog state (C-ABI `extern` fields accessed via `@atomicLoad`/`@atomicStore`)
+    watchdog_phase: u32 = 0,
+    watchdog_start_ms: u32 = 0,
+    watchdog_heartbeat_seq: u32 = 0,
+    watchdog_pause_depth: u32 = 0,
+    watchdog_phase_start_ns: u64 = 0,
+    watchdog_pause_start_ns: u64 = 0,
+    watchdog_paused_ns: u64 = 0,
+    watchdog_panic_ms: u32 = 1000,
+    watchdog_warn_ms: u32 = 250,
+    watchdog_slow_dumps: u32 = 0,
+    breadcrumbs: CrashBreadcrumbs = .{},
+
+    pub const ActionMinimizeWindow: u32 = 10;
+    pub const ActionMaximizeWindow: u32 = 11;
+    pub const ActionCloseWindow: u32 = 12;
+    pub const ActionNewWindow: u32 = 20;
+    pub const ActionShowSoftKeyboard: u32 = 100;
+    pub const ActionHideSoftKeyboard: u32 = 101;
+    pub const ActionToggleSoftKeyboard: u32 = 102;
 
     // ========================================================================
     // Ergonomic Zig Methods for `.dylib` Plugin Code
@@ -318,8 +502,18 @@ pub const PlatformContext = extern struct {
         self.magnify_delta = 0;
         self.mouse_click_count = 0;
         self.mouse_shift = false;
+        self.mouse_alt = false;
+        self.mouse_cmd = false;
+        self.mouse_ctrl = false;
         self.key_event_count = 0;
         self.text_input_len = 0;
+        self.mouse_pressed = false;
+        self.mouse_released = false;
+        self.right_mouse_pressed = false;
+        self.right_mouse_released = false;
+        if (!self.mouse_down) {
+            self.touch_panning = false;
+        }
     }
 
     pub fn pushKeyEvent(self: *PlatformContext, ev: KeyEvent) void {
@@ -358,12 +552,127 @@ pub const PlatformContext = extern struct {
         self.host_use_state_raw = &hostUseStateRawImpl;
         self.host_remove_state = &hostRemoveStateImpl;
         self.host_state_count = &hostStateCountImpl;
+        self.host_state_digest = &hostStateDigestImpl;
         self.host_write_snapshot = &hostWriteSnapshotImpl;
         self.host_read_snapshot = &hostReadSnapshotImpl;
     }
 
+    pub const WatchdogCtlQueryCrashDir: u32 = 0;
+    pub const WatchdogCtlUpdateConfig: u32 = 1;
+    pub const WatchdogCtlManualDump: u32 = 2;
+
+    pub inline fn monotonicMs() u32 {
+        return @truncate(objc.getMonotonicNs() / 1_000_000);
+    }
+
+    pub fn beginWatchdogPhase(self: *PlatformContext, phase: WatchdogPhase) void {
+        @atomicStore(u32, &self.watchdog_phase, 0, .release);
+        const now_ns = objc.getMonotonicNs();
+        self.watchdog_phase_start_ns = now_ns;
+        @atomicStore(u32, &self.watchdog_start_ms, @truncate(now_ns / 1_000_000), .release);
+        _ = @atomicRmw(u32, &self.watchdog_heartbeat_seq, .Add, 1, .acq_rel);
+        @atomicStore(u32, &self.watchdog_phase, @intFromEnum(phase), .release);
+    }
+
+    pub fn resetFrameSubphaseStats(self: *PlatformContext) void {
+        self.breadcrumbs.slowest_subphase_us = 0;
+        self.breadcrumbs.slowest_subphase_len = 0;
+        self.breadcrumbs.subphase_enter_ns = 0;
+    }
+
+    fn recordCompletedSubphase(self: *PlatformContext, now_ns: u64) void {
+        if (self.breadcrumbs.subphase_len == 0 or self.breadcrumbs.subphase_enter_ns == 0) return;
+        if (@atomicLoad(u32, &self.watchdog_pause_depth, .acquire) > 0) return;
+        const elapsed_us: u32 = @intCast(@min(@as(u64, std.math.maxInt(u32)), (now_ns -| self.breadcrumbs.subphase_enter_ns) / 1000));
+        if (elapsed_us >= self.breadcrumbs.slowest_subphase_us) {
+            const n = @min(@as(usize, self.breadcrumbs.subphase_len), self.breadcrumbs.subphase_buf.len);
+            if (n > 0) {
+                @memcpy(self.breadcrumbs.slowest_subphase_buf[0..n], self.breadcrumbs.subphase_buf[0..n]);
+            }
+            self.breadcrumbs.slowest_subphase_len = @intCast(n);
+            self.breadcrumbs.slowest_subphase_us = elapsed_us;
+        }
+    }
+
+    pub fn endWatchdogPhase(self: *PlatformContext) u64 {
+        const now_ns = objc.getMonotonicNs();
+        self.recordCompletedSubphase(now_ns);
+        const elapsed_ns = now_ns -| self.watchdog_phase_start_ns;
+        @atomicStore(u32, &self.watchdog_phase, 0, .release);
+        _ = @atomicRmw(u32, &self.watchdog_heartbeat_seq, .Add, 1, .acq_rel);
+        self.breadcrumbs.subphase_len = 0;
+        self.breadcrumbs.subphase_enter_ns = 0;
+        return elapsed_ns;
+    }
+
+    pub fn pauseWatchdog(self: *PlatformContext) void {
+        const prev = @atomicRmw(u32, &self.watchdog_pause_depth, .Add, 1, .acq_rel);
+        if (prev == 0) {
+            self.watchdog_pause_start_ns = objc.getMonotonicNs();
+        }
+    }
+
+    pub fn resumeWatchdog(self: *PlatformContext) void {
+        const cur = @atomicLoad(u32, &self.watchdog_pause_depth, .acquire);
+        if (cur == 0) return;
+        const now_ns = objc.getMonotonicNs();
+        if (cur == 1) {
+            self.watchdog_paused_ns +%= (now_ns -| self.watchdog_pause_start_ns);
+            if (self.breadcrumbs.subphase_enter_ns != 0) {
+                self.breadcrumbs.subphase_enter_ns = now_ns;
+            }
+        }
+        self.watchdog_phase_start_ns = now_ns;
+        @atomicStore(u32, &self.watchdog_start_ms, @truncate(now_ns / 1_000_000), .release);
+        _ = @atomicRmw(u32, &self.watchdog_heartbeat_seq, .Add, 1, .acq_rel);
+        _ = @atomicRmw(u32, &self.watchdog_pause_depth, .Sub, 1, .acq_rel);
+    }
+
+    pub fn setWatchdogSubphase(self: *PlatformContext, label: []const u8) void {
+        const now_ns = objc.getMonotonicNs();
+        self.recordCompletedSubphase(now_ns);
+        const n = @min(label.len, self.breadcrumbs.subphase_buf.len);
+        if (n > 0) @memcpy(self.breadcrumbs.subphase_buf[0..n], label[0..n]);
+        self.breadcrumbs.subphase_len = @intCast(n);
+        self.breadcrumbs.subphase_enter_ns = if (n > 0) now_ns else 0;
+    }
+
+    pub fn recordUiWidget(self: *PlatformContext, wid: u64, raw_label: []const u8, id_depth: u8) void {
+        self.breadcrumbs.ui_top_widget_id = wid;
+        self.breadcrumbs.ui_id_depth = id_depth;
+        const n = @min(raw_label.len, self.breadcrumbs.ui_last_widget_buf.len);
+        if (n > 0) @memcpy(self.breadcrumbs.ui_last_widget_buf[0..n], raw_label[0..n]);
+        self.breadcrumbs.ui_last_widget_len = @intCast(n);
+    }
+
+    pub fn setBreadcrumbActiveFile(self: *PlatformContext, path: []const u8) void {
+        const n = @min(path.len, self.breadcrumbs.active_file_buf.len);
+        if (n > 0) @memcpy(self.breadcrumbs.active_file_buf[0..n], path[0..n]);
+        self.breadcrumbs.active_file_len = @intCast(n);
+    }
+
     /// Push a hierarchical component scope (like a React component key or Dear ImGui `PushID`).
     pub fn pushScope(self: *PlatformContext, scope_name: []const u8) void {
+        const depth = self.breadcrumbs.ui_scope_depth;
+        const prev_len = self.breadcrumbs.ui_scope_len;
+        if (depth < self.breadcrumbs.ui_scope_prev_lens.len) {
+            self.breadcrumbs.ui_scope_prev_lens[depth] = prev_len;
+        }
+        self.breadcrumbs.ui_scope_depth +|= 1;
+
+        var cur: usize = @min(@as(usize, prev_len), self.breadcrumbs.ui_scope_buf.len);
+        if (cur > 0 and cur < self.breadcrumbs.ui_scope_buf.len and scope_name.len > 0) {
+            self.breadcrumbs.ui_scope_buf[cur] = '/';
+            cur += 1;
+        }
+        const avail = self.breadcrumbs.ui_scope_buf.len - cur;
+        const n = @min(scope_name.len, avail);
+        if (n > 0) {
+            @memcpy(self.breadcrumbs.ui_scope_buf[cur .. cur + n], scope_name[0..n]);
+            cur += n;
+        }
+        self.breadcrumbs.ui_scope_len = @intCast(cur);
+
         if (self.state_store) |store| {
             if (self.host_push_scope) |f| {
                 f(store, scope_name.ptr, scope_name.len);
@@ -373,6 +682,13 @@ pub const PlatformContext = extern struct {
 
     /// Pop the most recently pushed component scope.
     pub fn popScope(self: *PlatformContext) void {
+        if (self.breadcrumbs.ui_scope_depth > 0) {
+            self.breadcrumbs.ui_scope_depth -= 1;
+            const depth = self.breadcrumbs.ui_scope_depth;
+            if (depth < self.breadcrumbs.ui_scope_prev_lens.len) {
+                self.breadcrumbs.ui_scope_len = self.breadcrumbs.ui_scope_prev_lens[depth];
+            }
+        }
         if (self.state_store) |store| {
             if (self.host_pop_scope) |f| {
                 f(store);
@@ -382,6 +698,8 @@ pub const PlatformContext = extern struct {
 
     /// Reset all component scopes (automatically called at the start of each pass).
     pub fn resetScopes(self: *PlatformContext) void {
+        self.breadcrumbs.ui_scope_depth = 0;
+        self.breadcrumbs.ui_scope_len = 0;
         if (self.state_store) |store| {
             if (self.host_reset_scopes) |f| {
                 f(store);
@@ -418,6 +736,16 @@ pub const PlatformContext = extern struct {
         return typed_ptr;
     }
 
+    /// Removes a state key in the current scope from the Host KV map if present.
+    pub fn removeState(self: *PlatformContext, key: []const u8) bool {
+        if (self.state_store) |store| {
+            if (self.host_remove_state) |f| {
+                return f(store, key.ptr, key.len);
+            }
+        }
+        return false;
+    }
+
     /// Returns the number of live `useState` entries currently stored in the Host KV map.
     pub fn stateEntryCount(self: *const PlatformContext) usize {
         if (self.state_store) |store| {
@@ -428,11 +756,67 @@ pub const PlatformContext = extern struct {
         return 0;
     }
 
+    /// Computes a deterministic digest of all `StateStore` entries excluding `excluded_type_hash`.
+    pub fn stateStoreDigestExcluding(self: *const PlatformContext, excluded_type_hash: u64) u64 {
+        if (self.state_store) |store| {
+            if (self.host_state_digest) |f| {
+                return f(store, excluded_type_hash);
+            }
+        }
+        return 0;
+    }
+
     /// Triggers a native window host action (e.g. popup menu `1..3` or minimize/maximize/close `10..12` on Windows).
     pub fn triggerWindowAction(self: *const PlatformContext, action: u32, x: f32, y: f32) void {
         if (self.host_window_action) |fn_ptr| {
             fn_ptr(action, x, y);
         }
+    }
+
+    pub fn setInitialWorkspace(self: *PlatformContext, path: []const u8) void {
+        const n = @min(path.len, self.initial_workspace_buf.len);
+        if (n > 0) @memcpy(self.initial_workspace_buf[0..n], path[0..n]);
+        self.initial_workspace_len = @intCast(n);
+    }
+
+    pub fn initialWorkspace(self: *const PlatformContext) []const u8 {
+        const n = @min(@as(usize, self.initial_workspace_len), self.initial_workspace_buf.len);
+        return self.initial_workspace_buf[0..n];
+    }
+
+    pub fn setActiveWorkspace(self: *PlatformContext, path: []const u8) void {
+        const n = @min(path.len, self.active_workspace_buf.len);
+        if (n > 0) @memcpy(self.active_workspace_buf[0..n], path[0..n]);
+        self.active_workspace_len = @intCast(n);
+    }
+
+    pub fn activeWorkspace(self: *const PlatformContext) []const u8 {
+        const n = @min(@as(usize, self.active_workspace_len), self.active_workspace_buf.len);
+        return self.active_workspace_buf[0..n];
+    }
+
+    /// Requests the host to spawn a new independent window, optionally opening `workspace_path`.
+    pub fn createNewWindow(self: *const PlatformContext, workspace_path: []const u8) bool {
+        if (g_test_new_window_intercept) {
+            g_test_new_window_count += 1;
+            const n = @min(workspace_path.len, g_test_new_window_ws_buf.len);
+            if (n > 0) @memcpy(g_test_new_window_ws_buf[0..n], workspace_path[0..n]);
+            g_test_new_window_ws_len = n;
+            return true;
+        }
+        if (self.host_new_window) |fn_ptr| {
+            return fn_ptr(if (workspace_path.len > 0) workspace_path.ptr else null, workspace_path.len);
+        }
+        if (workspace_path.len == 0 and self.host_window_action != null) {
+            self.triggerWindowAction(ActionNewWindow, 0, 0);
+            return true;
+        }
+        return false;
+    }
+
+    /// Requests the host to close the current window.
+    pub fn closeWindow(self: *const PlatformContext) void {
+        self.triggerWindowAction(ActionCloseWindow, 0, 0);
     }
 
     /// Reads UTF-8 text from the native system clipboard into `buf`, returning the copied slice.
@@ -477,6 +861,9 @@ pub const PlatformContext = extern struct {
         if (self.host_get_clipboard == null) return null;
         if (comptime builtin.os.tag == .macos) {
             return readMacPasteboardImageAlloc(allocator);
+        }
+        if (comptime builtin.os.tag == .ios) {
+            return readIosPasteboardImageAlloc(allocator);
         }
         return null;
     }
@@ -542,6 +929,36 @@ pub const PlatformContext = extern struct {
     /// Alias for `saveFile`.
     pub fn saveFileDialog(self: *const PlatformContext, buf: []u8) ?[]const u8 {
         return self.saveFile(buf);
+    }
+
+    /// Runs `pickFolder` while flushing queued input events before and after the blocking modal
+    /// runloop and forcing a full redraw when dismissed.
+    pub fn pickFolderModal(self: *PlatformContext, out_buf: []u8) ?[]const u8 {
+        self.clearFrameInput();
+        const res = self.pickFolder(out_buf);
+        self.clearFrameInput();
+        self.force_full_redraw = true;
+        return res;
+    }
+
+    /// Runs `pickFile` while flushing queued input events before and after the blocking modal
+    /// runloop and forcing a full redraw when dismissed.
+    pub fn pickFileModal(self: *PlatformContext, out_buf: []u8) ?[]const u8 {
+        self.clearFrameInput();
+        const res = self.pickFile(out_buf);
+        self.clearFrameInput();
+        self.force_full_redraw = true;
+        return res;
+    }
+
+    /// Runs `saveFile` while flushing queued input events before and after the blocking modal
+    /// runloop and forcing a full redraw when dismissed.
+    pub fn saveFileModal(self: *PlatformContext, out_buf: []u8) ?[]const u8 {
+        self.clearFrameInput();
+        const res = self.saveFile(out_buf);
+        self.clearFrameInput();
+        self.force_full_redraw = true;
+        return res;
     }
 
     /// Serialize any Zig value `T` as JSON into the Host's reload-boundary snapshot buffer.
@@ -619,6 +1036,11 @@ fn hostRemoveStateImpl(store_opaque: *anyopaque, key_ptr: [*]const u8, key_len: 
 fn hostStateCountImpl(store_opaque: *const anyopaque) callconv(.c) usize {
     const store: *const StateStore = @ptrCast(@alignCast(store_opaque));
     return store.count();
+}
+
+fn hostStateDigestImpl(store_opaque: *const anyopaque, excluded_type_hash: u64) callconv(.c) u64 {
+    const store: *const StateStore = @ptrCast(@alignCast(store_opaque));
+    return store.contentDigestExcludingType(excluded_type_hash);
 }
 
 fn hostWriteSnapshotImpl(snap_opaque: *anyopaque, ptr: [*]const u8, len: usize) callconv(.c) void {
@@ -778,6 +1200,73 @@ fn readMacPasteboardImageAlloc(allocator: std.mem.Allocator) ?ClipboardImage {
     return null;
 }
 
+const ios_uikit = if (builtin.os.tag == .ios) struct {
+    extern "c" fn UIImagePNGRepresentation(image: objc.id) objc.id;
+} else struct {};
+
+fn readIosPasteboardImageAlloc(allocator: std.mem.Allocator) ?ClipboardImage {
+    if (comptime builtin.os.tag != .ios) return null;
+    const max_image_bytes: usize = 20 * 1024 * 1024;
+    const pool = objc.objc_autoreleasePoolPush();
+    defer objc.objc_autoreleasePoolPop(pool);
+
+    const UIPasteboard = objc.objc_getClass("UIPasteboard");
+    if (UIPasteboard == null) return null;
+    const pb = objc.msgSend0(UIPasteboard, objc.id, "generalPasteboard");
+    if (pb == null) return null;
+    if (!objc.msgSend0(pb, bool, "hasImages")) return null;
+
+    const png_data = objc.msgSend1(pb, objc.id, "dataForPasteboardType:", objc.nsString("public.png"));
+    if (png_data != null) {
+        const len = objc.msgSend0(png_data, usize, "length");
+        const ptr = objc.msgSend0(png_data, ?[*]const u8, "bytes");
+        if (len > 0 and len <= max_image_bytes and ptr != null) {
+            const duped = allocator.dupe(u8, ptr.?[0..len]) catch return null;
+            return .{
+                .data = duped,
+                .mime_type = "image/png",
+                .source_path = "",
+                .filename = "screenshot.png",
+            };
+        }
+    }
+
+    const jpeg_data = objc.msgSend1(pb, objc.id, "dataForPasteboardType:", objc.nsString("public.jpeg"));
+    if (jpeg_data != null) {
+        const len = objc.msgSend0(jpeg_data, usize, "length");
+        const ptr = objc.msgSend0(jpeg_data, ?[*]const u8, "bytes");
+        if (len > 0 and len <= max_image_bytes and ptr != null) {
+            const duped = allocator.dupe(u8, ptr.?[0..len]) catch return null;
+            return .{
+                .data = duped,
+                .mime_type = "image/jpeg",
+                .source_path = "",
+                .filename = "clipboard.jpg",
+            };
+        }
+    }
+
+    const ui_img = objc.msgSend0(pb, objc.id, "image");
+    if (ui_img != null) {
+        const converted_png = ios_uikit.UIImagePNGRepresentation(ui_img);
+        if (converted_png != null) {
+            const len = objc.msgSend0(converted_png, usize, "length");
+            const ptr = objc.msgSend0(converted_png, ?[*]const u8, "bytes");
+            if (len > 0 and len <= max_image_bytes and ptr != null) {
+                const duped = allocator.dupe(u8, ptr.?[0..len]) catch return null;
+                return .{
+                    .data = duped,
+                    .mime_type = "image/png",
+                    .source_path = "",
+                    .filename = "screenshot.png",
+                };
+            }
+        }
+    }
+
+    return null;
+}
+
 // ============================================================================
 // Plugin `.dylib` Exported Lifecycle Signatures
 // ============================================================================
@@ -868,6 +1357,89 @@ test "PlatformContext pickFolder, pickFile, saveFile headless hooks and CursorSh
         .not_allowed,
     };
     try std.testing.expectEqual(@as(usize, 9), shapes.len);
+}
+
+test "PlatformContext workspace metadata and createNewWindow capture" {
+    var ctx = PlatformContext{ .window_id = 3, .start_empty_workspace = true };
+    try std.testing.expectEqual(@as(u32, 3), ctx.window_id);
+    try std.testing.expect(ctx.start_empty_workspace);
+    try std.testing.expectEqualStrings("", ctx.initialWorkspace());
+    try std.testing.expectEqualStrings("", ctx.activeWorkspace());
+
+    ctx.setInitialWorkspace("/tmp/ws_init");
+    ctx.setActiveWorkspace("/tmp/ws_active");
+    try std.testing.expectEqualStrings("/tmp/ws_init", ctx.initialWorkspace());
+    try std.testing.expectEqualStrings("/tmp/ws_active", ctx.activeWorkspace());
+
+    ctx.setActiveWorkspace("");
+    try std.testing.expectEqualStrings("", ctx.activeWorkspace());
+
+    // Without host callback or test capture, createNewWindow returns false
+    try std.testing.expect(!ctx.createNewWindow("/tmp/ws_new"));
+
+    enableTestNewWindowCapture(true);
+    defer enableTestNewWindowCapture(false);
+
+    try std.testing.expect(ctx.createNewWindow(""));
+    try std.testing.expectEqual(@as(usize, 1), getTestNewWindowCount());
+    try std.testing.expectEqualStrings("", getLastTestNewWindowWorkspace());
+
+    try std.testing.expect(ctx.createNewWindow("/tmp/another_ws"));
+    try std.testing.expectEqual(@as(usize, 2), getTestNewWindowCount());
+    try std.testing.expectEqualStrings("/tmp/another_ws", getLastTestNewWindowWorkspace());
+}
+
+test "PlatformContext watchdog phases, seqlock pause/resume, and scope breadcrumbs" {
+    var store = StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+
+    var ctx = PlatformContext{};
+    ctx.bindHostStores(&store, &snap);
+
+    // 1. Hierarchical scope breadcrumbs push/pop/reset
+    ctx.pushScope("workbench");
+    try std.testing.expectEqualStrings("workbench", ctx.breadcrumbs.uiScope());
+    ctx.pushScope("editor_pane");
+    try std.testing.expectEqualStrings("workbench/editor_pane", ctx.breadcrumbs.uiScope());
+    ctx.recordUiWidget(0x1234, "Save##toolbar", 2);
+    try std.testing.expectEqualStrings("Save##toolbar", ctx.breadcrumbs.uiLastWidget());
+    try std.testing.expectEqual(@as(u64, 0x1234), ctx.breadcrumbs.ui_top_widget_id);
+    try std.testing.expectEqual(@as(u8, 2), ctx.breadcrumbs.ui_id_depth);
+    ctx.popScope();
+    try std.testing.expectEqualStrings("workbench", ctx.breadcrumbs.uiScope());
+    ctx.resetScopes();
+    try std.testing.expectEqualStrings("", ctx.breadcrumbs.uiScope());
+    try std.testing.expectEqual(@as(u8, 0), ctx.breadcrumbs.ui_scope_depth);
+
+    // 2. Watchdog phase transitions & heartbeat seqlock
+    try std.testing.expectEqual(@as(u32, 0), ctx.watchdog_phase);
+    const seq0 = ctx.watchdog_heartbeat_seq;
+    ctx.beginWatchdogPhase(.pass_input);
+    ctx.setWatchdogSubphase("poll:git");
+    try std.testing.expectEqual(@intFromEnum(WatchdogPhase.pass_input), ctx.watchdog_phase);
+    try std.testing.expectEqualStrings("pass_input", WatchdogPhase.fromRaw(ctx.watchdog_phase).name());
+    try std.testing.expectEqualStrings("poll:git", ctx.breadcrumbs.subphase());
+    try std.testing.expectEqual(seq0 + 1, ctx.watchdog_heartbeat_seq);
+
+    // 3. Pause / resume updates heartbeat and refreshes start timestamp before clearing pause depth
+    ctx.watchdog_start_ms -%= 5000;
+    const stale_start = ctx.watchdog_start_ms;
+    ctx.pauseWatchdog();
+    try std.testing.expectEqual(@as(u32, 1), ctx.watchdog_pause_depth);
+    ctx.resumeWatchdog();
+    try std.testing.expectEqual(@as(u32, 0), ctx.watchdog_pause_depth);
+    try std.testing.expect(ctx.watchdog_start_ms != stale_start);
+    try std.testing.expectEqual(seq0 + 2, ctx.watchdog_heartbeat_seq);
+
+    // Underflow guard when resume called at 0
+    ctx.resumeWatchdog();
+    try std.testing.expectEqual(@as(u32, 0), ctx.watchdog_pause_depth);
+
+    _ = ctx.endWatchdogPhase();
+    try std.testing.expectEqual(@as(u32, 0), ctx.watchdog_phase);
+    try std.testing.expectEqualStrings("", ctx.breadcrumbs.subphase());
 }
 
 

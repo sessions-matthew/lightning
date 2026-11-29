@@ -924,6 +924,8 @@ fn pointerMotion(data: ?*anyopaque, _: *wl_proxy, _: u32, sx: i32, sy: i32) call
     self.ctx.mouse_x = wlFixedToF32(sx);
     self.ctx.mouse_y = wlFixedToF32(sy);
     self.ctx.mouse_shift = self.mod_shift;
+    self.ctx.mouse_ctrl = self.mod_ctrl;
+    self.ctx.mouse_alt = self.mod_alt;
     self.had_event.* = true;
 }
 
@@ -931,6 +933,8 @@ fn pointerButton(data: ?*anyopaque, _: *wl_proxy, serial: u32, _: u32, button: u
     const self: *WaylandState = @ptrCast(@alignCast(data orelse return));
     self.last_pointer_serial = serial;
     self.ctx.mouse_shift = self.mod_shift;
+    self.ctx.mouse_ctrl = self.mod_ctrl;
+    self.ctx.mouse_alt = self.mod_alt;
     self.had_event.* = true;
 
     if (button == BTN_LEFT) {

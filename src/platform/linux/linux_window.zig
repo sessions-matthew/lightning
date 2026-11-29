@@ -11,6 +11,7 @@ const app_api = @import("../app_api.zig");
 const state_store = @import("../state_store.zig");
 const hot_dylib = @import("../hot_dylib.zig");
 const profiler = @import("../profiler.zig");
+const watchdog = @import("../watchdog.zig");
 const fs_util = @import("../fs_util.zig");
 const objc = @import("../macos/objc.zig");
 pub const wayland_client = @import("wayland_client.zig");
@@ -22,12 +23,18 @@ pub const Config = struct {
     width: f64 = 960.0,
     height: f64 = 640.0,
     dylib_path: [*:0]const u8 = "zig-out/lib/libeditor_app.so",
+    wasm_path: ?[*:0]const u8 = null,
+    hot_wasm: bool = false,
     max_frames: ?usize = null,
     bench: bool = false,
     metrics_json_path: ?[]const u8 = null,
     trace_path: ?[]const u8 = null,
     scenario: ?[]const u8 = null,
     screenshot_path: ?[]const u8 = null,
+    empty_workspace: bool = false,
+    initial_workspace: ?[]const u8 = null,
+    stall_panic_ms: ?u32 = null,
+    stall_warn_ms: ?u32 = null,
 };
 
 // ============================================================================
@@ -251,6 +258,7 @@ const X11Api = struct {
 // ============================================================================
 const LinuxEventState = struct {
     ctx: *app_api.PlatformContext,
+    dylib_path: [*:0]const u8 = "zig-out/lib/libeditor_app.so",
     wayland: ?*wayland_client.WaylandState = null,
     x11: ?X11Api = null,
     display: ?*Display = null,
@@ -350,6 +358,8 @@ fn runZenityDialogIntoBuf(cmd: [*:0]const u8, buf_ptr: [*]u8, buf_cap: usize) us
 }
 
 fn linuxPickFolderImpl(buf_ptr: [*]u8, buf_cap: usize) callconv(.c) usize {
+    watchdog.pauseModalGlobal();
+    defer watchdog.resumeModalGlobal();
     return runZenityDialogIntoBuf(
         "zenity --file-selection --directory --title='Open Workspace Folder' 2>/dev/null || kdialog --getexistingdirectory . 2>/dev/null",
         buf_ptr,
@@ -358,6 +368,8 @@ fn linuxPickFolderImpl(buf_ptr: [*]u8, buf_cap: usize) callconv(.c) usize {
 }
 
 fn linuxPickFileImpl(buf_ptr: [*]u8, buf_cap: usize) callconv(.c) usize {
+    watchdog.pauseModalGlobal();
+    defer watchdog.resumeModalGlobal();
     return runZenityDialogIntoBuf(
         "zenity --file-selection --title='Open File' 2>/dev/null || kdialog --getopenfilename . 2>/dev/null",
         buf_ptr,
@@ -366,6 +378,8 @@ fn linuxPickFileImpl(buf_ptr: [*]u8, buf_cap: usize) callconv(.c) usize {
 }
 
 fn linuxSaveFileImpl(buf_ptr: [*]u8, buf_cap: usize) callconv(.c) usize {
+    watchdog.pauseModalGlobal();
+    defer watchdog.resumeModalGlobal();
     return runZenityDialogIntoBuf(
         "zenity --file-selection --save --confirm-overwrite --title='Save File As' 2>/dev/null || kdialog --getsavefilename . 2>/dev/null",
         buf_ptr,
@@ -373,10 +387,60 @@ fn linuxSaveFileImpl(buf_ptr: [*]u8, buf_cap: usize) callconv(.c) usize {
     );
 }
 
+const linux_proc_c = struct {
+    extern "c" fn fork() c_int;
+    extern "c" fn setsid() c_int;
+    extern "c" fn execv(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
+};
+
+fn spawnLinuxSiblingWindow(dylib_path: [*:0]const u8, workspace: []const u8) bool {
+    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var exe_len: u32 = exe_buf.len;
+    if (fs_util._NSGetExecutablePath(&exe_buf, &exe_len) != 0) return false;
+    exe_buf[@min(@as(usize, exe_len), exe_buf.len - 1)] = 0;
+
+    var ws_z: [512:0]u8 = @splat(0);
+    const has_ws = workspace.len > 0 and workspace.len < ws_z.len;
+    if (has_ws) {
+        @memcpy(ws_z[0..workspace.len], workspace);
+        ws_z[workspace.len] = 0;
+    }
+
+    const pid1 = linux_proc_c.fork();
+    if (pid1 < 0) return false;
+    if (pid1 == 0) {
+        const pid2 = linux_proc_c.fork();
+        if (pid2 == 0) {
+            _ = linux_proc_c.setsid();
+            const exe_z: [*:0]const u8 = @ptrCast(&exe_buf);
+            if (has_ws) {
+                const argv = [_:null]?[*:0]const u8{ exe_z, "--dylib", dylib_path, "--workspace", &ws_z };
+                _ = linux_proc_c.execv(exe_z, &argv);
+            } else {
+                const argv = [_:null]?[*:0]const u8{ exe_z, "--dylib", dylib_path, "--empty-workspace" };
+                _ = linux_proc_c.execv(exe_z, &argv);
+            }
+        }
+        std.c._exit(0);
+    }
+    _ = std.c.waitpid(pid1, null, 0);
+    return true;
+}
+
+fn linuxNewWindowImpl(workspace_ptr: ?[*]const u8, workspace_len: usize) callconv(.c) bool {
+    const st = g_linux_state orelse return false;
+    const ws = if (workspace_ptr) |p| p[0..workspace_len] else "";
+    return spawnLinuxSiblingWindow(st.dylib_path, ws);
+}
+
 fn linuxWindowActionImpl(action: u32, x: f32, y: f32) callconv(.c) void {
     _ = x;
     _ = y;
     const st = g_linux_state orelse return;
+    if (action == app_api.PlatformContext.ActionNewWindow) {
+        _ = spawnLinuxSiblingWindow(st.dylib_path, "");
+        return;
+    }
     st.pending_window_action = action;
 }
 
@@ -515,8 +579,18 @@ pub fn run(config: Config) !void {
         .host_pick_file = if (use_native_dialogs) &linuxPickFileImpl else null,
         .host_save_file = if (use_native_dialogs) &linuxSaveFileImpl else null,
         .host_window_action = &linuxWindowActionImpl,
+        .host_new_window = &linuxNewWindowImpl,
+        .host_watchdog_ctl = &watchdog.hostWatchdogCtlImpl,
+        .start_empty_workspace = config.empty_workspace,
     };
     ctx.bindHostStores(&host_store, &host_snapshot);
+    if (config.initial_workspace) |ws| {
+        if (ws.len > 0) {
+            ctx.setInitialWorkspace(ws);
+            ctx.setActiveWorkspace(ws);
+            ctx.start_empty_workspace = false;
+        }
+    }
 
     var hot_lib = HotDylib{
         .watch_path = config.dylib_path,
@@ -550,11 +624,23 @@ pub fn run(config: Config) !void {
     var debug_server = profiler.LiveDebugServer.init(std.heap.c_allocator);
     defer debug_server.deinit();
 
+    var render_watchdog = watchdog.RenderWatchdog.init(.{
+        .panic_ms = config.stall_panic_ms,
+        .warn_ms = config.stall_warn_ms,
+    });
+    render_watchdog.start();
+    render_watchdog.registerWindow(&ctx, &host_snapshot, &metrics_collector, hot_lib.app_dump_crash_recovery);
+    defer {
+        render_watchdog.unregisterWindow(&ctx);
+        render_watchdog.deinit();
+    }
+
     const scenario = if (config.scenario) |s| profiler.ScenarioKind.fromString(s) else .none;
     const effective_max_frames: ?usize = config.max_frames orelse if (config.bench) 300 else null;
 
     var event_state = LinuxEventState{
         .ctx = &ctx,
+        .dylib_path = config.dylib_path,
         .win_w = @max(1, @as(i32, @intFromFloat(config.width))),
         .win_h = @max(1, @as(i32, @intFromFloat(config.height))),
     };
@@ -725,12 +811,16 @@ pub fn run(config: Config) !void {
                             ctx.mouse_x = @floatFromInt(ev.xmotion.x);
                             ctx.mouse_y = @floatFromInt(ev.xmotion.y);
                             ctx.mouse_shift = (ev.xmotion.state & ShiftMask) != 0;
+                            ctx.mouse_ctrl = (ev.xmotion.state & ControlMask) != 0;
+                            ctx.mouse_alt = (ev.xmotion.state & Mod1Mask) != 0;
                             event_state.had_event = true;
                         },
                         ButtonPress => {
                             ctx.mouse_x = @floatFromInt(ev.xbutton.x);
                             ctx.mouse_y = @floatFromInt(ev.xbutton.y);
                             ctx.mouse_shift = (ev.xbutton.state & ShiftMask) != 0;
+                            ctx.mouse_ctrl = (ev.xbutton.state & ControlMask) != 0;
+                            ctx.mouse_alt = (ev.xbutton.state & Mod1Mask) != 0;
                             event_state.had_event = true;
                             if (ev.xbutton.button == 1) {
                                 // Allow dragging the custom caption bar (`y < 36.0` outside menu/pill/window-controls) via `_NET_WM_MOVERESIZE`
@@ -906,7 +996,14 @@ pub fn run(config: Config) !void {
 
         const t_tick_start = profiler.nowNs();
         profiler.signpostStart(.app_tick, @intCast(ctx.frame_count));
-        const did_paint = if (hot_lib.app_tick) |tick_fn| tick_fn(&ctx) else false;
+        const did_paint = blk_tick: {
+            render_watchdog.bindWindow(&ctx, &host_snapshot, &metrics_collector, hot_lib.app_dump_crash_recovery);
+            defer render_watchdog.unbindWindow(&ctx);
+            ctx.beginWatchdogPhase(.pass_input);
+            const res = if (hot_lib.app_tick) |tick_fn| tick_fn(&ctx) else false;
+            render_watchdog.finishTickPhase(&ctx);
+            break :blk_tick res;
+        };
         profiler.signpostEnd(.app_tick, @intCast(ctx.frame_count));
         const t_tick_end = profiler.nowNs();
 

@@ -6,11 +6,15 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const is_windows = (builtin.os.tag == .windows);
+const is_ios = (builtin.os.tag == .ios);
+const is_android = (builtin.os.tag == .linux) and (builtin.abi == .android or builtin.abi == .androideabi);
+const is_wasm = builtin.cpu.arch.isWasm();
 
 const posix_c = struct {
     extern "c" fn pipe(fds: *[2]c_int) c_int;
     extern "c" fn fork() c_int;
     extern "c" fn dup2(oldfd: c_int, newfd: c_int) c_int;
+    extern "c" fn chdir(path: [*:0]const u8) c_int;
     extern "c" fn execv(path: [*:0]const u8, argv: [*:null]const ?[*:0]const u8) c_int;
 };
 
@@ -121,13 +125,27 @@ pub fn SubprocessPoller(comptime capacity: usize) type {
         zombie_pids: [8]c_int = @splat(-1),
         buf: [capacity]u8 = undefined,
         len: usize = 0,
-        pending_cmd: [512:0]u8 = @splat(0),
+        pending_cmd: [1024:0]u8 = @splat(0),
         pending_len: usize = 0,
+        working_dir_buf: [512:0]u8 = @splat(0),
+        working_dir_len: u16 = 0,
 
         const Self = @This();
 
+        pub fn setWorkingDir(self: *Self, dir: []const u8) void {
+            if (dir.len == 0 or std.mem.eql(u8, dir, ".")) {
+                self.working_dir_buf[0] = 0;
+                self.working_dir_len = 0;
+                return;
+            }
+            const n = @min(dir.len, self.working_dir_buf.len - 1);
+            @memcpy(self.working_dir_buf[0..n], dir[0..n]);
+            self.working_dir_buf[n] = 0;
+            self.working_dir_len = @intCast(n);
+        }
+
         fn reapZombies(self: *Self) void {
-            if (comptime is_windows) return;
+            if (comptime (is_windows or is_wasm)) return;
             for (&self.zombie_pids) |*zpid| {
                 if (zpid.* > 0) {
                     const rc = std.c.waitpid(zpid.*, null, WNOHANG);
@@ -139,7 +157,7 @@ pub fn SubprocessPoller(comptime capacity: usize) type {
         }
 
         fn retireChildPid(self: *Self, pid: c_int) void {
-            if (comptime is_windows) return;
+            if (comptime (is_windows or is_wasm)) return;
             if (pid <= 0) return;
             if (std.c.waitpid(pid, null, WNOHANG) != 0) return;
             for (&self.zombie_pids) |*zpid| {
@@ -151,6 +169,7 @@ pub fn SubprocessPoller(comptime capacity: usize) type {
         }
 
         pub fn isBusy(self: *const Self) bool {
+            if (comptime is_wasm) return false;
             if (comptime is_windows) {
                 return self.win_pipe != null or self.pending_len > 0;
             }
@@ -160,6 +179,7 @@ pub fn SubprocessPoller(comptime capacity: usize) type {
         /// Cheaply probes whether the active subprocess pipe (`fd`) has readable bytes or EOF
         /// ready without blocking (`poll` with `0` timeout).
         pub fn hasPendingData(self: *const Self) bool {
+            if (comptime is_wasm) return false;
             if (comptime is_windows) {
                 const pipe_h = self.win_pipe orelse return false;
                 var avail: win32_proc.DWORD = 0;
@@ -186,6 +206,11 @@ pub fn SubprocessPoller(comptime capacity: usize) type {
         }
 
         pub fn deinit(self: *Self) void {
+            if (comptime is_wasm) {
+                self.len = 0;
+                self.pending_len = 0;
+                return;
+            }
             if (comptime is_windows) {
                 if (self.win_pipe) |pipe_h| {
                     _ = win32_proc.CloseHandle(pipe_h);
@@ -237,6 +262,7 @@ pub fn SubprocessPoller(comptime capacity: usize) type {
 
         fn startSpawn(self: *Self, cmd: []const u8) void {
             self.len = 0;
+            if (comptime (is_ios or is_android or is_wasm)) return;
             if (comptime is_windows) {
                 var sa = win32_proc.SECURITY_ATTRIBUTES{};
                 var rd_h: ?win32_proc.HANDLE = null;
@@ -244,7 +270,7 @@ pub fn SubprocessPoller(comptime capacity: usize) type {
                 if (win32_proc.CreatePipe(&rd_h, &wr_h, &sa, 0) == 0) return;
                 _ = win32_proc.SetHandleInformation(rd_h.?, win32_proc.HANDLE_FLAG_INHERIT, 0);
 
-                var cmd_line: [600:0]u8 = @splat(0);
+                var cmd_line: [1100:0]u8 = @splat(0);
                 const full = std.fmt.bufPrint(&cmd_line, "cmd.exe /C {s}", .{cmd}) catch {
                     _ = win32_proc.CloseHandle(rd_h.?);
                     _ = win32_proc.CloseHandle(wr_h.?);
@@ -267,7 +293,7 @@ pub fn SubprocessPoller(comptime capacity: usize) type {
                     1,
                     win32_proc.CREATE_NO_WINDOW,
                     null,
-                    null,
+                    if (self.working_dir_len > 0) @as(?[*:0]const u8, &self.working_dir_buf) else null,
                     &si,
                     &pi,
                 );
@@ -300,8 +326,11 @@ pub fn SubprocessPoller(comptime capacity: usize) type {
                         _ = posix_c.dup2(devnull, 2);
                         _ = std.c.close(devnull);
                     }
+                    if (self.working_dir_len > 0) {
+                        _ = posix_c.chdir(&self.working_dir_buf);
+                    }
 
-                    var cmd_z: [512:0]u8 = @splat(0);
+                    var cmd_z: [1024:0]u8 = @splat(0);
                     const clen = @min(cmd.len, cmd_z.len - 1);
                     @memcpy(cmd_z[0..clen], cmd[0..clen]);
                     cmd_z[clen] = 0;
@@ -325,6 +354,7 @@ pub fn SubprocessPoller(comptime capacity: usize) type {
         /// Polls the non-blocking pipe. Returns the accumulated payload slice when the child completes,
         /// or `null` if still in flight or idle.
         pub fn poll(self: *Self) ?[]const u8 {
+            if (comptime is_wasm) return null;
             self.reapZombies();
             if (comptime is_windows) {
                 if (self.win_pipe == null) {

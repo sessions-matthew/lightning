@@ -124,34 +124,9 @@ fn getState(ctx: *sdk.PluginContext) *PdfReaderState {
     const st = ctx.useState(PdfReaderState, "pdf_reader_state", .{});
     if (!st.initialized) {
         st.initialized = true;
-        scanWorkspacePdfs(st);
         loadPresetMetadata(st, .rv32_datasheet, "");
     }
     return st;
-}
-
-fn scanWorkspacePdfs(st: *PdfReaderState) void {
-    st.discovered_count = 0;
-    const dirs_to_check = [_][]const u8{ ".", "docs", "Testing", "examples" };
-    for (dirs_to_check) |dir_path| {
-        var d = std.Io.Dir.cwd().openDir(std.Options.debug_io, dir_path, .{ .iterate = true }) catch continue;
-        defer d.close(std.Options.debug_io);
-        var it = d.iterate();
-        while (it.next(std.Options.debug_io) catch null) |entry| {
-            if (entry.kind != .file) continue;
-            if (std.mem.endsWith(u8, entry.name, ".pdf") or std.mem.endsWith(u8, entry.name, ".PDF")) {
-                if (st.discovered_count < MaxDiscoveredPdfs) {
-                    var path_buf: [64]u8 = undefined;
-                    const rel = if (std.mem.eql(u8, dir_path, "."))
-                        entry.name
-                    else
-                        std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ dir_path, entry.name }) catch entry.name;
-                    st.discovered_pdfs[st.discovered_count].set(rel);
-                    st.discovered_count += 1;
-                }
-            }
-        }
-    }
 }
 
 fn loadPresetMetadata(st: *PdfReaderState, preset: PresetKind, raw_override: []const u8) void {

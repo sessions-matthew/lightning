@@ -14,42 +14,61 @@ pub const Pass = layout_mod.Pass;
 pub const WaveformData = waveform_mod.WaveformData;
 pub const PdfDocumentData = pdf_viewer_mod.PdfDocumentData;
 
-pub const MaxLatchSlots = 512;
+pub const MaxLatchSlots = 1024;
 pub const MaxFrameCacheSlots = 64;
 pub const PreviewCacheWays = 4;
+
+pub const LatchSlot = struct {
+    type_hash: u64 = 0,
+    raw: u64 = 0,
+};
 
 /// Per-frame sequential value tape that records scalar/small values (`bool`, integers, enums, floats
 /// up to 8 bytes) during `Pass.input` and replays the exact recorded sequence during `Pass.paint`.
 /// Prevents mid-frame state mutations in `Pass.input` from causing conditional branch divergence in `Pass.paint`.
+/// Each slot stores a comptime type hash so any unexpected pass divergence fails safe instead of
+/// reinterpreting another type's bits (e.g., `f32` or pointer bits as a `usize` loop bound).
 pub const FrameLatchTape = struct {
-    slots: [MaxLatchSlots]u64 = @splat(0),
+    slots: [MaxLatchSlots]LatchSlot = @splat(.{}),
     write_len: usize = 0,
     read_idx: usize = 0,
+    desynced: bool = false,
 
     pub fn resetForInput(self: *FrameLatchTape) void {
         self.write_len = 0;
         self.read_idx = 0;
+        self.desynced = false;
     }
 
     pub fn rewindForPaint(self: *FrameLatchTape) void {
         self.read_idx = 0;
+        self.desynced = false;
     }
 
     pub fn latch(self: *FrameLatchTape, comptime T: type, pass: Pass, val: T) T {
         comptime {
             std.debug.assert(@sizeOf(T) <= 8);
         }
+        const thash = comptime std.hash.Fnv1a_64.hash(@typeName(T));
         if (pass == .input) {
             if (self.write_len < MaxLatchSlots) {
-                self.slots[self.write_len] = packValue(T, val);
+                self.slots[self.write_len] = .{
+                    .type_hash = thash,
+                    .raw = packValue(T, val),
+                };
                 self.write_len += 1;
             }
             return val;
         } else {
+            if (self.desynced) return val;
             if (self.read_idx < self.write_len) {
-                const raw = self.slots[self.read_idx];
+                const slot = self.slots[self.read_idx];
+                if (slot.type_hash != thash) {
+                    self.desynced = true;
+                    return val;
+                }
                 self.read_idx += 1;
-                return unpackValue(T, raw);
+                return unpackValue(T, slot.raw);
             }
             return val;
         }
@@ -144,3 +163,26 @@ pub const PdfCacheSlot = struct {
     data: ?*const PdfDocumentData = null,
     last_used_tick: u32 = 0,
 };
+
+test "FrameLatchTape replays latched values and fails safe on type mismatch desync" {
+    var tape = FrameLatchTape{};
+    tape.resetForInput();
+    try std.testing.expectEqual(@as(f32, 1.0), tape.latch(f32, .input, 1.0));
+    try std.testing.expectEqual(@as(usize, 3), tape.latch(usize, .input, 3));
+    try std.testing.expectEqual(true, tape.latch(bool, .input, true));
+
+    // Normal aligned replay
+    tape.rewindForPaint();
+    try std.testing.expectEqual(@as(f32, 1.0), tape.latch(f32, .paint, 99.0));
+    try std.testing.expectEqual(@as(usize, 3), tape.latch(usize, .paint, 99));
+    try std.testing.expectEqual(true, tape.latch(bool, .paint, false));
+    try std.testing.expect(!tape.desynced);
+
+    // Simulated pass divergence: .paint skips the f32 latch and asks for usize at slot 0.
+    // Must NOT reinterpret 1.0f32 bits (0x3f800000 = 1065353216) as usize.
+    tape.rewindForPaint();
+    try std.testing.expectEqual(@as(usize, 2), tape.latch(usize, .paint, 2));
+    try std.testing.expect(tape.desynced);
+    // Subsequent latches in the desynced paint pass fall back to their live value
+    try std.testing.expectEqual(false, tape.latch(bool, .paint, false));
+}

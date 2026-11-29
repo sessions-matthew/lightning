@@ -13,14 +13,88 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const platform = @import("platform");
+const ui = @import("ui");
+pub const codex_client = @import("codex_client.zig");
 
 const is_windows = (builtin.os.tag == .windows);
+const is_ios = (builtin.os.tag == .ios);
+const is_wasm = builtin.cpu.arch.isWasm();
 const popen = platform.fs_util.popen;
 const pclose = platform.fs_util.pclose;
 const getcwd = platform.fs_util.getcwd;
 extern "c" fn fgets(s: [*]u8, n: c_int, stream: *std.c.FILE) ?[*]u8;
 
-const posix_net = if (!is_windows) struct {
+var g_ios_agy_hub_lock: std.atomic.Value(u8) = std.atomic.Value(u8).init(0);
+var g_ios_agy_hub_proc: ?*platform.linux_arm64_vm.GuestProcessHandle = null;
+
+fn iosDefaultWorkspaceRoot() []const u8 {
+    const docs = platform.bundle.getDocumentsRoot();
+    return if (docs.len > 1 and docs[docs.len - 1] == '/') docs[0 .. docs.len - 1] else docs;
+}
+
+pub fn spawnIosAgyHubIfNeeded() bool {
+    if (comptime (!is_ios or builtin.is_test)) return false;
+    while (g_ios_agy_hub_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
+        std.atomic.spinLoopHint();
+    }
+    defer g_ios_agy_hub_lock.store(0, .release);
+
+    if (g_ios_agy_hub_proc) |prev| {
+        if (prev.isAlive()) return false;
+        _ = prev.pollExitCode();
+        prev.terminate();
+        g_ios_agy_hub_proc = null;
+    }
+
+    var exe_buf: [512:0]u8 = @splat(0);
+    const exe_z = platform.agent_pkg.installedBinaryPath(.agy, &exe_buf) orelse return false;
+    _ = platform.agent_pkg.ensureLinuxRootfs();
+
+    var docs_canon_buf: [512]u8 = undefined;
+    const docs_clean = canonicalizeExistingPathBuf(iosDefaultWorkspaceRoot(), &docs_canon_buf);
+    var env_home_b: [600]u8 = undefined;
+    var env_path_b: [1200]u8 = undefined;
+    var env_cert_b: [700]u8 = undefined;
+    const env_home = std.fmt.bufPrint(&env_home_b, "HOME={s}", .{docs_clean}) catch "HOME=.";
+    const env_path = std.fmt.bufPrint(&env_path_b, "PATH={s}/.local/bin:/usr/local/bin:/usr/bin:/bin", .{docs_clean}) catch "PATH=/usr/local/bin:/usr/bin:/bin";
+    const env_cert = std.fmt.bufPrint(&env_cert_b, "SSL_CERT_FILE={s}/.linux-root/etc/ssl/certs/ca-certificates.crt", .{docs_clean}) catch "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt";
+    const env_tmp = "TMPDIR=/tmp";
+
+    const vm_proc = platform.linux_arm64_vm.spawnBackgroundProcess(.{
+        .exe_path = exe_z,
+        .cwd = docs_clean,
+        .argv = &.{
+            exe_z,
+            "--hub",
+            "--hub-port=0",
+            "--dangerously-skip-permissions",
+            "--settings",
+            "{\"enableTerminalSandbox\":false,\"allowNonWorkspaceAccess\":true,\"toolPermission\":\"always-proceed\"}",
+        },
+        .envp = &.{ "AGY_ENABLE_HUB=1", "AGY_CLI_DISABLE_AUTO_UPDATE=1", "GOMAXPROCS=2", "GOGC=200", env_home, env_path, env_cert, env_tmp, "SHELL=/bin/sh", "USER=mobile", "LOGNAME=mobile", "TERM=xterm-256color" },
+        .stdin_fd = -1,
+        .stdout_fd = -1,
+        .stderr_fd = -1,
+        .shell_exec_fn = &ui.posix_sh.runPosixExecHook,
+        .can_exec_fn = &ui.posix_sh.canExecCommand,
+    }) orelse return false;
+
+    g_ios_agy_hub_proc = vm_proc;
+    return true;
+}
+
+pub fn shutdownIosBackgroundHub() void {
+    while (g_ios_agy_hub_lock.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
+        std.atomic.spinLoopHint();
+    }
+    defer g_ios_agy_hub_lock.store(0, .release);
+    if (g_ios_agy_hub_proc) |prev| {
+        prev.terminate();
+        g_ios_agy_hub_proc = null;
+    }
+}
+
+const posix_net = if (!is_windows and !is_wasm) struct {
     pub const AF_INET: c_int = 2;
     pub const SOCK_STREAM: c_int = 1;
     pub const F_GETFL: c_int = 3;
@@ -85,7 +159,7 @@ const posix_net = if (!is_windows) struct {
 };
 
 fn openLoopbackSocket(port: u16) c_int {
-    if (comptime is_windows) {
+    if (comptime is_wasm) return -1 else if (comptime is_windows) {
         if (!posix_net.wsa_initialized) {
             var wsa: posix_net.WSADATA = .{};
             if (posix_net.WSAStartup(0x0202, &wsa) == 0) {
@@ -121,7 +195,7 @@ fn openLoopbackSocket(port: u16) c_int {
 }
 
 fn writeLoopbackSocket(fd: c_int, ptr: [*]const u8, len: usize) isize {
-    if (comptime is_windows) {
+    if (comptime is_wasm) return -1 else if (comptime is_windows) {
         const n = posix_net.send(@intCast(fd), ptr, @intCast(@min(len, 65536)), 0);
         if (n < 0) return -1;
         return @intCast(n);
@@ -131,7 +205,7 @@ fn writeLoopbackSocket(fd: c_int, ptr: [*]const u8, len: usize) isize {
 }
 
 fn readLoopbackSocket(fd: c_int, ptr: [*]u8, len: usize) isize {
-    if (comptime is_windows) {
+    if (comptime is_wasm) return 0 else if (comptime is_windows) {
         const n = posix_net.recv(@intCast(fd), ptr, @intCast(@min(len, 65536)), 0);
         if (n < 0) {
             const err = posix_net.WSAGetLastError();
@@ -151,12 +225,52 @@ fn readLoopbackSocket(fd: c_int, ptr: [*]u8, len: usize) isize {
 }
 
 fn closeLoopbackSocket(fd: c_int) void {
-    if (comptime is_windows) {
+    if (comptime is_wasm) return else if (comptime is_windows) {
         _ = posix_net.closesocket(@intCast(fd));
     } else {
         _ = std.c.close(fd);
     }
 }
+
+pub const AgentProvider = enum(u8) {
+    antigravity = 0,
+    codex = 1,
+
+    pub fn displayName(self: AgentProvider) []const u8 {
+        return switch (self) {
+            .antigravity => "Antigravity",
+            .codex => "Codex",
+        };
+    }
+
+    pub fn shortBadge(self: AgentProvider) []const u8 {
+        return switch (self) {
+            .antigravity => "AGY",
+            .codex => "Codex",
+        };
+    }
+
+    pub fn compactBadge(self: AgentProvider) []const u8 {
+        return switch (self) {
+            .antigravity => "AGY",
+            .codex => "CDX",
+        };
+    }
+
+    pub fn cliName(self: AgentProvider) []const u8 {
+        return switch (self) {
+            .antigravity => "agy",
+            .codex => "codex",
+        };
+    }
+
+    pub fn next(self: AgentProvider) AgentProvider {
+        return switch (self) {
+            .antigravity => .codex,
+            .codex => .antigravity,
+        };
+    }
+};
 
 pub const AgyMode = enum(u8) {
     auto = 0,
@@ -207,6 +321,10 @@ pub const AgyEffort = enum(u8) {
         };
     }
 };
+
+pub const AgentMode = AgyMode;
+pub const AgentEffort = AgyEffort;
+pub const AgentSession = AgySession;
 
 pub const UsageStats = struct {
     input_tokens: u64 = 0,
@@ -309,10 +427,8 @@ pub const ConversationSummary = struct {
     }
 
     pub fn setWorkspace(self: *ConversationSummary, raw_uri: []const u8) void {
-        const clean = normalizeWorkspaceUriPath(raw_uri);
-        const n = @min(clean.len, self.workspace_buf.len);
-        @memcpy(self.workspace_buf[0..n], clean[0..n]);
-        self.workspace_len = @intCast(n);
+        const clean = normalizeAndCanonicalizeWorkspaceBuf(raw_uri, &self.workspace_buf);
+        self.workspace_len = @intCast(clean.len);
     }
 
     pub fn gitRoot(self: *const ConversationSummary) []const u8 {
@@ -320,10 +436,8 @@ pub const ConversationSummary = struct {
     }
 
     pub fn setGitRoot(self: *ConversationSummary, raw_uri: []const u8) void {
-        const clean = normalizeWorkspaceUriPath(raw_uri);
-        const n = @min(clean.len, self.git_root_buf.len);
-        @memcpy(self.git_root_buf[0..n], clean[0..n]);
-        self.git_root_len = @intCast(n);
+        const clean = normalizeAndCanonicalizeWorkspaceBuf(raw_uri, &self.git_root_buf);
+        self.git_root_len = @intCast(clean.len);
     }
 
     pub fn workspaceBasename(self: *const ConversationSummary) []const u8 {
@@ -376,6 +490,19 @@ pub const ChatEntry = struct {
     detail_start: u32 = 0,
     detail_end: u32 = 0,
 };
+
+pub const ToolDisplayKind = enum(u8) { read, edit, write, search, command, subagent, web, generic };
+
+pub const ToolDisplayInfo = struct {
+    kind: ToolDisplayKind = .generic,
+    verb: []const u8 = "Step",
+    primary: []const u8 = "",
+    secondary: []const u8 = "",
+    open_target: []const u8 = "",
+    diff_path: []const u8 = "",
+};
+
+pub const DemoPreset = enum { rich_conversation, pending_question };
 
 pub const MaxQuestionsPerStep: usize = 6;
 pub const MaxOptionsPerQuestion: usize = 8;
@@ -506,6 +633,7 @@ pub const MaxModels: usize = 16;
 pub const MaxChatEntries: usize = 384;
 pub const MaxConversations: usize = 48;
 pub const MaxPendingAttachments: usize = 4;
+pub const MaxPromptHistory: usize = 16;
 
 pub const ImageAttachment = struct {
     path_buf: [256]u8 = @splat(0),
@@ -551,6 +679,9 @@ pub const ImageAttachment = struct {
 };
 
 pub const AgySession = struct {
+    provider: AgentProvider = .antigravity,
+    codex: codex_client.CodexRuntime = .{},
+
     // Discovered Antigravity Hub loopback port & CSRF token
     ls_port: u16 = 0,
     alt_port: u16 = 0,
@@ -570,13 +701,15 @@ pub const AgySession = struct {
     default_model_buf: [48]u8 = @splat(0),
     default_model_len: u8 = 0,
 
-    // Past & active conversations fetched from `/GetAllCascadeTrajectories`
-    conversations: [MaxConversations]ConversationSummary = @splat(.{}),
+    // Past & active conversations fetched from `/GetAllCascadeTrajectories` (lazily heap-allocated)
+    conversations: []ConversationSummary = &.{},
     conversation_count: usize = 0,
     conversations_fetched: bool = false,
     conversations_attempted: bool = false,
+    want_conversations_load: bool = false,
     last_connect_attempt_ms: i64 = 0,
     hub_spawn_attempted: bool = false,
+    async_hub_managed: bool = false,
     loading_conversation: bool = false,
     open_picker_requested: bool = false,
     scroll_to_bottom_frames: u8 = 0,
@@ -633,23 +766,182 @@ pub const AgySession = struct {
 
     usage: UsageStats = .{},
 
-    // Markdown conversation transcript & structured chat entries rendered in the Agent Panel
-    transcript_buf: [TranscriptCapacity]u8 = @splat(0),
+    // Markdown conversation transcript & structured chat entries rendered in the Agent Panel (lazily heap-allocated)
+    transcript_buf: []u8 = &.{},
     transcript_len: usize = 0,
-    entries: [MaxChatEntries]ChatEntry = @splat(.{}),
+    entries: []ChatEntry = &.{},
     entry_count: usize = 0,
     // Per-entry thinking dropdown state (`0 = auto`, `1 = collapsed`, `2 = expanded`)
     thinking_toggle: [MaxChatEntries]u8 = @splat(0),
 
+    // `dlclose`-safe lazily heap-allocated prompt history (index 0 = most recent)
+    prompt_history: []platform.InlineString(1024) = &.{},
+    prompt_history_count: u8 = 0,
+
+    fn ensureSliceCap(
+        comptime T: type,
+        slice_ptr: *[]T,
+        used_len: usize,
+        min_cap: usize,
+        initial_cap: usize,
+        max_cap: usize,
+    ) bool {
+        const target = @min(min_cap, max_cap);
+        if (target <= slice_ptr.*.len) return true;
+        var new_cap = if (slice_ptr.*.len == 0) @max(initial_cap, target) else slice_ptr.*.len;
+        while (new_cap < target) {
+            new_cap *= 2;
+        }
+        new_cap = @min(new_cap, max_cap);
+        const alloc = std.heap.c_allocator;
+        const new_buf = alloc.alloc(T, new_cap) catch return false;
+        const keep = @min(used_len, slice_ptr.*.len);
+        if (keep > 0) {
+            @memcpy(new_buf[0..keep], slice_ptr.*[0..keep]);
+        }
+        if (new_cap > keep) {
+            if (T == u8) {
+                @memset(new_buf[keep..], 0);
+            } else {
+                for (new_buf[keep..]) |*item| item.* = .{};
+            }
+        }
+        if (slice_ptr.*.len > 0) {
+            alloc.free(slice_ptr.*);
+        }
+        slice_ptr.* = new_buf;
+        return true;
+    }
+
+    pub fn ensureTranscriptCap(self: *AgySession, min_cap: usize) bool {
+        return ensureSliceCap(u8, &self.transcript_buf, self.transcript_len, min_cap, 4096, TranscriptCapacity);
+    }
+
+    pub fn ensureEntriesCap(self: *AgySession, min_cap: usize) bool {
+        return ensureSliceCap(ChatEntry, &self.entries, self.entry_count, min_cap, 32, MaxChatEntries);
+    }
+
+    pub fn ensureConversationsCap(self: *AgySession, min_cap: usize) bool {
+        return ensureSliceCap(ConversationSummary, &self.conversations, self.conversation_count, min_cap, 16, MaxConversations);
+    }
+
+    fn ensurePromptHistoryCap(self: *AgySession, min_cap: usize) bool {
+        return ensureSliceCap(
+            platform.InlineString(1024),
+            &self.prompt_history,
+            self.prompt_history_count,
+            min_cap,
+            MaxPromptHistory,
+            MaxPromptHistory,
+        );
+    }
+
+    pub fn copyConversationsFrom(self: *AgySession, items: []const ConversationSummary) void {
+        const n = @min(items.len, MaxConversations);
+        if (n == 0) {
+            self.conversation_count = 0;
+            return;
+        }
+        if (!self.ensureConversationsCap(n)) return;
+        @memcpy(self.conversations[0..n], items[0..n]);
+        self.conversation_count = n;
+    }
+
+    fn applyProviderDefaults(self: *AgySession, provider: AgentProvider) void {
+        self.provider = provider;
+        switch (provider) {
+            .antigravity => {
+                self.setDefaultModel("MODEL_PLACEHOLDER_M26");
+                self.seedDefaultModels();
+                self.setStatus("Idle · Local Socket");
+            },
+            .codex => {
+                self.setDefaultModel("gpt-6.2-sol");
+                self.seedDefaultCodexModels();
+                self.setStatus("Idle · Codex");
+            },
+        }
+    }
+
     pub fn init() AgySession {
+        return initWithProvider(.antigravity);
+    }
+
+    pub fn initWithProvider(provider: AgentProvider) AgySession {
         var s = AgySession{};
-        s.setDefaultModel("MODEL_PLACEHOLDER_M26");
-        s.seedDefaultModels();
-        s.setStatus("Idle · Local Socket");
+        s.initInPlace(provider);
         return s;
     }
 
-    fn addModelEntry(self: *AgySession, lbl: []const u8, m_enum: []const u8) void {
+    pub fn initInPlace(self: *AgySession, provider: AgentProvider) void {
+        self.* = .{};
+        self.applyProviderDefaults(provider);
+    }
+
+    pub fn resetInPlace(self: *AgySession, provider: AgentProvider) void {
+        self.deinit();
+        self.initInPlace(provider);
+    }
+
+    pub fn setProvider(self: *AgySession, new_provider: AgentProvider) void {
+        if (self.provider == new_provider) return;
+        if (self.is_running_turn) {
+            self.interruptTurn();
+        }
+        self.closeSocket();
+        self.codex.shutdown();
+
+        self.provider = new_provider;
+        self.conv_id_len = 0;
+        self.conv_id_buf = @splat(0);
+        self.active_title_len = 0;
+        self.active_title_buf = @splat(0);
+        self.loading_conversation = false;
+        self.is_running_turn = false;
+        self.turn_completed_flag = false;
+        self.queued_prompt_len = 0;
+        self.queued_attachment_count = 0;
+        self.last_sent_media_len = 0;
+        self.steps_at_send = 0;
+        self.seen_running_status = false;
+        self.last_trajectory_hash = 0;
+        self.unchanged_polls = 0;
+        self.active_poll_frames = 0;
+        self.active_tool_len = 0;
+        self.pending_question = .{};
+        self.usage = .{};
+        self.transcript_len = 0;
+        self.entry_count = 0;
+        self.thinking_toggle = @splat(0);
+        self.conversation_count = 0;
+        self.conversations_fetched = false;
+        self.conversations_attempted = false;
+        self.models_fetched = false;
+        self.models_attempted = false;
+        self.user_picked_model = false;
+        self.last_connect_attempt_ms = 0;
+        self.scroll_to_bottom_frames = 1;
+        self.ui_generation +%= 1;
+
+        switch (new_provider) {
+            .antigravity => {
+                self.setDefaultModel("MODEL_PLACEHOLDER_M26");
+                self.seedDefaultModels();
+                self.setStatus(if (self.isProcessAlive()) "Connected to Hub" else "Idle · Local Socket");
+            },
+            .codex => {
+                self.ls_port = 0;
+                self.alt_port = 0;
+                self.csrf_len = 0;
+                self.csrf_buf = @splat(0);
+                self.setDefaultModel("gpt-6.2-sol");
+                self.seedDefaultCodexModels();
+                self.setStatus("Idle · Codex");
+            },
+        }
+    }
+
+    pub fn addModelEntry(self: *AgySession, lbl: []const u8, m_enum: []const u8) void {
         if (self.model_count >= MaxModels) return;
         var entry = &self.models[self.model_count];
         entry.* = .{};
@@ -672,6 +964,17 @@ pub const AgySession = struct {
         self.addModelEntry("Claude Opus 4.6 (Thinking)", "MODEL_PLACEHOLDER_M26");
         self.addModelEntry("GPT-OSS 120B (Medium)", "MODEL_OPENAI_GPT_OSS_120B_MEDIUM");
         self.selected_model_idx = 4; // Default to Claude Opus 4.6 (Thinking)
+    }
+
+    pub fn seedDefaultCodexModels(self: *AgySession) void {
+        self.model_count = 0;
+        self.addModelEntry("GPT-6.2-Sol", "gpt-6.2-sol");
+        self.addModelEntry("GPT-6.2-Astra", "gpt-6.2-astra");
+        self.addModelEntry("GPT-6.1 Terra", "gpt-6.1-terra");
+        self.addModelEntry("GPT-6.1-Sol", "gpt-6.1-sol");
+        self.addModelEntry("GPT-6-Astra", "gpt-6-astra");
+        self.addModelEntry("GPT-6-Sol", "gpt-6-sol");
+        self.selected_model_idx = 0;
     }
 
     pub fn availableModels(self: *const AgySession) []const ModelEntry {
@@ -748,6 +1051,10 @@ pub const AgySession = struct {
     }
 
     pub fn ensureModelsLoaded(self: *AgySession) void {
+        if (self.provider == .codex) {
+            self.codex.ensureModelsLoaded(self);
+            return;
+        }
         if (self.models_fetched or self.models_attempted or self.sock_fd >= 0) return;
         const now_ms: i64 = @intCast(platform.profiler.nowNs() / std.time.ns_per_ms);
         if (self.last_connect_attempt_ms != 0 and self.isProcessAlive() and (now_ms - self.last_connect_attempt_ms) < 2000) {
@@ -761,20 +1068,32 @@ pub const AgySession = struct {
     }
 
     pub fn ensureConversationsLoaded(self: *AgySession) void {
+        if (self.provider == .codex) {
+            self.codex.ensureConversationsLoaded(self);
+            return;
+        }
+        self.want_conversations_load = true;
         if (self.conversations_fetched or self.conversations_attempted or self.sock_fd >= 0) return;
         if (self.ensureConnected()) {
             self.conversations_attempted = true;
+            self.want_conversations_load = false;
             _ = self.beginRpcRequest(.list_conversations, "GetAllCascadeTrajectories", "{}");
         }
     }
 
     pub fn refreshConversations(self: *AgySession) void {
+        if (self.provider == .codex) {
+            self.codex.refreshConversations(self);
+            return;
+        }
         self.conversations_fetched = false;
         self.conversations_attempted = false;
+        self.want_conversations_load = true;
         self.conversation_count = 0;
         self.last_connect_attempt_ms = 0;
         if (self.sock_fd < 0 and self.ensureConnected()) {
             self.conversations_attempted = true;
+            self.want_conversations_load = false;
             _ = self.beginRpcRequest(.list_conversations, "GetAllCascadeTrajectories", "{}");
         }
     }
@@ -800,7 +1119,13 @@ pub const AgySession = struct {
     pub fn syncWorkspaceRoot(self: *AgySession, raw_workspace_root: []const u8) void {
         var clean = normalizeWorkspaceUriPath(raw_workspace_root);
         var cwd_buf: [512]u8 = undefined;
-        if (clean.len == 0 or std.mem.eql(u8, clean, ".")) {
+        if (comptime is_ios) {
+            if (clean.len == 0 or std.mem.eql(u8, clean, ".") or std.mem.eql(u8, clean, "/")) {
+                clean = normalizeWorkspaceUriPath(iosDefaultWorkspaceRoot());
+            }
+        } else if (clean.len == 0) {
+            clean = "";
+        } else if (std.mem.eql(u8, clean, ".")) {
             if (getcwd(&cwd_buf, cwd_buf.len)) |cz| {
                 clean = normalizeWorkspaceUriPath(std.mem.sliceTo(cz, 0));
             } else {
@@ -808,10 +1133,12 @@ pub const AgySession = struct {
             }
         }
 
-        if (std.mem.eql(u8, self.syncedWorkspaceRoot(), clean)) return;
+        var canon_buf: [512]u8 = undefined;
+        const final_clean = normalizeAndCanonicalizeWorkspaceBuf(clean, &canon_buf);
+        if (std.mem.eql(u8, self.syncedWorkspaceRoot(), final_clean)) return;
 
-        const n = @min(clean.len, self.synced_workspace_buf.len);
-        @memcpy(self.synced_workspace_buf[0..n], clean[0..n]);
+        const n = @min(final_clean.len, self.synced_workspace_buf.len);
+        @memcpy(self.synced_workspace_buf[0..n], final_clean[0..n]);
         self.synced_workspace_len = @intCast(n);
 
         var git_root_buf: [512]u8 = undefined;
@@ -828,7 +1155,7 @@ pub const AgySession = struct {
     /// summary list (`/GetAllCascadeTrajectories`) from `src` into `self` so multiple concurrent
     /// `AgySession` buffers multiplex over the same `agy` process without redundant process/RPC discovery.
     pub fn shareHubStateFrom(self: *AgySession, src: *const AgySession) void {
-        if (src.isProcessAlive()) {
+        if (self.provider == .antigravity and src.provider == .antigravity and src.isProcessAlive()) {
             if (!self.isProcessAlive() or self.ls_port != src.ls_port or self.alt_port != src.alt_port) {
                 self.ls_port = src.ls_port;
                 self.alt_port = src.alt_port;
@@ -845,29 +1172,30 @@ pub const AgySession = struct {
             self.synced_workspace_buf = src.synced_workspace_buf;
             self.synced_workspace_len = src.synced_workspace_len;
         }
-        self.models_attempted = src.models_attempted;
-        if (src.models_fetched and (!self.models_fetched or self.model_count < src.model_count)) {
-            self.models = src.models;
-            self.model_count = src.model_count;
-            self.default_model_buf = src.default_model_buf;
-            self.default_model_len = src.default_model_len;
-            if (!self.user_picked_model and src.selected_model_idx < src.model_count) {
-                self.selected_model_idx = src.selected_model_idx;
+        if (self.provider == src.provider) {
+            self.models_attempted = src.models_attempted;
+            if (src.models_fetched and (!self.models_fetched or self.model_count < src.model_count)) {
+                self.models = src.models;
+                self.model_count = src.model_count;
+                self.default_model_buf = src.default_model_buf;
+                self.default_model_len = src.default_model_len;
+                if (!self.user_picked_model and src.selected_model_idx < src.model_count) {
+                    self.selected_model_idx = src.selected_model_idx;
+                }
+                self.models_fetched = true;
+                self.models_attempted = true;
             }
-            self.models_fetched = true;
-            self.models_attempted = true;
-        }
-        self.conversations_attempted = src.conversations_attempted;
-        if (src.conversations_fetched and (!self.conversations_fetched or self.conversation_count < src.conversation_count)) {
-            self.conversations = src.conversations;
-            self.conversation_count = src.conversation_count;
-            self.conversations_fetched = true;
-            self.conversations_attempted = true;
-            if (self.conv_id_len > 0 and self.active_title_len == 0) {
-                for (self.availableConversations()) |*c| {
-                    if (std.mem.eql(u8, c.id(), self.conversationId())) {
-                        if (c.title_len > 0) self.setActiveTitle(c.title());
-                        break;
+            self.conversations_attempted = src.conversations_attempted;
+            if (src.conversations_fetched and (!self.conversations_fetched or self.conversation_count < src.conversation_count)) {
+                self.copyConversationsFrom(src.availableConversations());
+                self.conversations_fetched = true;
+                self.conversations_attempted = true;
+                if (self.conv_id_len > 0 and self.active_title_len == 0) {
+                    for (self.availableConversations()) |*c| {
+                        if (std.mem.eql(u8, c.id(), self.conversationId())) {
+                            if (c.title_len > 0) self.setActiveTitle(c.title());
+                            break;
+                        }
                     }
                 }
             }
@@ -885,11 +1213,41 @@ pub const AgySession = struct {
         self.active_title_len = @intCast(n);
     }
 
-    pub fn deinit(self: *AgySession) void {
+    pub fn closeTransientIo(self: *AgySession) void {
+        const alloc = std.heap.c_allocator;
         self.closeSocket();
-        self.tx_buf.deinit(std.heap.c_allocator);
-        self.rx_buf.deinit(std.heap.c_allocator);
-        self.json_scratch.deinit(std.heap.c_allocator);
+        self.codex.deinit();
+        self.tx_buf.deinit(alloc);
+        self.rx_buf.deinit(alloc);
+        self.json_scratch.deinit(alloc);
+        self.tx_buf = .empty;
+        self.rx_buf = .empty;
+        self.json_scratch = .empty;
+    }
+
+    pub fn freePersistentBuffers(self: *AgySession) void {
+        const alloc = std.heap.c_allocator;
+        if (self.transcript_buf.len > 0) alloc.free(self.transcript_buf);
+        if (self.entries.len > 0) alloc.free(self.entries);
+        if (self.conversations.len > 0) alloc.free(self.conversations);
+        if (self.prompt_history.len > 0) alloc.free(self.prompt_history);
+        self.detachPersistentBuffers();
+    }
+
+    pub fn detachPersistentBuffers(self: *AgySession) void {
+        self.transcript_buf = &.{};
+        self.transcript_len = 0;
+        self.entries = &.{};
+        self.entry_count = 0;
+        self.conversations = &.{};
+        self.conversation_count = 0;
+        self.prompt_history = &.{};
+        self.prompt_history_count = 0;
+    }
+
+    pub fn deinit(self: *AgySession) void {
+        self.closeTransientIo();
+        self.freePersistentBuffers();
     }
 
     pub fn closeSocket(self: *AgySession) void {
@@ -905,7 +1263,17 @@ pub const AgySession = struct {
     }
 
     pub fn isProcessAlive(self: *const AgySession) bool {
-        return self.ls_port > 0 and self.csrf_len > 0;
+        return switch (self.provider) {
+            .antigravity => self.ls_port > 0 and self.csrf_len > 0,
+            .codex => self.codex.isAlive(),
+        };
+    }
+
+    pub fn hasInFlightIo(self: *const AgySession) bool {
+        return switch (self.provider) {
+            .antigravity => self.sock_fd >= 0,
+            .codex => self.codex.hasPendingWork(),
+        };
     }
 
     pub fn csrfToken(self: *const AgySession) []const u8 {
@@ -932,22 +1300,23 @@ pub const AgySession = struct {
         return self.entries[0..@min(self.entry_count, self.entries.len)];
     }
 
+    fn transcriptSliceRange(self: *const AgySession, start: u32, end: u32) []const u8 {
+        const avail = @min(self.transcript_len, self.transcript_buf.len);
+        const s = @min(@as(usize, start), avail);
+        const e = @max(s, @min(@as(usize, end), avail));
+        return self.transcript_buf[s..e];
+    }
+
     pub fn entryText(self: *const AgySession, e: ChatEntry) []const u8 {
-        const s = @min(@as(usize, e.start), self.transcript_len);
-        const end = @max(s, @min(@as(usize, e.end), self.transcript_len));
-        return self.transcript_buf[s..end];
+        return self.transcriptSliceRange(e.start, e.end);
     }
 
     pub fn entryAuxText(self: *const AgySession, e: ChatEntry) []const u8 {
-        const s = @min(@as(usize, e.aux_start), self.transcript_len);
-        const end = @max(s, @min(@as(usize, e.aux_end), self.transcript_len));
-        return self.transcript_buf[s..end];
+        return self.transcriptSliceRange(e.aux_start, e.aux_end);
     }
 
     pub fn entryDetailText(self: *const AgySession, e: ChatEntry) []const u8 {
-        const s = @min(@as(usize, e.detail_start), self.transcript_len);
-        const end = @max(s, @min(@as(usize, e.detail_end), self.transcript_len));
-        return self.transcript_buf[s..end];
+        return self.transcriptSliceRange(e.detail_start, e.detail_end);
     }
 
     pub fn isThinkingExpanded(self: *const AgySession, entry_idx: usize, is_active_streaming: bool) bool {
@@ -1117,20 +1486,35 @@ pub const AgySession = struct {
         h.update(std.mem.asBytes(&self.usage.total_tokens));
         h.update(self.activeToolText());
         h.update(self.statusText());
-        if (self.transcript_len > 0) {
-            const tail_start = self.transcript_len -| 256;
-            h.update(self.transcript_buf[tail_start..self.transcript_len]);
+        const avail_t = @min(self.transcript_len, self.transcript_buf.len);
+        if (avail_t > 0) {
+            const tail_start = avail_t -| 256;
+            h.update(self.transcript_buf[tail_start..avail_t]);
         }
-        if (self.entry_count > 0) {
-            const last_e = self.entries[self.entry_count - 1];
+        const avail_e = @min(self.entry_count, self.entries.len);
+        if (avail_e > 0) {
+            const last_e = self.entries[avail_e - 1];
             h.update(std.mem.asBytes(&last_e));
         }
         return h.final();
     }
 
+    fn adjustTrackedIdxOnEvict(tracked: *u16, keep_from: usize) void {
+        if (tracked.* == std.math.maxInt(u16)) return;
+        if (tracked.* < keep_from) {
+            tracked.* = std.math.maxInt(u16);
+        } else {
+            tracked.* -= @intCast(keep_from);
+        }
+    }
+
     fn evictOldestEntries(self: *AgySession, needed_bytes: usize) void {
-        var keep_from: usize = if (self.entry_count >= MaxChatEntries) 1 else 0;
-        while (keep_from < self.entry_count) {
+        const entry_cnt = @min(self.entry_count, self.entries.len);
+        self.entry_count = entry_cnt;
+        self.transcript_len = @min(self.transcript_len, self.transcript_buf.len);
+
+        var keep_from: usize = if (entry_cnt >= MaxChatEntries) 1 else 0;
+        while (keep_from < entry_cnt) {
             const drop_b: usize = @min(@as(usize, self.entries[keep_from].start), self.transcript_len);
             const remain_b = self.transcript_len - drop_b;
             if (remain_b + needed_bytes <= TranscriptCapacity) break;
@@ -1142,14 +1526,20 @@ pub const AgySession = struct {
                 self.entry_count = 0;
                 self.transcript_len = 0;
                 self.thinking_toggle = @splat(0);
+                self.codex.active_msg_entry_idx = std.math.maxInt(u16);
+                self.codex.active_reasoning_entry_idx = std.math.maxInt(u16);
+                self.codex.active_cmd_entry_idx = std.math.maxInt(u16);
             }
             return;
         }
 
-        if (keep_from >= self.entry_count) {
+        if (keep_from >= entry_cnt) {
             self.entry_count = 0;
             self.transcript_len = 0;
             self.thinking_toggle = @splat(0);
+            self.codex.active_msg_entry_idx = std.math.maxInt(u16);
+            self.codex.active_reasoning_entry_idx = std.math.maxInt(u16);
+            self.codex.active_cmd_entry_idx = std.math.maxInt(u16);
             return;
         }
 
@@ -1164,7 +1554,7 @@ pub const AgySession = struct {
         }
         self.transcript_len = remain_bytes;
 
-        const remain_entries = self.entry_count - keep_from;
+        const remain_entries = entry_cnt - keep_from;
         const drop_u32: u32 = @intCast(drop_bytes);
         for (0..remain_entries) |i| {
             var e = self.entries[keep_from + i];
@@ -1181,6 +1571,127 @@ pub const AgySession = struct {
             self.thinking_toggle[i] = 0;
         }
         self.entry_count = remain_entries;
+        adjustTrackedIdxOnEvict(&self.codex.active_msg_entry_idx, keep_from);
+        adjustTrackedIdxOnEvict(&self.codex.active_reasoning_entry_idx, keep_from);
+        adjustTrackedIdxOnEvict(&self.codex.active_cmd_entry_idx, keep_from);
+    }
+
+    pub fn pushStreamingEntry(self: *AgySession, kind: ChatEntryKind, primary: []const u8, aux: []const u8) ?usize {
+        self.pushChatEntry(kind, primary, aux);
+        if (self.entry_count == 0) return null;
+        return self.entry_count - 1;
+    }
+
+    pub fn pushStreamingThinkingEntry(self: *AgySession, aux_label: []const u8) ?usize {
+        const clamped_aux = aux_label[0..@min(aux_label.len, 64)];
+        if (self.entry_count >= MaxChatEntries or self.transcript_len + clamped_aux.len > TranscriptCapacity) {
+            self.evictOldestEntries(clamped_aux.len);
+        }
+        if (!self.ensureEntriesCap(self.entry_count + 1)) return null;
+        const a_start: u32 = @intCast(self.transcript_len);
+        if (clamped_aux.len > 0) {
+            self.appendTranscript(clamped_aux);
+        }
+        const a_end: u32 = @intCast(self.transcript_len);
+        const p_pos: u32 = @intCast(self.transcript_len);
+        self.entries[self.entry_count] = .{
+            .kind = .thinking,
+            .start = p_pos,
+            .end = p_pos,
+            .aux_start = a_start,
+            .aux_end = a_end,
+        };
+        self.entry_count += 1;
+        return self.entry_count - 1;
+    }
+
+    pub fn updateEntryAuxLabel(self: *AgySession, entry_idx: usize, new_aux: []const u8) void {
+        if (entry_idx >= @min(self.entry_count, self.entries.len) or new_aux.len == 0) return;
+        const clamped = new_aux[0..@min(new_aux.len, 128)];
+        if (self.transcript_len + clamped.len > TranscriptCapacity) {
+            self.evictOldestEntries(clamped.len);
+            if (entry_idx >= @min(self.entry_count, self.entries.len)) return;
+        }
+        const a_start: u32 = @intCast(self.transcript_len);
+        self.appendTranscript(clamped);
+        const a_end: u32 = @intCast(self.transcript_len);
+        self.entries[entry_idx].aux_start = a_start;
+        self.entries[entry_idx].aux_end = a_end;
+    }
+
+    pub fn appendToTrackedEntryPrimary(self: *AgySession, tracked_idx: *u16, delta: []const u8) void {
+        if (delta.len == 0) return;
+        const idx_u16 = tracked_idx.*;
+        if (idx_u16 >= @min(self.entry_count, self.entries.len)) return;
+        const max_entry_len = TranscriptCapacity / 2;
+        const cur_len = self.entries[idx_u16].end -| self.entries[idx_u16].start;
+        if (cur_len >= max_entry_len) return;
+        const clamped = delta[0..@min(delta.len, max_entry_len - cur_len)];
+
+        if (self.entries[idx_u16].end == self.transcript_len and self.transcript_len + clamped.len <= TranscriptCapacity) {
+            self.appendTranscript(clamped);
+            self.entries[idx_u16].end = @intCast(self.transcript_len);
+            return;
+        }
+
+        const total_needed = cur_len + clamped.len;
+        if (self.transcript_len + total_needed > TranscriptCapacity) {
+            self.evictOldestEntries(total_needed);
+        }
+        const new_idx = tracked_idx.*;
+        if (new_idx >= @min(self.entry_count, self.entries.len)) return;
+
+        const old_s: usize = @min(@as(usize, self.entries[new_idx].start), self.transcript_len);
+        const old_e: usize = @max(old_s, @min(@as(usize, self.entries[new_idx].end), self.transcript_len));
+        const copy_len = old_e - old_s;
+        if (self.transcript_len + copy_len + clamped.len > TranscriptCapacity) return;
+        if (!self.ensureTranscriptCap(self.transcript_len + copy_len + clamped.len)) return;
+
+        const new_s: u32 = @intCast(self.transcript_len);
+        if (copy_len > 0) {
+            @memcpy(self.transcript_buf[self.transcript_len .. self.transcript_len + copy_len], self.transcript_buf[old_s..old_e]);
+            self.transcript_len += copy_len;
+        }
+        self.appendTranscript(clamped);
+        self.entries[new_idx].start = new_s;
+        self.entries[new_idx].end = @intCast(self.transcript_len);
+    }
+
+    pub fn appendToTrackedEntryDetail(self: *AgySession, tracked_idx: *u16, delta: []const u8, max_detail_bytes: usize) void {
+        if (delta.len == 0) return;
+        const idx_u16 = tracked_idx.*;
+        if (idx_u16 >= @min(self.entry_count, self.entries.len)) return;
+        const cur_len = self.entries[idx_u16].detail_end -| self.entries[idx_u16].detail_start;
+        if (cur_len >= max_detail_bytes) return;
+        const clamped = delta[0..@min(delta.len, max_detail_bytes - cur_len)];
+
+        if (self.entries[idx_u16].detail_end == self.transcript_len and self.transcript_len + clamped.len <= TranscriptCapacity) {
+            self.appendTranscript(clamped);
+            self.entries[idx_u16].detail_end = @intCast(self.transcript_len);
+            return;
+        }
+
+        const total_needed = cur_len + clamped.len;
+        if (self.transcript_len + total_needed > TranscriptCapacity) {
+            self.evictOldestEntries(total_needed);
+        }
+        const new_idx = tracked_idx.*;
+        if (new_idx >= @min(self.entry_count, self.entries.len)) return;
+
+        const old_s: usize = @min(@as(usize, self.entries[new_idx].detail_start), self.transcript_len);
+        const old_e: usize = @max(old_s, @min(@as(usize, self.entries[new_idx].detail_end), self.transcript_len));
+        const copy_len = old_e - old_s;
+        if (self.transcript_len + copy_len + clamped.len > TranscriptCapacity) return;
+        if (!self.ensureTranscriptCap(self.transcript_len + copy_len + clamped.len)) return;
+
+        const new_s: u32 = @intCast(self.transcript_len);
+        if (copy_len > 0) {
+            @memcpy(self.transcript_buf[self.transcript_len .. self.transcript_len + copy_len], self.transcript_buf[old_s..old_e]);
+            self.transcript_len += copy_len;
+        }
+        self.appendTranscript(clamped);
+        self.entries[new_idx].detail_start = new_s;
+        self.entries[new_idx].detail_end = @intCast(self.transcript_len);
     }
 
     pub fn pushChatEntry(self: *AgySession, kind: ChatEntryKind, primary: []const u8, aux: []const u8) void {
@@ -1191,6 +1702,7 @@ pub const AgySession = struct {
         if (self.entry_count >= MaxChatEntries or self.transcript_len + total_needed > TranscriptCapacity) {
             self.evictOldestEntries(total_needed);
         }
+        if (!self.ensureEntriesCap(self.entry_count + 1)) return;
 
         const p_start: u32 = @intCast(self.transcript_len);
         self.appendTranscript(clamped_primary);
@@ -1212,6 +1724,436 @@ pub const AgySession = struct {
         self.entry_count += 1;
     }
 
+    /// Pushes a `.tool_call` chat entry storing `tool_name` in `start..end`,
+    /// `summary` in `aux_start..aux_end`, and `target_path` in `detail_start..detail_end`.
+    pub fn pushToolCallEntry(self: *AgySession, tool_name: []const u8, summary: []const u8, target_path: []const u8) void {
+        const clamped_name = tool_name[0..@min(tool_name.len, TranscriptCapacity / 4)];
+        const clamped_summary = summary[0..@min(summary.len, TranscriptCapacity / 4)];
+        const clamped_target = target_path[0..@min(target_path.len, TranscriptCapacity / 4)];
+        const total_needed = clamped_name.len + clamped_summary.len + clamped_target.len;
+
+        if (self.entry_count >= MaxChatEntries or self.transcript_len + total_needed > TranscriptCapacity) {
+            self.evictOldestEntries(total_needed);
+        }
+        if (!self.ensureEntriesCap(self.entry_count + 1)) return;
+
+        const p_start: u32 = @intCast(self.transcript_len);
+        self.appendTranscript(clamped_name);
+        const p_end: u32 = @intCast(self.transcript_len);
+
+        const a_start: u32 = @intCast(self.transcript_len);
+        if (clamped_summary.len > 0) {
+            self.appendTranscript(clamped_summary);
+        }
+        const a_end: u32 = @intCast(self.transcript_len);
+
+        const d_start: u32 = @intCast(self.transcript_len);
+        if (clamped_target.len > 0) {
+            self.appendTranscript(clamped_target);
+        }
+        const d_end: u32 = @intCast(self.transcript_len);
+
+        self.entries[self.entry_count] = .{
+            .kind = .tool_call,
+            .start = p_start,
+            .end = p_end,
+            .aux_start = a_start,
+            .aux_end = a_end,
+            .detail_start = d_start,
+            .detail_end = d_end,
+        };
+        self.entry_count += 1;
+    }
+
+    pub fn recordPromptHistory(self: *AgySession, text: []const u8) void {
+        const trimmed = std.mem.trim(u8, text, " \t\r\n");
+        if (trimmed.len == 0) return;
+        const clamped = trimmed[0..@min(trimmed.len, 1024)];
+        const cur_cnt = @min(@as(usize, self.prompt_history_count), @min(self.prompt_history.len, MaxPromptHistory));
+        if (cur_cnt > 0 and self.prompt_history[0].eql(clamped)) {
+            return;
+        }
+        const new_cnt = @min(cur_cnt + 1, MaxPromptHistory);
+        if (!self.ensurePromptHistoryCap(new_cnt)) return;
+        var i: usize = new_cnt - 1;
+        while (i > 0) : (i -= 1) {
+            self.prompt_history[i] = self.prompt_history[i - 1];
+        }
+        self.prompt_history[0] = platform.InlineString(1024).init(clamped);
+        self.prompt_history_count = @intCast(new_cnt);
+    }
+
+    pub fn promptHistoryAt(self: *const AgySession, back_idx: usize) ?[]const u8 {
+        const cur_cnt = @min(@as(usize, self.prompt_history_count), @min(self.prompt_history.len, MaxPromptHistory));
+        if (back_idx >= cur_cnt) return null;
+        return self.prompt_history[back_idx].slice();
+    }
+
+    pub fn replaceLatestPromptHistory(self: *AgySession, text: []const u8) void {
+        const trimmed = std.mem.trim(u8, text, " \t\r\n");
+        if (trimmed.len == 0) return;
+        const clamped = trimmed[0..@min(trimmed.len, 1024)];
+        const cur_cnt = @min(@as(usize, self.prompt_history_count), @min(self.prompt_history.len, MaxPromptHistory));
+        if (cur_cnt == 0) {
+            self.recordPromptHistory(clamped);
+            return;
+        }
+        if (cur_cnt > 1 and self.prompt_history[1].eql(clamped)) {
+            for (0 .. cur_cnt - 1) |i| {
+                self.prompt_history[i] = self.prompt_history[i + 1];
+            }
+            self.prompt_history[cur_cnt - 1] = .{};
+            self.prompt_history_count = @intCast(cur_cnt - 1);
+            return;
+        }
+        self.prompt_history[0].set(clamped);
+    }
+
+    /// Classifies a `.tool_call` (or `.shell_command`) entry into a semantic category, display verb,
+    /// workspace-relativized primary path/label, optional secondary summary, `:line`-preserving
+    /// `open_target`, and git `diff_path` (populated for `.edit`/`.write` tools).
+    pub fn classifyToolEntry(self: *const AgySession, entry: ChatEntry, rel_buf: *[256]u8) ToolDisplayInfo {
+        const tool_name = self.entryText(entry);
+        const aux = self.entryAuxText(entry);
+        const detail = self.entryDetailText(entry);
+
+        if (entry.kind == .shell_command) {
+            const aux_trimmed = std.mem.trim(u8, aux, " \t\r\n");
+            return .{
+                .kind = .command,
+                .verb = "Ran",
+                .primary = tool_name,
+                .secondary = if (aux_trimmed.len > 0 and !std.mem.eql(u8, aux_trimmed, tool_name)) aux_trimmed else "",
+                .open_target = "",
+                .diff_path = "",
+            };
+        }
+
+        const Mapping = struct { kind: ToolDisplayKind, verb: []const u8 };
+        const m: Mapping = if (std.mem.eql(u8, tool_name, "view_file") or
+            std.mem.eql(u8, tool_name, "read_file") or
+            std.mem.eql(u8, tool_name, "view_file_outline") or
+            std.mem.eql(u8, tool_name, "view_code_item"))
+            .{ .kind = .read, .verb = "Read" }
+        else if (std.mem.eql(u8, tool_name, "edit_file") or
+            std.mem.eql(u8, tool_name, "replace_file_content") or
+            std.mem.eql(u8, tool_name, "multi_replace_file_content"))
+            .{ .kind = .edit, .verb = "Edited" }
+        else if (std.mem.eql(u8, tool_name, "write_file") or
+            std.mem.eql(u8, tool_name, "write_to_file"))
+            .{ .kind = .write, .verb = "Wrote" }
+        else if (std.mem.eql(u8, tool_name, "grep_search") or
+            std.mem.eql(u8, tool_name, "find_by_name") or
+            std.mem.eql(u8, tool_name, "list_dir"))
+            .{ .kind = .search, .verb = "Searched" }
+        else if (std.mem.eql(u8, tool_name, "search_web") or
+            std.mem.eql(u8, tool_name, "read_url_content"))
+            .{ .kind = .web, .verb = "Web" }
+        else if (std.mem.eql(u8, tool_name, "invoke_subagent") or
+            std.mem.eql(u8, tool_name, "swarm") or
+            std.mem.eql(u8, tool_name, "send_message"))
+            .{ .kind = .subagent, .verb = "Subagent" }
+        else if (std.mem.eql(u8, tool_name, "run_command"))
+            .{ .kind = .command, .verb = "Ran" }
+        else
+            .{ .kind = .generic, .verb = if (tool_name.len > 0) tool_name else "Step" };
+
+        const aux_trimmed = std.mem.trim(u8, aux, " \t\r\n\"'");
+        var raw_target = std.mem.trim(u8, detail, " \t\r\n\"'");
+        if (raw_target.len == 0 and aux_trimmed.len > 0 and m.kind != .web and m.kind != .command and m.kind != .subagent) {
+            if (looksLikeTargetPath(aux_trimmed)) {
+                raw_target = aux_trimmed;
+            }
+        }
+
+        if (raw_target.len == 0) {
+            return .{
+                .kind = m.kind,
+                .verb = m.verb,
+                .primary = aux_trimmed,
+                .secondary = "",
+                .open_target = "",
+                .diff_path = "",
+            };
+        }
+
+        var clean = stripFileSchemeAndWorkspace(raw_target, self.syncedWorkspaceRoot());
+        if (std.mem.startsWith(u8, clean, "./") and clean.len > 2) {
+            clean = clean[2..];
+        }
+
+        const n = @min(clean.len, rel_buf.len);
+        @memcpy(rel_buf[0..n], clean[0..n]);
+        const rel_with_line = rel_buf[0..n];
+        const no_line_len = splitTrailingLineSuffix(rel_with_line);
+        const rel_no_line = rel_with_line[0..no_line_len];
+
+        var secondary: []const u8 = "";
+        if (aux_trimmed.len > 0) {
+            const aux_stripped = stripFileSchemeAndWorkspace(aux_trimmed, self.syncedWorkspaceRoot());
+            const is_dup = std.mem.eql(u8, aux_trimmed, detail) or
+                std.mem.eql(u8, aux_stripped, rel_with_line) or
+                std.mem.eql(u8, aux_stripped, rel_no_line) or
+                (rel_no_line.len > 0 and std.mem.endsWith(u8, aux_stripped, rel_no_line) and
+                    (aux_stripped.len == rel_no_line.len or aux_stripped[aux_stripped.len - rel_no_line.len - 1] == '/'));
+            if (!is_dup) {
+                secondary = aux_trimmed;
+            }
+        }
+
+        return .{
+            .kind = m.kind,
+            .verb = m.verb,
+            .primary = rel_no_line,
+            .secondary = secondary,
+            .open_target = rel_with_line,
+            .diff_path = if (m.kind == .edit or m.kind == .write) rel_no_line else "",
+        };
+    }
+
+    /// Seeds a realistic offline showcase conversation (`rich_conversation` or `pending_question`)
+    /// with workspace + global conversation summaries, model catalog, token usage (`18420`),
+    /// and multi-turn transcript or interactive `ask_question` card.
+    pub fn seedDemoShowcase(self: *AgySession, preset: DemoPreset, workspace_root: []const u8) void {
+        self.closeSocket();
+        self.is_running_turn = false;
+        self.loading_conversation = false;
+        self.turn_completed_flag = false;
+        self.pending_question = .{};
+        self.transcript_len = 0;
+        self.entry_count = 0;
+        self.thinking_toggle = @splat(0);
+        self.active_tool_len = 0;
+        self.queued_prompt_len = 0;
+        self.queued_attachment_count = 0;
+        self.pending_attachment_count = 0;
+        self.last_sent_media_len = 0;
+        self.last_trajectory_hash = 0;
+        self.unchanged_polls = 0;
+        self.scroll_to_bottom_frames = 2;
+        self.ui_generation +%= 1;
+
+        if (workspace_root.len > 0) {
+            self.syncWorkspaceRoot(workspace_root);
+        }
+        const ws = self.syncedWorkspaceRoot();
+        const ws_display = if (ws.len > 0) ws else "/Users/developer/Projects/editor";
+
+        if (self.model_count == 0 or !self.models_fetched) {
+            if (self.provider == .codex) {
+                self.seedDefaultCodexModels();
+            } else {
+                self.seedDefaultModels();
+            }
+        }
+        self.models_fetched = true;
+        self.models_attempted = true;
+
+        self.usage = .{
+            .input_tokens = 14200,
+            .output_tokens = 2620,
+            .thinking_tokens = 1600,
+            .cache_read_tokens = 9600,
+            .total_tokens = 18420,
+        };
+
+        const active_cid: []const u8 = if (preset == .pending_question) "demo-conv-question-002" else "demo-conv-rich-001";
+        const active_title: []const u8 = if (preset == .pending_question)
+            "Configure Rollout Mode & Safety Checks"
+        else
+            "Polish Agent Panel & Charcoal Theme";
+
+        @memset(&self.conv_id_buf, 0);
+        @memcpy(self.conv_id_buf[0..active_cid.len], active_cid);
+        self.conv_id_len = @intCast(active_cid.len);
+        self.setActiveTitle(active_title);
+
+        const DemoConvDef = struct {
+            id: []const u8,
+            title: []const u8,
+            ws: []const u8,
+            time: []const u8,
+            steps: u32,
+            matches_ws: bool,
+        };
+        const defs = [_]DemoConvDef{
+            .{
+                .id = active_cid,
+                .title = active_title,
+                .ws = ws_display,
+                .time = "2026-11-19T19:45:00Z",
+                .steps = 14,
+                .matches_ws = true,
+            },
+            .{
+                .id = "demo-conv-ws-003",
+                .title = "Fix Two-Phase Layout Determinism in Cards",
+                .ws = ws_display,
+                .time = "2026-11-19T16:12:00Z",
+                .steps = 28,
+                .matches_ws = true,
+            },
+            .{
+                .id = "demo-conv-ws-004",
+                .title = "Add @mentions and /slash Commands",
+                .ws = ws_display,
+                .time = "2026-11-18T22:05:00Z",
+                .steps = 19,
+                .matches_ws = true,
+            },
+            .{
+                .id = "demo-conv-global-005",
+                .title = "Investigate Metal Frame Pacing & VSync",
+                .ws = "",
+                .time = "2026-11-17T14:30:00Z",
+                .steps = 42,
+                .matches_ws = false,
+            },
+        };
+        if (self.ensureConversationsCap(defs.len)) {
+            for (defs, 0..) |d, i| {
+                var s = ConversationSummary{};
+                s.setId(d.id);
+                s.setTitle(d.title);
+                s.setWorkspace(d.ws);
+                s.setModifiedTime(d.time);
+                s.step_count = d.steps;
+                s.matches_cwd = d.matches_ws;
+                self.conversations[i] = s;
+            }
+            self.conversation_count = defs.len;
+        } else {
+            self.conversation_count = 0;
+        }
+        self.conversations_fetched = true;
+        self.conversations_attempted = true;
+
+        var path_buf_a: [384]u8 = undefined;
+        var path_buf_b: [384]u8 = undefined;
+        var path_buf_c: [384]u8 = undefined;
+        var path_buf_d: [384]u8 = undefined;
+
+        switch (preset) {
+            .rich_conversation => {
+                self.pushChatEntry(
+                    .user_prompt,
+                    "Refactor the agent panel cards to neutral charcoal and fix tool call file links in @src/app/views/agent_panel.zig",
+                    "",
+                );
+                self.pushChatEntry(
+                    .thinking,
+                    "Checking `src/ui/cards.zig` and `src/app/views/agent_panel.zig` to map each tool call kind to semantic icons and verify `classifyToolEntry` strips the workspace root cleanly.",
+                    "Thought for 4s",
+                );
+                self.pushToolCallEntry(
+                    "read_file",
+                    "Inspect step row handler",
+                    joinDemoPath(&path_buf_a, ws, "src/app/views/agent_panel.zig:348"),
+                );
+                self.pushToolCallEntry(
+                    "grep_search",
+                    "Find hardcoded navy surface colors",
+                    joinDemoPath(&path_buf_b, ws, "src/ui"),
+                );
+                self.pushToolCallEntry(
+                    "view_file",
+                    "Review card tokens",
+                    joinDemoPath(&path_buf_c, ws, "src/ui/cards.zig:1"),
+                );
+                self.pushToolCallEntry(
+                    "edit_file",
+                    "Update card surface palette to charcoal",
+                    joinDemoPath(&path_buf_d, ws, "src/ui/cards.zig"),
+                );
+                self.pushChatEntry(.shell_command, "zig build test", "Run unit test suite");
+                self.attachShellCommandResult(
+                    "zig build test",
+                    "Run unit test suite",
+                    "Build Summary: 41/41 steps succeeded; all unit tests passed.",
+                    0,
+                );
+                self.pushChatEntry(
+                    .assistant_markdown,
+                    \\Updated tool step classification and harmonized the agent panel card surfaces to neutral charcoal.
+                    \\
+                    \\> [!TIP]
+                    \\> Click any **Read** or **Edited** step row above to open that file at its exact line, or click **Diff** on edited files.
+                    \\
+                    \\| Surface | Token | Hex / RGB |
+                    \\| :--- | :--- | :--- |
+                    \\| Canvas | `bg_canvas` | `rgb(18, 19, 20)` |
+                    \\| Panel | `bg_panel` | `rgb(25, 26, 27)` |
+                    \\| Card | `bg_card` | `rgb(34, 35, 37)` |
+                    \\
+                    \\```zig
+                    \\pub fn stepVerb(kind: ToolDisplayKind) []const u8 {
+                    \\    return switch (kind) {
+                    \\        .read => "Read",
+                    \\        .edit => "Edited",
+                    \\        .command => "Ran",
+                    \\        else => "Step",
+                    \\    };
+                    \\}
+                    \\```
+                    ,
+                    "",
+                );
+                self.setStatus("Demo · Ready");
+            },
+            .pending_question => {
+                self.pushChatEntry(
+                    .user_prompt,
+                    "Configure the rollout strategy and verification checks for the agent workbench update",
+                    "",
+                );
+                self.pushChatEntry(
+                    .thinking,
+                    "Reviewing build targets and verification options before applying the rollout configuration.",
+                    "Thought for 4s",
+                );
+                self.pushToolCallEntry(
+                    "read_file",
+                    "Inspect build targets",
+                    joinDemoPath(&path_buf_a, ws, "build.zig:1"),
+                );
+                self.pushChatEntry(.question_prompt, "The agent has a question for you", "");
+
+                var qg = PendingQuestionGroup{
+                    .active = true,
+                    .submitted = false,
+                    .step_index = 4,
+                    .question_count = 2,
+                };
+                qg.setTrajectoryId("demo-traj-002");
+
+                qg.questions[0].setQuestion("Which rollout mode should be used?");
+                qg.questions[0].is_multi_select = false;
+                qg.questions[0].option_count = 3;
+                qg.questions[0].options[0].setId("1");
+                qg.questions[0].options[0].setText("(Recommended) Incremental hot-reload with unit tests");
+                qg.questions[0].options[1].setId("2");
+                qg.questions[0].options[1].setText("Full clean rebuild with microbenchmarks");
+                qg.questions[0].options[2].setId("3");
+                qg.questions[0].options[2].setText("Dry-run plan only (no disk writes)");
+                qg.questions[0].selected_mask = 1;
+
+                qg.questions[1].setQuestion("Which verification checks should be enabled?");
+                qg.questions[1].is_multi_select = true;
+                qg.questions[1].option_count = 3;
+                qg.questions[1].options[0].setId("1");
+                qg.questions[1].options[0].setText("Two-phase layout determinism check");
+                qg.questions[1].options[1].setId("2");
+                qg.questions[1].options[1].setText("Hot-reload dlclose safety audit");
+                qg.questions[1].options[2].setId("3");
+                qg.questions[1].options[2].setText("Raster PNG visual snapshot diff");
+                qg.questions[1].selected_mask = 1;
+
+                self.pending_question = qg;
+                self.setStatus("Waiting for your response...");
+            },
+        }
+    }
+
     pub fn attachShellCommandResult(
         self: *AgySession,
         cmd_line: []const u8,
@@ -1223,7 +2165,7 @@ pub const AgySession = struct {
 
         // Pair with the most recent pending `.shell_command` entry (or create one if none exists)
         var target_idx: ?usize = null;
-        var i: usize = self.entry_count;
+        var i: usize = @min(self.entry_count, self.entries.len);
         while (i > 0) {
             i -= 1;
             const e = self.entries[i];
@@ -1264,7 +2206,8 @@ pub const AgySession = struct {
             if (m.len > 0) return m;
         }
         const def = self.default_model_buf[0..@min(@as(usize, self.default_model_len), self.default_model_buf.len)];
-        return if (def.len > 0) def else "MODEL_PLACEHOLDER_M418";
+        if (def.len > 0) return def;
+        return if (self.provider == .codex) "gpt-6.2-sol" else "MODEL_PLACEHOLDER_M418";
     }
 
     pub fn activeModelLabel(self: *const AgySession) []const u8 {
@@ -1287,7 +2230,7 @@ pub const AgySession = struct {
 
     pub fn cycleEffort(self: *AgySession) void {
         self.effort = self.effort.next();
-        if (self.model_count > 0) {
+        if (self.provider == .antigravity and self.model_count > 0) {
             self.selected_model_idx = (self.selected_model_idx + 1) % self.model_count;
         }
     }
@@ -1306,16 +2249,19 @@ pub const AgySession = struct {
 
     pub fn appendTranscript(self: *AgySession, text: []const u8) void {
         if (text.len == 0) return;
+        self.transcript_len = @min(self.transcript_len, self.transcript_buf.len);
         if (self.transcript_len + text.len > TranscriptCapacity) {
             const drop = @min(self.transcript_len, @max(TranscriptCapacity / 4, text.len));
             const remain = self.transcript_len - drop;
-            if (remain > 0) {
+            if (remain > 0 and self.transcript_buf.len >= drop + remain) {
                 std.mem.copyForwards(u8, self.transcript_buf[0..remain], self.transcript_buf[drop .. drop + remain]);
             }
             self.transcript_len = remain;
         }
         const avail = TranscriptCapacity - self.transcript_len;
         const n = @min(text.len, avail);
+        if (n == 0) return;
+        if (!self.ensureTranscriptCap(self.transcript_len + n)) return;
         @memcpy(self.transcript_buf[self.transcript_len .. self.transcript_len + n], text[0..n]);
         self.transcript_len += n;
     }
@@ -1324,7 +2270,15 @@ pub const AgySession = struct {
     // Hub Discovery (`language_server` / `agy --hub` / `~/.gemini/.../daemon/*.json`)
     // ========================================================================
 
+    pub const SpawnHubShellCmd =
+        "sh -c 'export PATH=\"$HOME/.local/bin:$PATH\"; " ++
+        "command -v agy >/dev/null 2>&1 && " ++
+        "SSH_TTY=/dev/pts/0 AGY_ENABLE_HUB=1 nohup agy --hub --hub-port=0 >/dev/null 2>&1 &' 2>/dev/null";
+
     pub fn ensureConnected(self: *AgySession) bool {
+        if (self.provider == .codex) {
+            return self.codex.ensureConnected(self);
+        }
         if (self.isProcessAlive()) return true;
 
         const now_ms: i64 = @intCast(platform.profiler.nowNs() / std.time.ns_per_ms);
@@ -1337,6 +2291,17 @@ pub const AgySession = struct {
         self.ls_port = 0;
         self.alt_port = 0;
         self.csrf_len = 0;
+
+        if (self.async_hub_managed) {
+            if (discoverRunningHubDaemonFiles(&self.ls_port, &self.alt_port, &self.csrf_buf, &self.csrf_len)) {
+                self.setStatus("Connected to Hub");
+                return true;
+            }
+            if (!self.hub_spawn_attempted) {
+                self.setStatus("Waiting for Antigravity Hub...");
+            }
+            return false;
+        }
 
         syncCliOAuthTokenIfNeeded();
 
@@ -1359,11 +2324,15 @@ pub const AgySession = struct {
 
         syncCliOAuthTokenIfNeeded();
 
-        const spawn_cmd =
-            "sh -c 'export PATH=\"$HOME/.local/bin:$PATH\"; " ++
-            "command -v agy >/dev/null 2>&1 && " ++
-            "SSH_TTY=/dev/pts/0 AGY_ENABLE_HUB=1 nohup agy --hub --hub-port=0 >/dev/null 2>&1 &' 2>/dev/null";
-        if (popen(spawn_cmd, "r")) |fp| {
+        if (comptime is_ios) {
+            if (spawnIosAgyHubIfNeeded()) {
+                self.active_poll_frames = @max(self.active_poll_frames, 240);
+                self.setStatus("Starting Antigravity Hub...");
+            }
+            return;
+        }
+
+        if (popen(SpawnHubShellCmd, "r")) |fp| {
             _ = pclose(fp);
             self.active_poll_frames = @max(self.active_poll_frames, 240);
             self.setStatus("Starting Antigravity Hub...");
@@ -1392,6 +2361,11 @@ pub const AgySession = struct {
         self.pushChatEntry(.error_banner, "Turn interrupted by user.", "");
         self.setStatus("Interrupted");
 
+        if (self.provider == .codex) {
+            self.codex.interruptTurn(self);
+            return;
+        }
+
         if (self.conv_id_len > 0 and self.ensureConnected()) {
             var body_buf: [160]u8 = undefined;
             const body = std.fmt.bufPrint(&body_buf, "{{\"cascadeId\":\"{s}\"}}", .{self.conversationId()}) catch return;
@@ -1401,7 +2375,8 @@ pub const AgySession = struct {
         }
     }
 
-    /// Resets the conversation so the next user prompt starts a fresh `cascadeId` via `/StartCascade`.
+    /// Resets the conversation so the next user prompt starts a fresh `cascadeId` via `/StartCascade`
+    /// (or fresh Codex thread via `thread/start`).
     pub fn resetConversation(self: *AgySession) void {
         if (self.is_running_turn) {
             self.interruptTurn();
@@ -1427,12 +2402,14 @@ pub const AgySession = struct {
         self.entry_count = 0;
         self.thinking_toggle = @splat(0);
         self.scroll_to_bottom_frames = 1;
+        if (self.provider == .codex) {
+            self.codex.resetConversation(self);
+            return;
+        }
         self.setStatus("Idle · New Session");
     }
 
-    /// Loads and resumes an existing Antigravity conversation by `cascadeId` (`UUID`):
-    /// - Sets `self.conv_id_buf` so subsequent user prompts continue the same conversation.
-    /// - Fetches `/GetCascadeTrajectory` over the local socket (with offline fallback to `~/.gemini/antigravity/brain/<id>`).
+    /// Loads and resumes an existing conversation by `cascadeId` / Codex thread ID.
     pub fn loadConversation(self: *AgySession, cascade_id: []const u8) bool {
         const trimmed_id = std.mem.trim(u8, cascade_id, " \t\r\n");
         if (trimmed_id.len == 0 or trimmed_id.len >= self.conv_id_buf.len) return false;
@@ -1471,6 +2448,16 @@ pub const AgySession = struct {
         self.scroll_to_bottom_frames = 2;
         self.active_poll_frames = 120;
         self.setStatus("Loading conversation...");
+
+        if (self.provider == .codex) {
+            if (self.codex.loadConversation(self, trimmed_id)) {
+                return true;
+            }
+            self.loading_conversation = false;
+            self.ui_generation +%= 1;
+            self.setStatus("Failed to load conversation");
+            return false;
+        }
 
         if (self.requestTrajectoryUpdateRpc()) {
             return true;
@@ -1567,6 +2554,9 @@ pub const AgySession = struct {
     /// Dispatches the user's selected option(s) / write-in response (or skip) for the active
     /// `CORTEX_STEP_TYPE_ASK_QUESTION` step via `/HandleCascadeUserInteraction`.
     pub fn submitQuestionResponse(self: *AgySession, skip_all: bool) bool {
+        if (self.provider == .codex) {
+            return self.codex.submitQuestionResponse(self, skip_all);
+        }
         if (!self.pending_question.active or self.conv_id_len == 0) return false;
         if (!self.ensureConnected()) return false;
 
@@ -1604,9 +2594,15 @@ pub const AgySession = struct {
     /// 3. Calls `/StartCascade` if `cascadeId` hasn't been created yet
     /// 4. Dispatches `/SendUserCascadeMessage` and begins streaming `/GetCascadeTrajectory`
     pub fn sendUserPrompt(self: *AgySession, content: []const u8) bool {
+        if (self.provider == .codex) {
+            return self.codex.sendUserPrompt(self, content);
+        }
         const trimmed = std.mem.trim(u8, content, " \t\r\n");
         const att_count = @min(@as(usize, self.pending_attachment_count), self.pending_attachments.len);
         if (trimmed.len == 0 and att_count == 0) return false;
+        if (trimmed.len > 0) {
+            self.recordPromptHistory(trimmed);
+        }
 
         if (!self.ensureConnected()) {
             self.pushChatEntry(.error_banner, "Could not find running Antigravity language_server hub.", "");
@@ -1659,22 +2655,47 @@ pub const AgySession = struct {
         return self.dispatchQueuedMessageRpc();
     }
 
-    fn startNewCascadeRpc(self: *AgySession) bool {
+    pub fn buildStartCascadePayload(self: *const AgySession, out: *std.ArrayList(u8), alloc: std.mem.Allocator) !void {
         var cwd_buf: [512]u8 = undefined;
-        const cwd_slice = if (getcwd(&cwd_buf, cwd_buf.len)) |cz|
+        const synced = self.syncedWorkspaceRoot();
+        const raw_cwd = if (synced.len > 0)
+            synced
+        else if (getcwd(&cwd_buf, cwd_buf.len)) |cz|
             std.mem.sliceTo(cz, 0)
         else
             "/tmp";
-        const file_scheme = if (cwd_slice.len > 0 and cwd_slice[0] != '/') "file:///" else "file://";
-        var body_buf: [768]u8 = undefined;
-        const body = std.fmt.bufPrint(
-            &body_buf,
-            "{{\"metadata\":{{\"ideName\":\"antigravity\",\"ideVersion\":\"2.24.0\",\"extensionName\":\"antigravity\",\"locale\":\"en\"}}," ++
-                "\"source\":\"CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT\"," ++
-                "\"workspaceUris\":[\"{s}{s}\"]}}",
-            .{ file_scheme, cwd_slice },
-        ) catch return false;
-        return self.beginRpcRequest(.start_cascade, "StartCascade", body);
+        const cwd_slice = if (comptime is_ios) blk: {
+            if (raw_cwd.len == 0 or std.mem.eql(u8, raw_cwd, ".") or std.mem.eql(u8, raw_cwd, "/")) {
+                break :blk iosDefaultWorkspaceRoot();
+            }
+            break :blk raw_cwd;
+        } else raw_cwd;
+
+        var raw_norm_buf: [1024]u8 = undefined;
+        const raw_norm = normalizeWorkspaceUriPathBuf(cwd_slice, &raw_norm_buf);
+        var canon_buf: [1024]u8 = undefined;
+        const canon_cwd = canonicalizeExistingPathBuf(raw_norm, &canon_buf);
+        const primary_cwd = if (canon_cwd.len > 0) canon_cwd else raw_norm;
+
+        try out.appendSlice(
+            alloc,
+            "{\"metadata\":{\"ideName\":\"antigravity\",\"ideVersion\":\"2.24.0\",\"extensionName\":\"antigravity\",\"locale\":\"en\"}," ++
+                "\"source\":\"CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT\",\"workspaceUris\":[\"",
+        );
+        try appendFileUriEncoded(out, alloc, primary_cwd);
+        if (raw_norm.len > 0 and !std.mem.eql(u8, primary_cwd, raw_norm)) {
+            try out.appendSlice(alloc, "\",\"");
+            try appendFileUriEncoded(out, alloc, raw_norm);
+        }
+        try out.appendSlice(alloc, "\"]}");
+    }
+
+    fn startNewCascadeRpc(self: *AgySession) bool {
+        var fba_buf: [2048]u8 = undefined;
+        var fba = std.heap.FixedBufferAllocator.init(&fba_buf);
+        var body: std.ArrayList(u8) = .empty;
+        self.buildStartCascadePayload(&body, fba.allocator()) catch return false;
+        return self.beginRpcRequest(.start_cascade, "StartCascade", body.items);
     }
 
     /// Formats the `/SendUserCascadeMessage` JSON payload including optional base64-encoded `"media"` attachments.
@@ -1684,6 +2705,19 @@ pub const AgySession = struct {
         attachments: []const ImageAttachment,
         out: *std.ArrayList(u8),
         alloc: std.mem.Allocator,
+    ) !void {
+        return self.buildSendUserMessagePayloadWithPlatform(msg, attachments, out, alloc, is_ios);
+    }
+
+    /// Formats `/SendUserCascadeMessage` with optional iOS userspace VM `runCommand` settings
+    /// (disables Linux namespace sandbox / PTY and routes `run_command` through `goRunner` + `/bin/sh`).
+    pub fn buildSendUserMessagePayloadWithPlatform(
+        self: *const AgySession,
+        msg: []const u8,
+        attachments: []const ImageAttachment,
+        out: *std.ArrayList(u8),
+        alloc: std.mem.Allocator,
+        ios_vm_mode: bool,
     ) !void {
         var prefix_buf: [256]u8 = undefined;
         const prefix = try std.fmt.bufPrint(
@@ -1728,12 +2762,19 @@ pub const AgySession = struct {
             }
         }
 
-        var suffix_buf: [320]u8 = undefined;
-        const suffix = try std.fmt.bufPrint(
-            &suffix_buf,
-            ",\"cascadeConfig\":{{\"plannerConfig\":{{\"requestedModel\":{{\"model\":\"{s}\"}},\"conversational\":{{}},\"toolConfig\":{{\"askQuestion\":{{\"enabled\":true}}}}}}}}}}",
-            .{self.activeModelEnum()},
-        );
+        var suffix_buf: [896]u8 = undefined;
+        const suffix = if (ios_vm_mode)
+            try std.fmt.bufPrint(
+                &suffix_buf,
+                ",\"cascadeConfig\":{{\"plannerConfig\":{{\"requestedModel\":{{\"model\":\"{s}\"}},\"conversational\":{{}},\"toolConfig\":{{\"askQuestion\":{{\"enabled\":true}},\"viewFile\":{{\"allowViewGitignore\":true}},\"runCommand\":{{\"enableTerminalSandbox\":false,\"enablePty\":false,\"enablePersistentMode\":false,\"enableIdeTerminalExecution\":false,\"forceGoTerminalExecution\":true,\"shellName\":\"sh\",\"shellPath\":\"/bin/sh\",\"autoCommandConfig\":{{\"autoExecutionPolicy\":\"CASCADE_COMMANDS_AUTO_EXECUTION_EAGER\"}}}}}}}}}}}}",
+                .{self.activeModelEnum()},
+            )
+        else
+            try std.fmt.bufPrint(
+                &suffix_buf,
+                ",\"cascadeConfig\":{{\"plannerConfig\":{{\"requestedModel\":{{\"model\":\"{s}\"}},\"conversational\":{{}},\"toolConfig\":{{\"askQuestion\":{{\"enabled\":true}},\"viewFile\":{{\"allowViewGitignore\":true}}}}}}}}}}",
+                .{self.activeModelEnum()},
+            );
         try out.appendSlice(alloc, suffix);
     }
 
@@ -1806,6 +2847,9 @@ pub const AgySession = struct {
     }
 
     pub fn pollWithHint(self: *AgySession, now_ms: i64, defer_heavy_parse: bool) bool {
+        if (self.provider == .codex) {
+            return self.codex.poll(self, now_ms);
+        }
         var any_changed = false;
 
         // 1. Drive active non-blocking HTTP RPC socket
@@ -1840,7 +2884,9 @@ pub const AgySession = struct {
                 if (self.eof_ready_ms == 0) self.eof_ready_ms = now_ms;
                 // If user is actively scrolling another pane right on this frame, defer trajectory parse
                 // to the next non-scroll frame (up to 160ms max) so trackpad scroll frames never stall.
-                if (self.active_rpc == .get_trajectory and defer_heavy_parse and now_ms - self.eof_ready_ms < 160) {
+                if ((self.active_rpc == .get_trajectory or self.active_rpc == .list_conversations or self.active_rpc == .search_conversations) and
+                    defer_heavy_parse and now_ms - self.eof_ready_ms < 160)
+                {
                     return false;
                 }
                 self.eof_ready_ms = 0;
@@ -1989,8 +3035,9 @@ pub const AgySession = struct {
                     } else {
                         _ = self.dispatchQueuedMessageRpc();
                     }
-                } else if (!self.conversations_fetched and !self.conversations_attempted) {
+                } else if (self.want_conversations_load and !self.conversations_fetched and !self.conversations_attempted) {
                     self.conversations_attempted = true;
+                    self.want_conversations_load = false;
                     _ = self.beginRpcRequest(.list_conversations, "GetAllCascadeTrajectories", "{}");
                 } else if (!self.is_running_turn and self.sock_fd < 0) {
                     self.active_poll_frames = 0;
@@ -1999,11 +3046,15 @@ pub const AgySession = struct {
                 return true;
             },
             .list_conversations => {
+                self.want_conversations_load = false;
                 _ = self.parseConversationsResponse(body_copy);
-                if (self.sock_fd < 0 and self.conversation_count < MaxConversations) {
+                if (self.sock_fd < 0 and self.conversation_count == 0) {
                     _ = self.beginRpcRequest(.search_conversations, "SearchConversations", "{}");
-                } else if (!self.is_running_turn and self.sock_fd < 0) {
-                    self.active_poll_frames = 0;
+                } else {
+                    self.conversations_fetched = true;
+                    if (!self.is_running_turn and self.sock_fd < 0) {
+                        self.active_poll_frames = 0;
+                    }
                 }
                 self.ui_generation +%= 1;
                 return true;
@@ -2218,6 +3269,7 @@ pub const AgySession = struct {
         }
 
         const count = @min(list.items.len, MaxConversations);
+        if (count > 0 and !self.ensureConversationsCap(count)) return false;
         for (0..count) |idx| {
             self.conversations[idx] = list.items[idx];
             if (self.conv_id_len > 0 and std.mem.eql(u8, list.items[idx].id(), self.conversationId())) {
@@ -2370,7 +3422,7 @@ pub const AgySession = struct {
 
         if (!parsed_steps_array or step_count == 0) return false;
         if (self.last_sent_media_len > 0 and self.entry_count > 0) {
-            var idx_rev: usize = self.entry_count;
+            var idx_rev: usize = @min(self.entry_count, self.entries.len);
             while (idx_rev > 0) {
                 idx_rev -= 1;
                 if (self.entries[idx_rev].kind == .user_prompt) {
@@ -2692,6 +3744,8 @@ pub const AgySession = struct {
 
                     var summary_buf: [128]u8 = undefined;
                     const summary = extractToolArgsSummary(args_json, &summary_buf);
+                    var target_buf: [256]u8 = undefined;
+                    const target_path = extractToolTargetFileFast(args_json, &target_buf);
 
                     if (std.mem.eql(u8, t_name, "run_command")) {
                         var cmd_buf: [512]u8 = undefined;
@@ -2700,12 +3754,13 @@ pub const AgySession = struct {
                         const aux = if (summary.len > 0) summary else cmd_line;
                         self.pushChatEntry(.shell_command, prim, aux);
                     } else {
-                        self.pushChatEntry(.tool_call, t_name, summary);
+                        self.pushToolCallEntry(t_name, summary, target_path);
                     }
 
+                    const badge_detail = if (summary.len > 0) summary else target_path;
                     var badge_buf: [128]u8 = undefined;
-                    const badge = if (summary.len > 0)
-                        std.fmt.bufPrint(&badge_buf, "{s}: {s}", .{ t_name, summary }) catch t_name
+                    const badge = if (badge_detail.len > 0)
+                        std.fmt.bufPrint(&badge_buf, "{s}: {s}", .{ t_name, badge_detail }) catch t_name
                     else
                         t_name;
                     self.setActiveTool(badge);
@@ -2919,20 +3974,31 @@ pub const AgySession = struct {
                             const t_name = getJsonString(tc_val.object, "name") orelse "tool";
                             var summary_buf: [128]u8 = undefined;
                             var summary: []const u8 = "";
+                            var target_buf: [256]u8 = undefined;
+                            var target_path: []const u8 = "";
                             var cmd_buf: [512]u8 = undefined;
                             var cmd_line: []const u8 = "";
                             if (tc_val.object.get("args")) |args_val| {
                                 if (args_val == .object) {
                                     summary = extractToolArgsSummaryFromObject(args_val.object, &summary_buf);
+                                    target_path = extractToolTargetFileFromObject(args_val.object, &target_buf);
                                     cmd_line = extractCommandLineFromObject(args_val.object, &cmd_buf);
+                                } else if (args_val == .string) {
+                                    summary = extractToolArgsSummary(args_val.string, &summary_buf);
+                                    target_path = extractToolTargetFileFast(args_val.string, &target_buf);
+                                    cmd_line = extractCommandLineFromArgsJson(args_val.string, &cmd_buf);
                                 }
+                            } else if (getJsonString(tc_val.object, "argumentsJson")) |args_str| {
+                                summary = extractToolArgsSummary(args_str, &summary_buf);
+                                target_path = extractToolTargetFileFast(args_str, &target_buf);
+                                cmd_line = extractCommandLineFromArgsJson(args_str, &cmd_buf);
                             }
                             if (std.mem.eql(u8, t_name, "run_command")) {
                                 const prim = if (cmd_line.len > 0) cmd_line else summary;
                                 const aux = if (summary.len > 0) summary else cmd_line;
                                 self.pushChatEntry(.shell_command, prim, aux);
                             } else {
-                                self.pushChatEntry(.tool_call, t_name, summary);
+                                self.pushToolCallEntry(t_name, summary, target_path);
                             }
                             parsed_any = true;
                         }
@@ -3188,7 +4254,7 @@ fn populateQuestionsFromToolArgsJson(group: *PendingQuestionGroup, args_json: []
     }
 }
 
-fn appendFixedSlice(buf: []u8, pos: *usize, slice: []const u8) void {
+pub fn appendFixedSlice(buf: []u8, pos: *usize, slice: []const u8) void {
     const avail = buf.len -| pos.*;
     const n = @min(avail, slice.len);
     if (n > 0) {
@@ -3289,7 +4355,102 @@ fn lookupOptionTextById(q_obj: std.json.ObjectMap, target_id: []const u8) ?[]con
     return null;
 }
 
-fn normalizeWorkspaceUriPath(raw_uri: []const u8) []const u8 {
+fn hexDigitVal(c: u8) ?u8 {
+    return switch (c) {
+        '0'...'9' => c - '0',
+        'a'...'f' => c - 'a' + 10,
+        'A'...'F' => c - 'A' + 10,
+        else => null,
+    };
+}
+
+/// Decodes `%XX` percent-encoded sequences in `input` into `out_buf`.
+pub fn decodeUriPercentBuf(input: []const u8, out_buf: []u8) []const u8 {
+    var i: usize = 0;
+    var out_len: usize = 0;
+    while (i < input.len and out_len < out_buf.len) {
+        if (input[i] == '%' and i + 2 < input.len) {
+            if (hexDigitVal(input[i + 1])) |hi| {
+                if (hexDigitVal(input[i + 2])) |lo| {
+                    out_buf[out_len] = (hi << 4) | lo;
+                    out_len += 1;
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out_buf[out_len] = input[i];
+        out_len += 1;
+        i += 1;
+    }
+    return out_buf[0..out_len];
+}
+
+/// Canonicalizes `raw_path` using `realpath` when the path exists on disk, copying the
+/// normalized result (without trailing slash) into `out_buf`.
+fn canonicalizeExistingPathBuf(raw_path: []const u8, out_buf: []u8) []const u8 {
+    var clean = std.mem.trim(u8, raw_path, " \t\r\n");
+    while (clean.len > 1 and clean[clean.len - 1] == '/') {
+        clean = clean[0 .. clean.len - 1];
+    }
+    var chosen: []const u8 = clean;
+    var real_buf: [4096]u8 = @splat(0);
+    if (clean.len > 0 and clean.len < 4096) {
+        var path_z: [4096:0]u8 = @splat(0);
+        @memcpy(path_z[0..clean.len], clean);
+        path_z[clean.len] = 0;
+        if (platform.fs_util.realpath(&path_z, &real_buf)) |rp| {
+            var resolved: []const u8 = std.mem.sliceTo(rp, 0);
+            while (resolved.len > 1 and resolved[resolved.len - 1] == '/') {
+                resolved = resolved[0 .. resolved.len - 1];
+            }
+            if (resolved.len > 0) chosen = resolved;
+        }
+    }
+    const n = @min(chosen.len, out_buf.len);
+    if (n > 0) @memcpy(out_buf[0..n], chosen[0..n]);
+    return out_buf[0..n];
+}
+
+/// Normalizes a `file://` URI or path into `out_buf` while percent-decoding `%XX`.
+pub fn normalizeWorkspaceUriPathBuf(raw_uri: []const u8, out_buf: []u8) []const u8 {
+    const stripped = normalizeWorkspaceUriPath(raw_uri);
+    var decoded = decodeUriPercentBuf(stripped, out_buf);
+    while (decoded.len > 1 and decoded[decoded.len - 1] == '/') {
+        decoded = decoded[0 .. decoded.len - 1];
+    }
+    return decoded;
+}
+
+/// Normalizes a `file://` URI, decodes percent-escapes, and canonicalizes symlinks into `out_buf`.
+fn normalizeAndCanonicalizeWorkspaceBuf(raw_uri: []const u8, out_buf: []u8) []const u8 {
+    var dec_buf: [1024]u8 = undefined;
+    const dec = normalizeWorkspaceUriPathBuf(raw_uri, &dec_buf);
+    return canonicalizeExistingPathBuf(dec, out_buf);
+}
+
+/// Appends a `file://` URI for `path`, percent-encoding reserved characters (spaces, `%`, quotes, etc.).
+pub fn appendFileUriEncoded(out: *std.ArrayList(u8), alloc: std.mem.Allocator, path: []const u8) !void {
+    const scheme = if (path.len > 0 and path[0] != '/') "file:///" else "file://";
+    try out.appendSlice(alloc, scheme);
+    const hex = "0123456789ABCDEF";
+    for (path) |c| {
+        const keep = (c >= 'A' and c <= 'Z') or
+            (c >= 'a' and c <= 'z') or
+            (c >= '0' and c <= '9') or
+            c == '/' or c == '-' or c == '.' or c == '_' or c == '~' or
+            c == ':' or c == '@' or c == '!' or c == '$' or c == '&' or
+            c == '\'' or c == '(' or c == ')' or c == '*' or c == '+' or
+            c == ',' or c == ';' or c == '=';
+        if (keep) {
+            try out.append(alloc, c);
+        } else {
+            try out.appendSlice(alloc, &.{ '%', hex[c >> 4], hex[c & 0x0F] });
+        }
+    }
+}
+
+pub fn normalizeWorkspaceUriPath(raw_uri: []const u8) []const u8 {
     var clean = std.mem.trim(u8, raw_uri, " \t\r\n");
     if (std.mem.startsWith(u8, clean, "file://")) {
         clean = clean["file://".len..];
@@ -3468,17 +4629,20 @@ pub fn parseListeningPortsFromSsOutput(ss_output: []const u8, target_pid: u32, o
 
 pub fn isPidAlive(pid: u32) bool {
     if (pid == 0) return false;
+    if (platform.linux_arm64_vm.isSyntheticPidAlive(pid)) return true;
     if (comptime builtin.os.tag == .linux) {
         var proc_buf: [64:0]u8 = @splat(0);
         const proc_slice = std.fmt.bufPrint(proc_buf[0..62], "/proc/{d}", .{pid}) catch return false;
         proc_buf[proc_slice.len] = 0;
         return platform.fs_util.pathExistsOnDisk(&proc_buf);
-    } else if (comptime !is_windows) {
+    } else if (comptime (!is_windows and !is_wasm)) {
         const posix_kill = struct {
             extern "c" fn kill(pid: c_int, sig: c_int) c_int;
         };
         if (pid > @as(u32, @intCast(std.math.maxInt(c_int)))) return false;
         return posix_kill.kill(@intCast(pid), 0) == 0;
+    } else if (comptime is_wasm) {
+        return false;
     } else {
         return true;
     }
@@ -3499,24 +4663,95 @@ fn tryDiscoverFromDaemonDir(
     const dirp = platform.fs_util.opendir(&dir_z) orelse return false;
     defer _ = platform.fs_util.closedir(dirp);
 
+    var best_mtime: i128 = std.math.minInt(i128);
+    var found_any = false;
+    var best_csrf_buf: [96]u8 = undefined;
+    var best_csrf_len: u8 = 0;
+
     while (platform.fs_util.readdir(dirp)) |ent| {
         const name = platform.fs_util.direntName(ent);
+        if (name.len == 0 or name[0] == '.') continue;
         if (!std.mem.endsWith(u8, name, ".json")) continue;
 
-        var file_path_buf: [512]u8 = undefined;
-        const file_path = std.fmt.bufPrint(&file_path_buf, "{s}/{s}", .{ dir_path, name }) catch continue;
+        var file_path_buf: [512:0]u8 = @splat(0);
+        const file_path = std.fmt.bufPrint(file_path_buf[0..511], "{s}/{s}", .{ dir_path, name }) catch continue;
+        file_path_buf[file_path.len] = 0;
+        const file_path_z: [*:0]const u8 = @ptrCast(file_path_buf[0..file_path.len :0]);
+
         const raw_bytes = readFileBytesAlloc(std.heap.c_allocator, file_path, 16 * 1024) orelse continue;
         defer std.heap.c_allocator.free(raw_bytes);
 
         var pid: u32 = 0;
         var http_port: u16 = 0;
         var https_port: u16 = 0;
-        if (parseHubDaemonJson(raw_bytes, &pid, &http_port, &https_port, out_csrf_buf, out_csrf_len)) {
-            if (pid == 0 or isPidAlive(pid)) {
+        var cand_csrf_buf: [96]u8 = undefined;
+        var cand_csrf_len: u8 = 0;
+        if (parseHubDaemonJson(raw_bytes, &pid, &http_port, &https_port, &cand_csrf_buf, &cand_csrf_len)) {
+            if (pid != 0 and !isPidAlive(pid)) {
+                _ = platform.fs_util.unlink(file_path_z);
+                continue;
+            }
+            const mtime = platform.fs_util.fileMtimeNs(file_path_z) orelse 0;
+            if (!found_any or mtime >= best_mtime) {
+                found_any = true;
+                best_mtime = mtime;
                 out_ls_port.* = http_port;
                 out_alt_port.* = https_port;
+                @memcpy(best_csrf_buf[0..cand_csrf_len], cand_csrf_buf[0..cand_csrf_len]);
+                best_csrf_len = cand_csrf_len;
+            }
+        }
+    }
+    if (found_any) {
+        @memcpy(out_csrf_buf[0..best_csrf_len], best_csrf_buf[0..best_csrf_len]);
+        out_csrf_len.* = best_csrf_len;
+        return true;
+    }
+    return false;
+}
+
+/// Fast, zero-subprocess hub discovery: inspects daemon JSON files in
+/// `~/.gemini/antigravity-cli/daemon` and `~/.gemini/antigravity/daemon` and checks `isPidAlive`.
+pub fn discoverRunningHubDaemonFiles(
+    out_ls_port: *u16,
+    out_alt_port: *u16,
+    out_csrf_buf: *[96]u8,
+    out_csrf_len: *u8,
+) bool {
+    out_ls_port.* = 0;
+    out_alt_port.* = 0;
+    out_csrf_len.* = 0;
+
+    const docs = platform.bundle.getDocumentsRoot();
+    const docs_clean = if (docs.len > 1 and docs[docs.len - 1] == '/') docs[0 .. docs.len - 1] else docs;
+    if (docs_clean.len > 0 and !std.mem.eql(u8, docs_clean, ".") and docs_clean.len < 420) {
+        var dir_buf: [512]u8 = undefined;
+        if (std.fmt.bufPrint(&dir_buf, "{s}/.gemini/antigravity-cli/daemon", .{docs_clean})) |cli_dir| {
+            if (tryDiscoverFromDaemonDir(cli_dir, out_ls_port, out_alt_port, out_csrf_buf, out_csrf_len)) {
                 return true;
             }
+        } else |_| {}
+        if (std.fmt.bufPrint(&dir_buf, "{s}/.gemini/antigravity/daemon", .{docs_clean})) |ide_dir| {
+            if (tryDiscoverFromDaemonDir(ide_dir, out_ls_port, out_alt_port, out_csrf_buf, out_csrf_len)) {
+                return true;
+            }
+        } else |_| {}
+    }
+
+    if (platform.fs_util.getenv("HOME") orelse platform.fs_util.getenv("USERPROFILE")) |home_z| {
+        const home = std.mem.sliceTo(home_z, 0);
+        if (home.len > 0 and home.len < 420) {
+            var dir_buf: [512]u8 = undefined;
+            if (std.fmt.bufPrint(&dir_buf, "{s}/.gemini/antigravity-cli/daemon", .{home})) |cli_dir| {
+                if (tryDiscoverFromDaemonDir(cli_dir, out_ls_port, out_alt_port, out_csrf_buf, out_csrf_len)) {
+                    return true;
+                }
+            } else |_| {}
+            if (std.fmt.bufPrint(&dir_buf, "{s}/.gemini/antigravity/daemon", .{home})) |ide_dir| {
+                if (tryDiscoverFromDaemonDir(ide_dir, out_ls_port, out_alt_port, out_csrf_buf, out_csrf_len)) {
+                    return true;
+                }
+            } else |_| {}
         }
     }
     return false;
@@ -3534,26 +4769,9 @@ pub fn discoverRunningHub(
     out_csrf_buf: *[96]u8,
     out_csrf_len: *u8,
 ) bool {
-    out_ls_port.* = 0;
-    out_alt_port.* = 0;
-    out_csrf_len.* = 0;
-
     // 1. Fast path: inspect daemon JSON files in `~/.gemini/antigravity-cli/daemon` and `~/.gemini/antigravity/daemon`
-    if (platform.fs_util.getenv("HOME") orelse platform.fs_util.getenv("USERPROFILE")) |home_z| {
-        const home = std.mem.sliceTo(home_z, 0);
-        if (home.len > 0 and home.len < 420) {
-            var dir_buf: [512]u8 = undefined;
-            if (std.fmt.bufPrint(&dir_buf, "{s}/.gemini/antigravity-cli/daemon", .{home})) |cli_dir| {
-                if (tryDiscoverFromDaemonDir(cli_dir, out_ls_port, out_alt_port, out_csrf_buf, out_csrf_len)) {
-                    return true;
-                }
-            } else |_| {}
-            if (std.fmt.bufPrint(&dir_buf, "{s}/.gemini/antigravity/daemon", .{home})) |ide_dir| {
-                if (tryDiscoverFromDaemonDir(ide_dir, out_ls_port, out_alt_port, out_csrf_buf, out_csrf_len)) {
-                    return true;
-                }
-            } else |_| {}
-        }
+    if (discoverRunningHubDaemonFiles(out_ls_port, out_alt_port, out_csrf_buf, out_csrf_len)) {
+        return true;
     }
 
     // 2. Process table scan (`ps` / PowerShell) for `--csrf_token`
@@ -3713,7 +4931,7 @@ pub fn syncCliOAuthTokenBetweenPaths(src_path: []const u8, dst_path: []const u8)
     _ = std.c.fclose(fp);
     if (written != src_bytes.len) return false;
 
-    if (comptime !is_windows) {
+    if (comptime (!is_windows and !is_wasm)) {
         _ = posix_net.chmod(&z_dst, 0o600);
     }
     return true;
@@ -3721,6 +4939,20 @@ pub fn syncCliOAuthTokenBetweenPaths(src_path: []const u8, dst_path: []const u8)
 
 pub fn syncCliOAuthTokenIfNeeded() void {
     if (comptime (builtin.is_test or is_windows)) return;
+    if (comptime is_ios) {
+        const docs = platform.bundle.getDocumentsRoot();
+        const docs_clean = if (docs.len > 1 and docs[docs.len - 1] == '/') docs[0 .. docs.len - 1] else docs;
+        if (docs_clean.len > 0 and docs_clean.len <= 400) {
+            var src_buf: [512]u8 = undefined;
+            var dst_buf: [512]u8 = undefined;
+            if (std.fmt.bufPrint(&src_buf, "{s}/.gemini/antigravity-cli/antigravity-oauth-token", .{docs_clean})) |src_p| {
+                if (std.fmt.bufPrint(&dst_buf, "{s}/.gemini/jetski-standalone-oauth-token", .{docs_clean})) |dst_p| {
+                    _ = syncCliOAuthTokenBetweenPaths(src_p, dst_p);
+                } else |_| {}
+            } else |_| {}
+        }
+        return;
+    }
     const home_c = std.c.getenv("HOME") orelse return;
     const home = std.mem.sliceTo(home_c, 0);
     if (home.len == 0 or home.len > 400) return;
@@ -3760,10 +4992,14 @@ pub fn doesConversationMatchWorkspace(
     raw_active_root: []const u8,
     raw_active_git: []const u8,
 ) bool {
-    const conv_ws = normalizeWorkspaceUriPath(raw_conv_ws);
-    const conv_git = normalizeWorkspaceUriPath(raw_conv_git);
-    const active_root = normalizeWorkspaceUriPath(raw_active_root);
-    const active_git = normalizeWorkspaceUriPath(raw_active_git);
+    var conv_ws_buf: [512]u8 = undefined;
+    var conv_git_buf: [512]u8 = undefined;
+    var active_root_buf: [512]u8 = undefined;
+    var active_git_buf: [512]u8 = undefined;
+    const conv_ws = normalizeAndCanonicalizeWorkspaceBuf(raw_conv_ws, &conv_ws_buf);
+    const conv_git = normalizeAndCanonicalizeWorkspaceBuf(raw_conv_git, &conv_git_buf);
+    const active_root = normalizeAndCanonicalizeWorkspaceBuf(raw_active_root, &active_root_buf);
+    const active_git = normalizeAndCanonicalizeWorkspaceBuf(raw_active_git, &active_git_buf);
 
     if (active_root.len == 0 or std.mem.eql(u8, active_root, ".")) return false;
 
@@ -4380,7 +5616,7 @@ fn extractUserPromptTextFast(
     return null;
 }
 
-fn readFileBytesAlloc(alloc: std.mem.Allocator, file_path: []const u8, max_bytes: usize) ?[]u8 {
+pub fn readFileBytesAlloc(alloc: std.mem.Allocator, file_path: []const u8, max_bytes: usize) ?[]u8 {
     const clean_path = normalizeWorkspaceUriPath(file_path);
     if (clean_path.len == 0 or clean_path.len >= 512) return null;
     var zpath: [512:0]u8 = @splat(0);
@@ -4593,6 +5829,242 @@ pub fn formatThinkingDurationLabel(raw_duration: []const u8, is_generating: bool
     return if (is_generating) "Thinking..." else "Thought";
 }
 
+pub fn formatCompactTokens(tokens: u64, buf: *[24]u8) []const u8 {
+    if (tokens == 0) return "";
+    if (tokens < 1000) {
+        return std.fmt.bufPrint(buf, "{d} tok", .{tokens}) catch "";
+    }
+    if (tokens < 999_950) {
+        const tenths = (tokens + 50) / 100;
+        return std.fmt.bufPrint(buf, "{d}.{d}k tok", .{ tenths / 10, tenths % 10 }) catch "";
+    }
+    const tenths_m = (tokens + 50_000) / 100_000;
+    return std.fmt.bufPrint(buf, "{d}.{d}M tok", .{ tenths_m / 10, tenths_m % 10 }) catch "";
+}
+
+fn looksLikeTargetPath(s: []const u8) bool {
+    if (s.len == 0 or std.mem.indexOfAny(u8, s, "\r\n") != null) return false;
+    if (std.mem.startsWith(u8, s, "file://") or std.mem.startsWith(u8, s, "/")) return true;
+    if (std.mem.indexOfScalar(u8, s, ' ') != null) return false;
+    return std.mem.indexOfScalar(u8, s, '/') != null or std.mem.indexOfScalar(u8, s, '.') != null;
+}
+
+fn nextUriByte(s: []const u8, idx: *usize) ?u8 {
+    if (idx.* >= s.len) return null;
+    if (s[idx.*] == '%' and idx.* + 2 < s.len) {
+        if (hexDigitVal(s[idx.* + 1])) |hi| {
+            if (hexDigitVal(s[idx.* + 2])) |lo| {
+                idx.* += 3;
+                return (hi << 4) | lo;
+            }
+        }
+    }
+    const b = s[idx.*];
+    idx.* += 1;
+    return b;
+}
+
+fn matchUriPrefixExactLen(path: []const u8, ws: []const u8) ?usize {
+    var pi: usize = 0;
+    var wi: usize = 0;
+    while (nextUriByte(ws, &wi)) |wb| {
+        const pb = nextUriByte(path, &pi) orelse return null;
+        if (pb != wb) return null;
+    }
+    return pi;
+}
+
+fn matchUriPrefixLen(path: []const u8, ws: []const u8) ?usize {
+    if (ws.len == 0) return null;
+    if (matchUriPrefixExactLen(path, ws)) |n| return n;
+    const priv = "/private";
+    if (std.mem.startsWith(u8, path, "/private/") and !std.mem.startsWith(u8, ws, "/private/")) {
+        if (matchUriPrefixExactLen(path[priv.len..], ws)) |n| return priv.len + n;
+    }
+    if (std.mem.startsWith(u8, ws, "/private/") and !std.mem.startsWith(u8, path, "/private/")) {
+        if (matchUriPrefixExactLen(path, ws[priv.len..])) |n| return n;
+    }
+    return null;
+}
+
+fn stripFileSchemeAndWorkspace(raw_path: []const u8, ws_root: []const u8) []const u8 {
+    var clean = std.mem.trim(u8, raw_path, " \t\r\n\"'");
+    if (std.mem.startsWith(u8, clean, "file://")) {
+        clean = clean["file://".len..];
+        if (clean.len >= 3 and clean[0] == '/' and std.ascii.isAlphabetic(clean[1]) and clean[2] == ':') {
+            clean = clean[1..];
+        }
+    }
+    var ws = std.mem.trim(u8, ws_root, " \t\r\n\"'");
+    if (std.mem.startsWith(u8, ws, "file://")) {
+        ws = ws["file://".len..];
+        if (ws.len >= 3 and ws[0] == '/' and std.ascii.isAlphabetic(ws[1]) and ws[2] == ':') {
+            ws = ws[1..];
+        }
+    }
+    while (ws.len > 1 and ws[ws.len - 1] == '/') {
+        ws = ws[0 .. ws.len - 1];
+    }
+    var matched_len: ?usize = matchUriPrefixLen(clean, ws);
+    if (matched_len == null and ws.len > 0) {
+        var ws_canon_buf: [512]u8 = undefined;
+        const ws_canon = normalizeAndCanonicalizeWorkspaceBuf(ws, &ws_canon_buf);
+        if (ws_canon.len > 0 and !std.mem.eql(u8, ws_canon, ws)) {
+            matched_len = matchUriPrefixLen(clean, ws_canon);
+        }
+    }
+    if (matched_len) |mlen| {
+        if (clean.len == mlen) {
+            return ".";
+        }
+        if (clean[mlen] == '/') {
+            var rem = clean[mlen + 1 ..];
+            while (std.mem.startsWith(u8, rem, "/")) {
+                rem = rem[1..];
+            }
+            return if (rem.len > 0) rem else ".";
+        }
+    }
+    return clean;
+}
+
+fn splitTrailingLineSuffix(path_with_line: []const u8) usize {
+    const search_start: usize = if (path_with_line.len >= 2 and std.ascii.isAlphabetic(path_with_line[0]) and path_with_line[1] == ':') 2 else 0;
+    const colon_idx = std.mem.lastIndexOfScalar(u8, path_with_line, ':') orelse return path_with_line.len;
+    if (colon_idx <= search_start) return path_with_line.len;
+    const after = path_with_line[colon_idx + 1 ..];
+    if (after.len == 0) return path_with_line.len;
+    for (after) |ch| {
+        if (!std.ascii.isDigit(ch)) return path_with_line.len;
+    }
+    return colon_idx;
+}
+
+fn joinDemoPath(out_buf: *[384]u8, ws_root: []const u8, rel_path: []const u8) []const u8 {
+    var ws = std.mem.trim(u8, ws_root, " \t\r\n");
+    while (ws.len > 1 and ws[ws.len - 1] == '/') {
+        ws = ws[0 .. ws.len - 1];
+    }
+    if (ws.len == 0) return rel_path;
+    return std.fmt.bufPrint(out_buf, "{s}/{s}", .{ ws, rel_path }) catch rel_path;
+}
+
+fn formatTargetPathWithLine(raw_path: []const u8, start_line_opt: ?i64, out_buf: *[256]u8) []const u8 {
+    if (raw_path.len == 0) return "";
+    if (start_line_opt) |sl| {
+        if (sl > 0) {
+            var line_buf: [24]u8 = undefined;
+            const line_suffix = std.fmt.bufPrint(&line_buf, ":{d}", .{sl}) catch "";
+            if (line_suffix.len > 0 and line_suffix.len < out_buf.len) {
+                const max_path = out_buf.len - line_suffix.len;
+                const p = raw_path[0..@min(raw_path.len, max_path)];
+                return std.fmt.bufPrint(out_buf, "{s}{s}", .{ p, line_suffix }) catch p;
+            }
+        }
+    }
+    const n = @min(raw_path.len, out_buf.len);
+    @memcpy(out_buf[0..n], raw_path[0..n]);
+    return out_buf[0..n];
+}
+
+pub fn extractToolTargetFileFast(args_json: []const u8, out_buf: *[256]u8) []const u8 {
+    if (args_json.len == 0) return "";
+    const keys = [_][]const u8{
+        "Path",
+        "TargetFile",
+        "AbsolutePath",
+        "SearchPath",
+        "DirectoryPath",
+    };
+    var w = JsonWalker{ .src = args_json };
+    if (!w.expectChar('{')) return "";
+    var best_prio: usize = keys.len + 1;
+    var raw_path_buf: [256]u8 = undefined;
+    var best_len: usize = 0;
+    var start_line: ?i64 = null;
+
+    while (true) {
+        w.skipWs();
+        if (w.pos >= w.src.len or w.src[w.pos] == '}') break;
+        if (w.src[w.pos] == ',') {
+            w.pos += 1;
+            continue;
+        }
+        var kbuf: [48]u8 = undefined;
+        const key = w.readStringFixed(&kbuf) orelse break;
+        if (!w.expectChar(':')) break;
+
+        if (std.mem.eql(u8, key, "StartLine")) {
+            if (w.readInt()) |ln| {
+                if (ln > 0) start_line = ln;
+            }
+            continue;
+        }
+
+        var matched_prio: ?usize = null;
+        for (keys, 0..) |k, prio| {
+            if (std.mem.eql(u8, key, k)) {
+                matched_prio = prio;
+                break;
+            }
+        }
+        if (matched_prio) |prio| {
+            if (prio < best_prio) {
+                var vbuf: [256]u8 = undefined;
+                if (w.readStringFixed(&vbuf)) |val| {
+                    const trimmed = std.mem.trim(u8, val, " \t\r\n\"");
+                    if (trimmed.len > 0) {
+                        const n = @min(trimmed.len, raw_path_buf.len);
+                        @memcpy(raw_path_buf[0..n], trimmed[0..n]);
+                        best_len = n;
+                        best_prio = prio;
+                    }
+                } else {
+                    if (!w.skipValue()) break;
+                }
+            } else {
+                if (!w.skipValue()) break;
+            }
+        } else {
+            if (!w.skipValue()) break;
+        }
+    }
+    if (best_len == 0) return "";
+    return formatTargetPathWithLine(raw_path_buf[0..best_len], start_line, out_buf);
+}
+
+fn extractToolTargetFileFromObject(obj: std.json.ObjectMap, out_buf: *[256]u8) []const u8 {
+    const keys = [_][]const u8{
+        "Path",
+        "TargetFile",
+        "AbsolutePath",
+        "SearchPath",
+        "DirectoryPath",
+    };
+    var start_line: ?i64 = null;
+    if (obj.get("StartLine")) |sl_val| {
+        switch (sl_val) {
+            .integer => |n| {
+                if (n > 0) start_line = n;
+            },
+            .string => |s| {
+                const parsed = std.fmt.parseInt(i64, std.mem.trim(u8, s, " \t\r\n"), 10) catch 0;
+                if (parsed > 0) start_line = parsed;
+            },
+            else => {},
+        }
+    }
+    for (keys) |k| {
+        if (getJsonString(obj, k)) |val| {
+            const trimmed = std.mem.trim(u8, val, " \t\r\n\"");
+            if (trimmed.len > 0) {
+                return formatTargetPathWithLine(trimmed, start_line, out_buf);
+            }
+        }
+    }
+    return "";
+}
+
 fn extractToolArgsSummaryFromObject(obj: std.json.ObjectMap, out_buf: *[128]u8) []const u8 {
     const keys = [_][]const u8{
         "toolSummary",
@@ -4601,6 +6073,7 @@ fn extractToolArgsSummaryFromObject(obj: std.json.ObjectMap, out_buf: *[128]u8) 
         "AbsolutePath",
         "TargetFile",
         "CommandLine",
+        "Query",
         "query",
         "SearchPath",
         "DirectoryPath",
@@ -4627,6 +6100,7 @@ fn extractToolArgsSummary(args_json: []const u8, out_buf: *[128]u8) []const u8 {
         "AbsolutePath",
         "TargetFile",
         "CommandLine",
+        "Query",
         "query",
         "SearchPath",
         "DirectoryPath",
@@ -4783,7 +6257,7 @@ pub fn cleanShellCommandOutput(raw: []const u8, parsed_exit_code_out: *?i16) []c
     return std.mem.trim(u8, body, " \t\r\n");
 }
 
-fn getJsonString(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
+pub fn getJsonString(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     const v = obj.get(key) orelse return null;
     return switch (v) {
         .string => |s| s,
@@ -4791,7 +6265,7 @@ fn getJsonString(obj: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     };
 }
 
-fn getJsonBool(obj: std.json.ObjectMap, key: []const u8) ?bool {
+pub fn getJsonBool(obj: std.json.ObjectMap, key: []const u8) ?bool {
     const v = obj.get(key) orelse return null;
     return switch (v) {
         .bool => |b| b,
@@ -4799,7 +6273,7 @@ fn getJsonBool(obj: std.json.ObjectMap, key: []const u8) ?bool {
     };
 }
 
-fn getJsonUint(obj: std.json.ObjectMap, key: []const u8) u64 {
+pub fn getJsonUint(obj: std.json.ObjectMap, key: []const u8) u64 {
     const v = obj.get(key) orelse return 0;
     return switch (v) {
         .integer => |n| if (n > 0) @intCast(n) else 0,
@@ -4838,7 +6312,7 @@ fn decodeChunkedAlloc(src: []const u8, out: *std.ArrayList(u8), alloc: std.mem.A
     }
 }
 
-fn appendJsonEscaped(list: *std.ArrayList(u8), allocator: std.mem.Allocator, text: []const u8) !void {
+pub fn appendJsonEscaped(list: *std.ArrayList(u8), allocator: std.mem.Allocator, text: []const u8) !void {
     for (text) |b| {
         switch (b) {
             '"' => try list.appendSlice(allocator, "\\\""),
@@ -5184,4 +6658,540 @@ test "AgySession: daemon hub_4400.json discovery, Linux ss -tlnp + binfmt_misc p
     try std.testing.expectEqual(@as(u32, 4), session.availableConversations()[0].step_count);
     try std.testing.expectEqualStrings("Listing Files in Directory", session.availableConversations()[1].title());
     try std.testing.expect(session.availableConversations()[1].matches_cwd);
+}
+
+test "AgySession: extractToolTargetFileFast, classifyToolEntry, prompt history, formatCompactTokens, and seedDemoShowcase" {
+    const alloc = std.testing.allocator;
+    const session = try alloc.create(AgySession);
+    defer alloc.destroy(session);
+    session.* = AgySession.init();
+    defer session.deinit();
+
+    session.syncWorkspaceRoot("/workspace/editor");
+
+    // 1. extractToolTargetFileFast ignores toolSummary and extracts Path/TargetFile/etc. + :StartLine
+    var path_buf: [256]u8 = undefined;
+    try std.testing.expectEqualStrings(
+        "/workspace/editor/src/ui/cards.zig:42",
+        extractToolTargetFileFast("{\"toolSummary\":\"Update theme colors\",\"StartLine\":42,\"Path\":\"/workspace/editor/src/ui/cards.zig\"}", &path_buf),
+    );
+    try std.testing.expectEqualStrings(
+        "/workspace/editor/src/app/state.zig:108",
+        extractToolTargetFileFast("{\"TargetFile\":\"/workspace/editor/src/app/state.zig\",\"StartLine\":\"108\",\"toolSummary\":\"Refactor prompt\"}", &path_buf),
+    );
+    try std.testing.expectEqualStrings(
+        "/workspace/editor/src/ui",
+        extractToolTargetFileFast("{\"SearchPath\":\"/workspace/editor/src/ui\",\"Query\":\"bg_card\"}", &path_buf),
+    );
+    try std.testing.expectEqualStrings(
+        "",
+        extractToolTargetFileFast("{\"toolSummary\":\"Only prose summary\",\"query\":\"zig 0.17\"}", &path_buf),
+    );
+
+    // 2. parsePlannerResponseFast populates detail alongside toolSummary aux
+    const traj_json =
+        \\{"status":"CASCADE_RUN_STATUS_IDLE","trajectory":{"steps":[
+        \\  {"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"userResponse":"Update cards"}},
+        \\  {"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE",
+        \\   "plannerResponse":{"toolCalls":[
+        \\     {"id":"t1","name":"view_file","argumentsJson":"{\"toolSummary\":\"Inspect card tokens\",\"Path\":\"file:///workspace/editor/src/ui/cards.zig\",\"StartLine\":19}"},
+        \\     {"id":"t2","name":"edit_file","argumentsJson":"{\"toolSummary\":\"Update theme colors\",\"TargetFile\":\"/workspace/editor/src/ui/cards.zig\"}"},
+        \\     {"id":"t3","name":"write_to_file","argumentsJson":"{\"Path\":\"/workspace/editor/src/ui/new_card.zig\"}"},
+        \\     {"id":"t4","name":"grep_search","argumentsJson":"{\"Query\":\"bg_panel\",\"SearchPath\":\"/workspace/editor/src/app\"}"},
+        \\     {"id":"t5","name":"search_web","argumentsJson":"{\"query\":\"skia rounded rect\"}"},
+        \\     {"id":"t6","name":"invoke_subagent","argumentsJson":"{\"toolSummary\":\"Verify build\"}"}
+        \\   ],"modifiedResponse":"Done."}}
+        \\]}}
+    ;
+    try std.testing.expect(session.parseTrajectoryResponse(traj_json));
+    const entries = session.chatEntries();
+    try std.testing.expectEqual(@as(usize, 8), entries.len);
+
+    var rel_buf: [256]u8 = undefined;
+    const info_read = session.classifyToolEntry(entries[1], &rel_buf);
+    try std.testing.expectEqual(ToolDisplayKind.read, info_read.kind);
+    try std.testing.expectEqualStrings("Read", info_read.verb);
+    try std.testing.expectEqualStrings("src/ui/cards.zig", info_read.primary);
+    try std.testing.expectEqualStrings("Inspect card tokens", info_read.secondary);
+    try std.testing.expectEqualStrings("src/ui/cards.zig:19", info_read.open_target);
+    try std.testing.expectEqualStrings("", info_read.diff_path);
+
+    const info_edit = session.classifyToolEntry(entries[2], &rel_buf);
+    try std.testing.expectEqual(ToolDisplayKind.edit, info_edit.kind);
+    try std.testing.expectEqualStrings("Edited", info_edit.verb);
+    try std.testing.expectEqualStrings("src/ui/cards.zig", info_edit.primary);
+    try std.testing.expectEqualStrings("Update theme colors", info_edit.secondary);
+    try std.testing.expectEqualStrings("src/ui/cards.zig", info_edit.open_target);
+    try std.testing.expectEqualStrings("src/ui/cards.zig", info_edit.diff_path);
+
+    const info_write = session.classifyToolEntry(entries[3], &rel_buf);
+    try std.testing.expectEqual(ToolDisplayKind.write, info_write.kind);
+    try std.testing.expectEqualStrings("Wrote", info_write.verb);
+    try std.testing.expectEqualStrings("src/ui/new_card.zig", info_write.primary);
+    try std.testing.expectEqualStrings("", info_write.secondary);
+    try std.testing.expectEqualStrings("src/ui/new_card.zig", info_write.diff_path);
+
+    const info_search = session.classifyToolEntry(entries[4], &rel_buf);
+    try std.testing.expectEqual(ToolDisplayKind.search, info_search.kind);
+    try std.testing.expectEqualStrings("Searched", info_search.verb);
+    try std.testing.expectEqualStrings("src/app", info_search.primary);
+    try std.testing.expectEqualStrings("bg_panel", info_search.secondary);
+
+    const info_web = session.classifyToolEntry(entries[5], &rel_buf);
+    try std.testing.expectEqual(ToolDisplayKind.web, info_web.kind);
+    try std.testing.expectEqualStrings("Web", info_web.verb);
+    try std.testing.expectEqualStrings("skia rounded rect", info_web.primary);
+    try std.testing.expectEqualStrings("", info_web.open_target);
+
+    const info_sub = session.classifyToolEntry(entries[6], &rel_buf);
+    try std.testing.expectEqual(ToolDisplayKind.subagent, info_sub.kind);
+    try std.testing.expectEqualStrings("Subagent", info_sub.verb);
+    try std.testing.expectEqualStrings("Verify build", info_sub.primary);
+
+    // 3. loadTranscriptJsonlFallback populates detail_start..detail_end
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    var tmp_abs_buf: [512]u8 = undefined;
+    const tmp_abs_len = try std.Io.Dir.realPathFile(tmp_dir.dir, std.testing.io, ".", &tmp_abs_buf);
+    const tmp_abs = tmp_abs_buf[0..tmp_abs_len];
+    const io = std.testing.io;
+    try tmp_dir.dir.createDirPath(io, ".gemini/antigravity/brain/demo-jsonl/.system_generated/logs");
+    const jsonl_content =
+        \\{"type":"USER_INPUT","content":"Check cards"}
+        \\{"type":"PLANNER_RESPONSE","thinking":"Scanning cards","thinking_duration":"3s","tool_calls":[{"name":"replace_file_content","args":{"toolSummary":"Fix contrast","TargetFile":"/workspace/editor/src/ui/cards.zig","StartLine":55}}],"content":"All set."}
+        \\
+    ;
+    try tmp_dir.dir.writeFile(io, .{
+        .sub_path = ".gemini/antigravity/brain/demo-jsonl/.system_generated/logs/transcript.jsonl",
+        .data = jsonl_content,
+    });
+    const prev_home_z = platform.fs_util.getenv("HOME");
+    var prev_home_buf: [512]u8 = undefined;
+    var has_prev_home = false;
+    var prev_home_len: usize = 0;
+    if (prev_home_z) |hz| {
+        const hs = std.mem.sliceTo(hz, 0);
+        prev_home_len = @min(hs.len, prev_home_buf.len);
+        @memcpy(prev_home_buf[0..prev_home_len], hs[0..prev_home_len]);
+        has_prev_home = true;
+    }
+    var tmp_home_z: [520:0]u8 = @splat(0);
+    @memcpy(tmp_home_z[0..tmp_abs.len], tmp_abs);
+    const EnvHelper = struct {
+        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+    };
+    _ = EnvHelper.setenv("HOME", &tmp_home_z, 1);
+    defer if (has_prev_home) {
+        var restore_z: [520:0]u8 = @splat(0);
+        @memcpy(restore_z[0..prev_home_len], prev_home_buf[0..prev_home_len]);
+        _ = EnvHelper.setenv("HOME", &restore_z, 1);
+    };
+    try std.testing.expect(session.loadTranscriptJsonlFallback("demo-jsonl"));
+    try std.testing.expectEqual(@as(usize, 4), session.chatEntries().len);
+    const jsonl_tool_info = session.classifyToolEntry(session.chatEntries()[2], &rel_buf);
+    try std.testing.expectEqual(ToolDisplayKind.edit, jsonl_tool_info.kind);
+    try std.testing.expectEqualStrings("src/ui/cards.zig", jsonl_tool_info.primary);
+    try std.testing.expectEqualStrings("src/ui/cards.zig:55", jsonl_tool_info.open_target);
+    try std.testing.expectEqualStrings("Fix contrast", jsonl_tool_info.secondary);
+
+    // 4. Prompt history deduplication, ordering, and 16-entry ring cap
+    session.prompt_history_count = 0;
+    _ = session.sendUserPrompt("first prompt");
+    _ = session.sendUserPrompt("first prompt");
+    try std.testing.expectEqual(@as(u8, 1), session.prompt_history_count);
+    for (0..20) |idx| {
+        var pbuf: [32]u8 = undefined;
+        const msg = try std.fmt.bufPrint(&pbuf, "prompt #{d}", .{idx});
+        session.recordPromptHistory(msg);
+    }
+    try std.testing.expectEqual(@as(u8, 16), session.prompt_history_count);
+    try std.testing.expectEqualStrings("prompt #19", session.promptHistoryAt(0).?);
+    try std.testing.expectEqualStrings("prompt #4", session.promptHistoryAt(15).?);
+    try std.testing.expect(session.promptHistoryAt(16) == null);
+
+    // 5. formatCompactTokens formatting
+    var tok_buf: [24]u8 = undefined;
+    try std.testing.expectEqualStrings("", formatCompactTokens(0, &tok_buf));
+    try std.testing.expectEqualStrings("850 tok", formatCompactTokens(850, &tok_buf));
+    try std.testing.expectEqualStrings("12.4k tok", formatCompactTokens(12400, &tok_buf));
+    try std.testing.expectEqualStrings("1.2M tok", formatCompactTokens(1_200_000, &tok_buf));
+    try std.testing.expectEqualStrings("1.0M tok", formatCompactTokens(999_950, &tok_buf));
+
+    // 6. seedDemoShowcase presets
+    session.seedDemoShowcase(.rich_conversation, "/workspace/editor");
+    try std.testing.expectEqual(@as(u64, 18420), session.usage.total_tokens);
+    try std.testing.expect(session.conversation_count >= 4);
+    try std.testing.expect(session.workspaceConversationCount() >= 1);
+    try std.testing.expect(session.chatEntries().len >= 7);
+    try std.testing.expect(!session.pending_question.active);
+    var saw_tip = false;
+    var saw_edit_step = false;
+    for (session.chatEntries()) |ce| {
+        if (ce.kind == .assistant_markdown and std.mem.indexOf(u8, session.entryText(ce), "> [!TIP]") != null) {
+            saw_tip = true;
+        }
+        if (ce.kind == .tool_call) {
+            const ci = session.classifyToolEntry(ce, &rel_buf);
+            if (ci.kind == .edit and std.mem.eql(u8, ci.diff_path, "src/ui/cards.zig")) {
+                saw_edit_step = true;
+            }
+        }
+    }
+    try std.testing.expect(saw_tip);
+    try std.testing.expect(saw_edit_step);
+
+    session.seedDemoShowcase(.pending_question, "/workspace/editor");
+    try std.testing.expectEqual(@as(u64, 18420), session.usage.total_tokens);
+    try std.testing.expect(session.pending_question.active);
+    try std.testing.expectEqual(@as(usize, 2), session.pending_question.question_count);
+    try std.testing.expect(!session.pending_question.questions[0].is_multi_select);
+    try std.testing.expect(session.pending_question.questions[0].isOptionSelected(0));
+    try std.testing.expect(session.pending_question.questions[1].is_multi_select);
+}
+
+/// Non-blocking background poller for Antigravity Hub discovery (`ps` / `lsof` / `agy --hub` spawn)
+/// so UI frames never block on child processes inside `Pass.input`.
+pub const HubDiscoveryPoller = struct {
+    pub const Request = struct {
+        allow_spawn_hub: bool = false,
+    };
+
+    pub const Result = struct {
+        found: bool = false,
+        spawned_hub: bool = false,
+        ls_port: u16 = 0,
+        alt_port: u16 = 0,
+        csrf_buf: [96]u8 = @splat(0),
+        csrf_len: u8 = 0,
+    };
+
+    task: platform.AsyncTask(Request, Result) = .{},
+    last_request_ms: i64 = 0,
+
+    fn worker(req: Request) Result {
+        var res = Result{};
+        syncCliOAuthTokenIfNeeded();
+        if (discoverRunningHub(&res.ls_port, &res.alt_port, &res.csrf_buf, &res.csrf_len)) {
+            res.found = true;
+            return res;
+        }
+        if (req.allow_spawn_hub and comptime !(builtin.is_test or is_windows)) {
+            if (comptime is_ios) {
+                if (spawnIosAgyHubIfNeeded()) {
+                    res.spawned_hub = true;
+                }
+            } else if (popen(AgySession.SpawnHubShellCmd, "r")) |fp| {
+                _ = pclose(fp);
+                res.spawned_hub = true;
+            }
+        }
+        return res;
+    }
+
+    pub fn isBusy(self: *const HubDiscoveryPoller) bool {
+        return self.task.isBusy();
+    }
+
+    pub fn canRequest(self: *const HubDiscoveryPoller, now_ms: i64, hub_spawn_attempted: bool) bool {
+        if (self.task.isBusy() or self.task.hasResult()) return false;
+        const retry_interval_ms: i64 = if (hub_spawn_attempted) 1500 else 5000;
+        if (self.last_request_ms != 0 and (now_ms - self.last_request_ms) < retry_interval_ms) {
+            return false;
+        }
+        return true;
+    }
+
+    pub fn request(self: *HubDiscoveryPoller, now_ms: i64, allow_spawn_hub: bool) bool {
+        if (!self.task.spawn(.{ .allow_spawn_hub = allow_spawn_hub }, worker)) {
+            return false;
+        }
+        self.last_request_ms = now_ms;
+        return true;
+    }
+
+    pub fn poll(self: *HubDiscoveryPoller) ?Result {
+        return self.task.poll();
+    }
+
+    pub fn deinit(self: *HubDiscoveryPoller) void {
+        self.task.deinit();
+        self.last_request_ms = 0;
+    }
+};
+
+test "agy_client: async_hub_managed session and HubDiscoveryPoller lifecycle" {
+    var session = AgySession.init();
+    defer session.deinit();
+    session.async_hub_managed = true;
+
+    // Without running daemon files and with empty isolated HOME, ensureConnected fails fast without blocking
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var tmp_buf: [512]u8 = undefined;
+    const tmp_len = try std.Io.Dir.realPathFile(tmp.dir, std.testing.io, ".", &tmp_buf);
+    const tmp_abs = tmp_buf[0..tmp_len];
+
+    var prev_home_buf: [512]u8 = undefined;
+    var prev_home_len: usize = 0;
+    var has_prev_home = false;
+    if (platform.fs_util.getenv("HOME")) |h_z| {
+        const hs = std.mem.sliceTo(h_z, 0);
+        if (hs.len > 0 and hs.len <= prev_home_buf.len) {
+            @memcpy(prev_home_buf[0..hs.len], hs);
+            prev_home_len = hs.len;
+            has_prev_home = true;
+        }
+    }
+    var tmp_home_z: [520:0]u8 = @splat(0);
+    @memcpy(tmp_home_z[0..tmp_abs.len], tmp_abs);
+    const EnvHelper = struct {
+        extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+    };
+    _ = EnvHelper.setenv("HOME", &tmp_home_z, 1);
+    defer if (has_prev_home) {
+        var restore_z: [520:0]u8 = @splat(0);
+        @memcpy(restore_z[0..prev_home_len], prev_home_buf[0..prev_home_len]);
+        _ = EnvHelper.setenv("HOME", &restore_z, 1);
+    };
+
+    try std.testing.expect(!session.isProcessAlive());
+    try std.testing.expect(session.async_hub_managed);
+    try std.testing.expect(!session.ensureConnected());
+
+    var poller = HubDiscoveryPoller{};
+    defer poller.deinit();
+    try std.testing.expect(!poller.isBusy());
+    try std.testing.expect(poller.canRequest(10_000, false));
+    try std.testing.expect(poller.poll() == null);
+
+    // Wait for background task or clean shutdown via deinit
+    if (poller.request(10_000, false)) {
+        try std.testing.expect(!poller.canRequest(10_100, false));
+        _ = poller.task.wait();
+    }
+}
+
+test "agy_client: AgySession compact size and lazy heap buffer lifecycle" {
+    try std.testing.expect(@sizeOf(AgySession) <= 64 * 1024);
+
+    var session: AgySession = undefined;
+    session.initInPlace(.antigravity);
+    defer session.deinit();
+
+    // Fresh session allocates zero heap buffers for transcript, entries, conversations, or prompt history
+    try std.testing.expectEqual(@as(usize, 0), session.transcript_buf.len);
+    try std.testing.expectEqual(@as(usize, 0), session.entries.len);
+    try std.testing.expectEqual(@as(usize, 0), session.conversations.len);
+    try std.testing.expectEqual(@as(usize, 0), session.prompt_history.len);
+    try std.testing.expectEqualStrings("", session.transcript());
+    try std.testing.expectEqual(@as(usize, 0), session.chatEntries().len);
+
+    // Writing lazily allocates only what is needed and deinit frees back to empty slices
+    session.pushChatEntry(.user_prompt, "hello lazy heap", "aux");
+    try std.testing.expect(session.transcript_buf.len > 0);
+    try std.testing.expect(session.entries.len > 0);
+    try std.testing.expectEqual(@as(usize, 1), session.chatEntries().len);
+    try std.testing.expectEqualStrings("hello lazy heap", session.entryText(session.chatEntries()[0]));
+
+    session.recordPromptHistory("test prompt");
+    try std.testing.expect(session.prompt_history.len == MaxPromptHistory);
+    try std.testing.expectEqualStrings("test prompt", session.promptHistoryAt(0).?);
+
+    session.deinit();
+    try std.testing.expectEqual(@as(usize, 0), session.transcript_buf.len);
+    try std.testing.expectEqual(@as(usize, 0), session.entries.len);
+    try std.testing.expectEqual(@as(usize, 0), session.conversations.len);
+    try std.testing.expectEqual(@as(usize, 0), session.prompt_history.len);
+}
+
+test "agy_client: DocumentsRoot daemon discovery recognizes synthetic VM PID" {
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    var abs_buf: [512]u8 = undefined;
+    const abs_len = try std.Io.Dir.realPathFile(tmp_dir.dir, std.testing.io, ".", &abs_buf);
+    const tmp_path = abs_buf[0..abs_len];
+
+    var prev_docs_buf: [512]u8 = undefined;
+    const prev_docs_s = platform.bundle.getDocumentsRoot();
+    const prev_docs_len = @min(prev_docs_s.len, prev_docs_buf.len);
+    @memcpy(prev_docs_buf[0..prev_docs_len], prev_docs_s[0..prev_docs_len]);
+    platform.bundle.setDocumentsRoot(tmp_path);
+    defer platform.bundle.setDocumentsRoot(prev_docs_buf[0..prev_docs_len]);
+
+    const syn_pid = platform.linux_syscalls.allocGlobalSyntheticPid();
+    defer platform.linux_syscalls.releaseGlobalSyntheticPid(syn_pid);
+    try std.testing.expect(isPidAlive(syn_pid));
+
+    try std.testing.expect(platform.fs_util.mkdirRecursiveInDir(tmp_path, ".gemini/antigravity-cli/daemon"));
+    var dbuf: [1024]u8 = undefined;
+    const dz = try platform.bundle.bufPrintZ(&dbuf, "{s}/.gemini/antigravity-cli/daemon/hub_test.json", .{tmp_path});
+    var jbuf: [256]u8 = undefined;
+    const json_payload = try std.fmt.bufPrint(
+        &jbuf,
+        "{{\"pid\":{d},\"httpPort\":44221,\"httpsPort\":44222,\"csrfToken\":\"ios_csrf_tok\"}}",
+        .{syn_pid},
+    );
+    try std.testing.expect(platform.fs_util.writeRawFileZ(dz.ptr, json_payload));
+
+    var ls_port: u16 = 0;
+    var alt_port: u16 = 0;
+    var csrf_buf: [96]u8 = @splat(0);
+    var csrf_len: u8 = 0;
+    try std.testing.expect(discoverRunningHubDaemonFiles(&ls_port, &alt_port, &csrf_buf, &csrf_len));
+    try std.testing.expectEqual(@as(u16, 44221), ls_port);
+    try std.testing.expectEqualStrings("ios_csrf_tok", csrf_buf[0..csrf_len]);
+}
+
+test "AgySession: iOS VM SendUserCascadeMessage disables sandbox/PTY and enables goRunner + eager execution" {
+    const alloc = std.testing.allocator;
+    const session = try alloc.create(AgySession);
+    defer alloc.destroy(session);
+    session.* = AgySession.init();
+    defer session.deinit();
+
+    _ = session.loadConversation("ios-run-cmd-conv");
+
+    var ios_payload: std.ArrayList(u8) = .empty;
+    defer ios_payload.deinit(alloc);
+    try session.buildSendUserMessagePayloadWithPlatform("list some files here", &.{}, &ios_payload, alloc, true);
+
+    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, ios_payload.items, .{});
+    defer parsed.deinit();
+
+    const root = parsed.value.object;
+    const cascade_cfg = root.get("cascadeConfig").?.object;
+    const planner_cfg = cascade_cfg.get("plannerConfig").?.object;
+    const tool_cfg = planner_cfg.get("toolConfig").?.object;
+    try std.testing.expect(tool_cfg.get("askQuestion").?.object.get("enabled").?.bool);
+
+    const run_cmd = tool_cfg.get("runCommand").?.object;
+    try std.testing.expectEqual(false, run_cmd.get("enableTerminalSandbox").?.bool);
+    try std.testing.expectEqual(false, run_cmd.get("enablePty").?.bool);
+    try std.testing.expectEqual(false, run_cmd.get("enablePersistentMode").?.bool);
+    try std.testing.expectEqual(false, run_cmd.get("enableIdeTerminalExecution").?.bool);
+    try std.testing.expectEqual(true, run_cmd.get("forceGoTerminalExecution").?.bool);
+    try std.testing.expectEqualStrings("sh", run_cmd.get("shellName").?.string);
+    try std.testing.expectEqualStrings("/bin/sh", run_cmd.get("shellPath").?.string);
+    const auto_cmd = run_cmd.get("autoCommandConfig").?.object;
+    try std.testing.expectEqualStrings("CASCADE_COMMANDS_AUTO_EXECUTION_EAGER", auto_cmd.get("autoExecutionPolicy").?.string);
+
+    var desktop_payload: std.ArrayList(u8) = .empty;
+    defer desktop_payload.deinit(alloc);
+    try session.buildSendUserMessagePayloadWithPlatform("list some files here", &.{}, &desktop_payload, alloc, false);
+    var parsed_desktop = try std.json.parseFromSlice(std.json.Value, alloc, desktop_payload.items, .{});
+    defer parsed_desktop.deinit();
+    try std.testing.expect(parsed_desktop.value.object.get("cascadeConfig").?.object.get("plannerConfig").?.object.get("toolConfig").?.object.get("runCommand") == null);
+}
+
+test "AgySession: tryDiscoverFromDaemonDir skips dotfiles, unlinks stale PIDs, and picks newest live file" {
+    if (comptime builtin.os.tag == .windows or builtin.cpu.arch.isWasm()) return;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [512]u8 = undefined;
+    const root_len = try std.Io.Dir.realPathFile(tmp.dir, std.testing.io, ".", &root_buf);
+    const root_abs = root_buf[0..root_len];
+
+    var hidden_z: [600:0]u8 = @splat(0);
+    const hidden_s = try std.fmt.bufPrintSentinel(&hidden_z, "{s}/.hub_hidden.json", .{root_abs}, 0);
+    var dead_z: [600:0]u8 = @splat(0);
+    const dead_s = try std.fmt.bufPrintSentinel(&dead_z, "{s}/hub_dead.json", .{root_abs}, 0);
+    var old_z: [600:0]u8 = @splat(0);
+    const old_s = try std.fmt.bufPrintSentinel(&old_z, "{s}/hub_old.json", .{root_abs}, 0);
+    var new_z: [600:0]u8 = @splat(0);
+    const new_s = try std.fmt.bufPrintSentinel(&new_z, "{s}/hub_new.json", .{root_abs}, 0);
+
+    const live_pid: u32 = @intCast(std.c.getpid());
+    try std.testing.expect(platform.fs_util.writeRawFileZ(hidden_s.ptr, "{\"pid\":0,\"httpPort\":41111,\"csrfToken\":\"hidden\"}"));
+    try std.testing.expect(platform.fs_util.writeRawFileZ(dead_s.ptr, "{\"pid\":99999999,\"httpPort\":42222,\"csrfToken\":\"dead\"}"));
+
+    var jbuf: [256]u8 = undefined;
+    const old_json = try std.fmt.bufPrint(&jbuf, "{{\"pid\":{d},\"httpPort\":44111,\"csrfToken\":\"old_tok\"}}", .{live_pid});
+    try std.testing.expect(platform.fs_util.writeRawFileZ(old_s.ptr, old_json));
+
+    _ = std.c.nanosleep(&.{ .sec = 0, .nsec = 25_000_000 }, null);
+
+    const new_json = try std.fmt.bufPrint(&jbuf, "{{\"pid\":{d},\"httpPort\":44333,\"csrfToken\":\"new_tok\"}}", .{live_pid});
+    try std.testing.expect(platform.fs_util.writeRawFileZ(new_s.ptr, new_json));
+
+    var ls_port: u16 = 0;
+    var alt_port: u16 = 0;
+    var csrf_buf: [96]u8 = @splat(0);
+    var csrf_len: u8 = 0;
+    try std.testing.expect(tryDiscoverFromDaemonDir(root_abs, &ls_port, &alt_port, &csrf_buf, &csrf_len));
+    try std.testing.expectEqual(@as(u16, 44333), ls_port);
+    try std.testing.expectEqualStrings("new_tok", csrf_buf[0..csrf_len]);
+    try std.testing.expect(!platform.fs_util.pathExistsOnDisk(dead_s.ptr));
+    try std.testing.expect(platform.fs_util.pathExistsOnDisk(hidden_s.ptr));
+}
+
+test "AgySession: buildStartCascadePayload encodes spaces and canonicalizes symlinks, viewFile allows gitignore, and workspace matching decodes %20" {
+    const alloc = std.testing.allocator;
+    const session = try alloc.create(AgySession);
+    defer alloc.destroy(session);
+    session.* = AgySession.init();
+    defer session.deinit();
+
+    // 1. Space percent-encoding + symlink + raw/canonical emission in StartCascade
+    if (comptime builtin.os.tag != .windows and !builtin.cpu.arch.isWasm()) {
+        var tmp_dir = std.testing.tmpDir(.{});
+        defer tmp_dir.cleanup();
+        var root_buf: [512]u8 = undefined;
+        const root_len = try std.Io.Dir.realPathFile(tmp_dir.dir, std.testing.io, ".", &root_buf);
+        const root_abs = root_buf[0..root_len];
+
+        var real_proj_z: [600:0]u8 = @splat(0);
+        var link_proj_z: [600:0]u8 = @splat(0);
+        const real_s = try std.fmt.bufPrintSentinel(&real_proj_z, "{s}/real proj", .{root_abs}, 0);
+        const link_s = try std.fmt.bufPrintSentinel(&link_proj_z, "{s}/link proj", .{root_abs}, 0);
+        _ = platform.fs_util.mkdir(real_s.ptr, 0o755);
+        try std.testing.expectEqual(@as(c_int, 0), std.c.symlink(real_s.ptr, link_s.ptr));
+
+        // Write pre-canonicalized path directly or pass link via buildStartCascadePayload
+        const n = @min(link_s.len, session.synced_workspace_buf.len);
+        @memcpy(session.synced_workspace_buf[0..n], link_s[0..n]);
+        session.synced_workspace_len = @intCast(n);
+
+        var sc_payload: std.ArrayList(u8) = .empty;
+        defer sc_payload.deinit(alloc);
+        try session.buildStartCascadePayload(&sc_payload, alloc);
+        try std.testing.expect(std.mem.indexOf(u8, sc_payload.items, "real%20proj") != null);
+        try std.testing.expect(std.mem.indexOf(u8, sc_payload.items, "link%20proj") != null);
+        var sc_parsed = try std.json.parseFromSlice(std.json.Value, alloc, sc_payload.items, .{});
+        defer sc_parsed.deinit();
+        const ws_uris = sc_parsed.value.object.get("workspaceUris").?.array;
+        try std.testing.expectEqual(@as(usize, 2), ws_uris.items.len);
+        try std.testing.expect(std.mem.indexOf(u8, ws_uris.items[0].string, "%20") != null);
+
+        var link_uri_buf: [700]u8 = undefined;
+        const link_uri = try std.fmt.bufPrint(&link_uri_buf, "file://{s}/link%20proj", .{root_abs});
+        try std.testing.expect(doesConversationMatchWorkspace(link_uri, "", real_s, ""));
+    }
+
+    // 2. viewFile.allowViewGitignore present on both platforms, desktop keeps runCommand == null
+    _ = session.loadConversation("view-file-test-conv");
+    var desktop_payload: std.ArrayList(u8) = .empty;
+    defer desktop_payload.deinit(alloc);
+    try session.buildSendUserMessagePayloadWithPlatform("read file", &.{}, &desktop_payload, alloc, false);
+    var parsed_desktop = try std.json.parseFromSlice(std.json.Value, alloc, desktop_payload.items, .{});
+    defer parsed_desktop.deinit();
+    const d_tool_cfg = parsed_desktop.value.object.get("cascadeConfig").?.object.get("plannerConfig").?.object.get("toolConfig").?.object;
+    try std.testing.expect(d_tool_cfg.get("viewFile").?.object.get("allowViewGitignore").?.bool);
+    try std.testing.expect(d_tool_cfg.get("runCommand") == null);
+
+    // 3. %20 workspace matching and /private prefix stripping
+    try std.testing.expect(doesConversationMatchWorkspace(
+        "file:///tmp/my%20ws",
+        "",
+        "/tmp/my ws",
+        "",
+    ));
+    try std.testing.expectEqualStrings(
+        "src/main.py",
+        stripFileSchemeAndWorkspace("file:///private/var/mobile/ECE%20585/src/main.py", "/var/mobile/ECE 585"),
+    );
+}
+
+test {
+    _ = codex_client;
 }

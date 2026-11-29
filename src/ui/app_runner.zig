@@ -9,8 +9,8 @@ const PlatformContext = platform.PlatformContext;
 const Context = root.Context;
 
 pub const FontSizes = struct {
-    h1: f32 = 21.0,
-    h2: f32 = 17.0,
+    h1: f32 = 22.0,
+    h2: f32 = 17.5,
     h3: f32 = 14.5,
     title: f32 = 15.0,
     body: f32 = 13.5,
@@ -18,24 +18,33 @@ pub const FontSizes = struct {
     code: f32 = 13.0,
 };
 
-/// Manages standard Sans, Bold, and Monospace typefaces + pre-configured subpixel anti-aliased `skia.Font`s
-/// and a shared anti-aliased `skia.Paint`.
+/// Manages standard Sans, Bold, Italic, Bold-Italic, and Monospace typefaces + pre-configured
+/// subpixel anti-aliased `skia.Font`s and a shared anti-aliased `skia.Paint`.
 pub const FontSet = struct {
     paint: skia.Paint,
     typeface_sans: ?skia.Typeface = null,
     typeface_bold: ?skia.Typeface = null,
+    typeface_italic: ?skia.Typeface = null,
+    typeface_bold_italic: ?skia.Typeface = null,
     typeface_mono: ?skia.Typeface = null,
     h1: skia.Font,
     h2: skia.Font,
     h3: skia.Font,
     title: skia.Font,
     body: skia.Font,
+    body_bold: skia.Font,
+    body_italic: skia.Font,
+    body_bold_italic: skia.Font,
     mono: skia.Font,
     code: skia.Font,
 
     fn matchFirstFamily(font_mgr: skia.FontMgr, families: []const [:0]const u8, weight: i32) ?skia.Typeface {
+        return matchFirstFamilySlant(font_mgr, families, weight, .upright);
+    }
+
+    fn matchFirstFamilySlant(font_mgr: skia.FontMgr, families: []const [:0]const u8, weight: i32, slant: skia.FontSlant) ?skia.Typeface {
         for (families) |fam| {
-            if (font_mgr.matchFamilyStyle(fam, weight, 5, .upright) catch null) |tf| {
+            if (font_mgr.matchFamilyStyle(fam, weight, 5, slant) catch null) |tf| {
                 return tf;
             }
         }
@@ -54,23 +63,26 @@ pub const FontSet = struct {
     pub fn init(ctx: *const PlatformContext, sizes: FontSizes) FontSet {
         var tf_sans: ?skia.Typeface = null;
         var tf_bold: ?skia.Typeface = null;
+        var tf_italic: ?skia.Typeface = null;
+        var tf_bold_italic: ?skia.Typeface = null;
         var tf_mono: ?skia.Typeface = null;
 
         const os_tag = @import("builtin").os.tag;
         const sans_families = if (comptime os_tag == .windows)
             &[_][:0]const u8{ "Segoe UI", "Arial", "Helvetica Neue" }
         else if (comptime os_tag == .linux)
-            &[_][:0]const u8{ "Ubuntu", "Noto Sans", "DejaVu Sans", "Liberation Sans", "Cantarell", "Arial" }
+            &[_][:0]const u8{ "Roboto", "Ubuntu", "Noto Sans", "DejaVu Sans", "Liberation Sans", "Cantarell", "Arial", "sans-serif" }
         else
             &[_][:0]const u8{ "Helvetica Neue", "Segoe UI", "Arial" };
         const mono_families = if (comptime os_tag == .windows)
             &[_][:0]const u8{ "Cascadia Mono", "Consolas", "Courier New", "Menlo" }
         else if (comptime os_tag == .linux)
-            &[_][:0]const u8{ "JetBrains Mono", "Ubuntu Mono", "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "monospace" }
+            &[_][:0]const u8{ "Droid Sans Mono", "JetBrains Mono", "Ubuntu Mono", "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "monospace" }
         else
             &[_][:0]const u8{ "Menlo", "SF Mono", "Monaco", "Consolas" };
 
         const linux_sans_files = [_][:0]const u8{
+            "/system/fonts/Roboto-Regular.ttf",
             "/usr/share/fonts/TTF/DejaVuSans.ttf",
             "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -78,13 +90,31 @@ pub const FontSet = struct {
             "/usr/share/fonts/noto/NotoSans-Regular.ttf",
         };
         const linux_bold_files = [_][:0]const u8{
+            "/system/fonts/Roboto-Bold.ttf",
             "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             "/usr/share/fonts/noto/NotoSans-Bold.ttf",
         };
+        const linux_italic_files = [_][:0]const u8{
+            "/system/fonts/Roboto-Italic.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Oblique.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-Italic.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
+            "/usr/share/fonts/noto/NotoSans-Italic.ttf",
+        };
+        const linux_bold_italic_files = [_][:0]const u8{
+            "/system/fonts/Roboto-BoldItalic.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-BoldOblique.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-BoldItalic.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf",
+            "/usr/share/fonts/noto/NotoSans-BoldItalic.ttf",
+        };
         const linux_mono_files = [_][:0]const u8{
+            "/system/fonts/DroidSansMono.ttf",
             "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
             "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
@@ -97,7 +127,11 @@ pub const FontSet = struct {
             tf_sans = matchFirstFamily(font_mgr, sans_families, 400) orelse
                 if (comptime os_tag == .linux) matchFirstFile(font_mgr, &linux_sans_files) else null;
             tf_bold = matchFirstFamily(font_mgr, sans_families, 700) orelse
-                (if (comptime os_tag == .linux) matchFirstFile(font_mgr, &linux_bold_files) else null) orelse tf_sans;
+                if (comptime os_tag == .linux) matchFirstFile(font_mgr, &linux_bold_files) else null;
+            tf_italic = matchFirstFamilySlant(font_mgr, sans_families, 400, .italic) orelse
+                if (comptime os_tag == .linux) matchFirstFile(font_mgr, &linux_italic_files) else null;
+            tf_bold_italic = matchFirstFamilySlant(font_mgr, sans_families, 700, .italic) orelse
+                if (comptime os_tag == .linux) matchFirstFile(font_mgr, &linux_bold_italic_files) else null;
             tf_mono = matchFirstFamily(font_mgr, mono_families, 400) orelse
                 if (comptime os_tag == .linux) matchFirstFile(font_mgr, &linux_mono_files) else null;
         } else if (skia.FontMgr.initDefault() catch null) |owned_mgr| {
@@ -105,7 +139,11 @@ pub const FontSet = struct {
             tf_sans = matchFirstFamily(owned_mgr, sans_families, 400) orelse
                 if (comptime os_tag == .linux) matchFirstFile(owned_mgr, &linux_sans_files) else null;
             tf_bold = matchFirstFamily(owned_mgr, sans_families, 700) orelse
-                (if (comptime os_tag == .linux) matchFirstFile(owned_mgr, &linux_bold_files) else null) orelse tf_sans;
+                if (comptime os_tag == .linux) matchFirstFile(owned_mgr, &linux_bold_files) else null;
+            tf_italic = matchFirstFamilySlant(owned_mgr, sans_families, 400, .italic) orelse
+                if (comptime os_tag == .linux) matchFirstFile(owned_mgr, &linux_italic_files) else null;
+            tf_bold_italic = matchFirstFamilySlant(owned_mgr, sans_families, 700, .italic) orelse
+                if (comptime os_tag == .linux) matchFirstFile(owned_mgr, &linux_bold_italic_files) else null;
             tf_mono = matchFirstFamily(owned_mgr, mono_families, 400) orelse
                 if (comptime os_tag == .linux) matchFirstFile(owned_mgr, &linux_mono_files) else null;
         }
@@ -113,16 +151,27 @@ pub const FontSet = struct {
         const paint = skia.Paint.init() catch unreachable;
         paint.setAntiAlias(true);
 
+        const eff_bold_tf = tf_bold orelse tf_sans;
+        const eff_italic_tf = tf_italic orelse tf_sans;
+        const italic_skew: f32 = if (tf_italic != null) 0.0 else -0.20;
+        const eff_bold_italic_tf = tf_bold_italic orelse eff_bold_tf;
+        const bold_italic_skew: f32 = if (tf_bold_italic != null) 0.0 else -0.20;
+
         return .{
             .paint = paint,
             .typeface_sans = tf_sans,
             .typeface_bold = tf_bold,
+            .typeface_italic = tf_italic,
+            .typeface_bold_italic = tf_bold_italic,
             .typeface_mono = tf_mono,
-            .h1 = makeFont(tf_bold orelse tf_sans, sizes.h1),
-            .h2 = makeFont(tf_bold orelse tf_sans, sizes.h2),
-            .h3 = makeFont(tf_bold orelse tf_sans, sizes.h3),
-            .title = makeFont(tf_bold orelse tf_sans, sizes.title),
+            .h1 = makeFont(eff_bold_tf, sizes.h1),
+            .h2 = makeFont(eff_bold_tf, sizes.h2),
+            .h3 = makeFont(eff_bold_tf, sizes.h3),
+            .title = makeFont(eff_bold_tf, sizes.title),
             .body = makeFont(tf_sans, sizes.body),
+            .body_bold = makeFont(eff_bold_tf, sizes.body),
+            .body_italic = makeFontSkew(eff_italic_tf, sizes.body, italic_skew),
+            .body_bold_italic = makeFontSkew(eff_bold_italic_tf, sizes.body, bold_italic_skew),
             .mono = makeFont(tf_mono orelse tf_sans, sizes.mono),
             .code = makeFont(tf_mono orelse tf_sans, sizes.code),
         };
@@ -136,6 +185,12 @@ pub const FontSet = struct {
             .font_title = self.title,
             .font_body = self.body,
             .font_mono = self.mono,
+            .font_h1 = self.h1,
+            .font_h2 = self.h2,
+            .font_h3 = self.h3,
+            .font_body_bold = self.body_bold,
+            .font_body_italic = self.body_italic,
+            .font_body_bold_italic = self.body_bold_italic,
             .platform_ctx = ctx,
         };
     }
@@ -147,18 +202,51 @@ pub const FontSet = struct {
         self.h3.deinit();
         self.title.deinit();
         self.body.deinit();
+        self.body_bold.deinit();
+        self.body_italic.deinit();
+        self.body_bold_italic.deinit();
         self.mono.deinit();
         self.code.deinit();
         if (self.typeface_sans) |tf| tf.deinit();
         if (self.typeface_bold) |tf| tf.deinit();
+        if (self.typeface_italic) |tf| tf.deinit();
+        if (self.typeface_bold_italic) |tf| tf.deinit();
         if (self.typeface_mono) |tf| tf.deinit();
     }
 
     fn makeFont(tf: ?skia.Typeface, size: f32) skia.Font {
-        const f = skia.Font.init(tf, size) catch unreachable;
+        return makeFontSkew(tf, size, 0.0);
+    }
+
+    fn makeFontSkew(tf: ?skia.Typeface, size: f32, skew_x: f32) skia.Font {
+        const f = skia.Font.initWithSkew(tf, size, skew_x) catch unreachable;
         f.setEdging(.antialias);
         f.setSubpixel(true);
         return f;
+    }
+};
+
+/// Bundles standard per-frame arena, font set, and `ui.Context` initialization for standalone apps.
+pub const AppCore = struct {
+    frame_arena: std.heap.ArenaAllocator,
+    fonts: FontSet,
+    ui_ctx: Context,
+
+    pub fn init(allocator: std.mem.Allocator, ctx: *PlatformContext, sizes: FontSizes) AppCore {
+        var frame_arena = std.heap.ArenaAllocator.init(allocator);
+        const fonts = FontSet.init(ctx, sizes);
+        const ui_ctx = fonts.initContext(frame_arena.allocator(), ctx);
+        return .{
+            .frame_arena = frame_arena,
+            .fonts = fonts,
+            .ui_ctx = ui_ctx,
+        };
+    }
+
+    pub fn deinit(self: *AppCore) void {
+        self.ui_ctx.deinit();
+        self.fonts.deinit();
+        self.frame_arena.deinit();
     }
 };
 
@@ -182,7 +270,13 @@ pub fn runTwoPhaseFrame(
     const win_rect = skia.Rect.xywh(0, 0, ctx.width, ctx.height);
 
     // Pass 1: CPU-only layout, input & damage-rect calculation
+    ctx.resetFrameSubphaseStats();
+    ctx.beginWatchdogPhase(.pass_input);
+    defer if (ctx.watchdog_phase != 0) {
+        _ = ctx.endWatchdogPhase();
+    };
     const t_input_start = platform.objc.getMonotonicNs();
+    const paused_ns_start = ctx.watchdog_paused_ns;
     uic.beginPass(
         .input,
         frame_arena.allocator(),
@@ -198,7 +292,10 @@ pub fn runTwoPhaseFrame(
     uic.endPass();
     if (uic.animating_this_frame) ctx.needs_continuous_redraw = true;
     const t_input_end = platform.objc.getMonotonicNs();
-    ctx.phase_input_us = @intCast((t_input_end - t_input_start) / 1000);
+    const paused_delta = ctx.watchdog_paused_ns -% paused_ns_start;
+    const net_input_ns = (t_input_end -| t_input_start) -| paused_delta;
+    ctx.phase_input_us = @intCast(net_input_ns / 1000);
+    _ = ctx.endWatchdogPhase();
 
     if (ctx.force_full_redraw) {
         uic.dirty_rect = win_rect;
@@ -220,6 +317,7 @@ pub fn runTwoPhaseFrame(
     ctx.last_dirty_rect = dmg;
 
     // Pass 2: Hardware scissor-clipped paint pass (clipped to exact disjoint rects in `damage_list`)
+    ctx.beginWatchdogPhase(.pass_paint);
     const t_paint_start = platform.objc.getMonotonicNs();
     _ = canvas.save();
     defer canvas.restore();
@@ -243,6 +341,7 @@ pub fn runTwoPhaseFrame(
     uic.endPass();
     const t_paint_end = platform.objc.getMonotonicNs();
     ctx.phase_paint_us = @intCast((t_paint_end - t_paint_start) / 1000);
+    _ = ctx.endWatchdogPhase();
 
     const tc_stats = uic.getTextCacheStats();
     ctx.text_cache_lookups = tc_stats.lookups;
@@ -301,11 +400,17 @@ pub fn exportPlugin(
             ctx.state_size = @sizeOf(StateType);
             ctx.state_version = state_version;
             ctx.force_full_redraw = true;
+            ctx.saveSnapshotJson(std.heap.c_allocator, @field(state, snapshot_field)) catch {};
         }
 
         fn app_before_reload(ctx: *PlatformContext) callconv(.c) void {
             const ptr = ctx.state orelse return;
             const state: *StateType = @ptrCast(@alignCast(ptr));
+            if (ctx.state_store != null and ctx.host_use_state_raw != null) {
+                ctx.pushScope("__app_runner");
+                defer ctx.popScope();
+                ctx.useState(root.WidgetId, "focused_id", 0).* = state.ui_ctx.focused_id;
+            }
             if (@hasDecl(StateType, "onBeforeReload")) {
                 const fn_info = @typeInfo(@TypeOf(StateType.onBeforeReload)).@"fn";
                 if (fn_info.param_types.len == 1) {
@@ -333,9 +438,18 @@ pub fn exportPlugin(
                 if (ctx.loadSnapshotJson(SnapshotType, std.heap.c_allocator)) |restored| {
                     @field(state, snapshot_field) = restored;
                 }
+                if (ctx.state_store != null and ctx.host_use_state_raw != null) {
+                    ctx.pushScope("__app_runner");
+                    defer ctx.popScope();
+                    const saved_focus = ctx.useState(root.WidgetId, "focused_id", 0).*;
+                    if (saved_focus != 0) {
+                        state.ui_ctx.focused_id = saved_focus;
+                    }
+                }
                 if (@hasDecl(StateType, "onAfterReload")) {
                     state.onAfterReload();
                 }
+                ctx.saveSnapshotJson(std.heap.c_allocator, @field(state, snapshot_field)) catch {};
             }
             ctx.force_full_redraw = true;
         }
@@ -355,7 +469,7 @@ pub fn exportPlugin(
         fn app_tick(ctx: *PlatformContext) callconv(.c) bool {
             const state_ptr = ctx.state orelse return false;
             const state: *StateType = @ptrCast(@alignCast(state_ptr));
-            return runTwoPhaseFrame(
+            const painted = runTwoPhaseFrame(
                 &state.ui_ctx,
                 ctx,
                 &state.frame_arena,
@@ -363,6 +477,19 @@ pub fn exportPlugin(
                 state,
                 buildFn,
             );
+            if (painted and (ctx.frame_count % 60 == 59)) {
+                ctx.saveSnapshotJson(std.heap.c_allocator, @field(state, snapshot_field)) catch {};
+            }
+            return painted;
+        }
+
+        fn app_dump_crash_recovery(ctx: *PlatformContext, dir_ptr: [*]const u8, dir_len: usize) callconv(.c) usize {
+            const ptr = ctx.state orelse return 0;
+            const state: *StateType = @ptrCast(@alignCast(ptr));
+            if (@hasDecl(StateType, "dumpCrashRecovery")) {
+                return state.dumpCrashRecovery(dir_ptr[0..dir_len]);
+            }
+            return 0;
         }
     };
 
@@ -371,6 +498,7 @@ pub fn exportPlugin(
     @export(&Hooks.app_on_reload, .{ .name = "app_on_reload", .linkage = .strong });
     @export(&Hooks.app_deinit, .{ .name = "app_deinit", .linkage = .strong });
     @export(&Hooks.app_tick, .{ .name = "app_tick", .linkage = .strong });
+    @export(&Hooks.app_dump_crash_recovery, .{ .name = "app_dump_crash_recovery", .linkage = .strong });
 }
 
 test "app_runner: runTwoPhaseFrame early-exit 0% idle GPU optimization and disjoint scissor damage" {
@@ -440,4 +568,37 @@ test "app_runner: runTwoPhaseFrame early-exit 0% idle GPU optimization and disjo
     try std.testing.expectEqual(@as(usize, 3), app.input_passes);
     try std.testing.expectEqual(@as(usize, 2), app.paint_passes);
     try std.testing.expectEqual(@as(usize, 1), app.clicks);
+}
+
+test "app_runner: AppCore init/deinit and VTerm stashForReload/restoreAfterReload" {
+    const surface = try skia.Surface.initRasterN32Premul(320, 200);
+    defer surface.deinit();
+
+    var store = platform.StateStore.init(std.testing.allocator);
+    defer store.deinit();
+    var snap = platform.SnapshotBuffer.init(std.testing.allocator);
+    defer snap.deinit();
+    var pctx = PlatformContext{ .width = 320.0, .height = 200.0 };
+    pctx.bindHostStores(&store, &snap);
+    pctx.canvas = surface.canvas().ptr;
+
+    var core = AppCore.init(std.testing.allocator, &pctx, .{});
+    defer core.deinit();
+
+    var vt_before = root.VTerm.init();
+    defer vt_before.deinit();
+    vt_before.feedBytes("STASHED_TERM_ROW\r\n");
+    vt_before.master_fd = 77;
+    vt_before.child_pid = 88;
+    vt_before.stashForReload(&core.ui_ctx, "test_vt_stash");
+    try std.testing.expectEqual(@as(c_int, -1), vt_before.master_fd);
+    try std.testing.expectEqual(@as(c_int, -1), vt_before.child_pid);
+
+    var vt_after = root.VTerm.init();
+    vt_after.restoreAfterReload(&core.ui_ctx, "test_vt_stash", "/tmp");
+    try std.testing.expectEqual(@as(c_int, 77), vt_after.master_fd);
+    try std.testing.expectEqual(@as(c_int, 88), vt_after.child_pid);
+    try std.testing.expectEqual(@as(u16, 4), vt_after.working_dir_len);
+    vt_after.detachNativeHandles();
+    vt_after.deinit();
 }

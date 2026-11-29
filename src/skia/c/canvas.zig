@@ -7,6 +7,7 @@ pub extern "c" fn sk_surface_new_null(width: c_int, height: c_int) ?*t.sk_surfac
 pub extern "c" fn sk_surface_new_raster(info: *const t.sk_imageinfo_t, rowBytes: usize, props: ?*const t.sk_surfaceprops_t) ?*t.sk_surface_t;
 pub extern "c" fn sk_surface_new_raster_direct(info: *const t.sk_imageinfo_t, pixels: *anyopaque, rowBytes: usize, releaseProc: t.sk_surface_raster_release_proc, context: ?*anyopaque, props: ?*const t.sk_surfaceprops_t) ?*t.sk_surface_t;
 pub extern "c" fn sk_surface_new_render_target(context: *t.gr_recording_context_t, budgeted: bool, cinfo: *const t.sk_imageinfo_t, sampleCount: c_int, origin: t.gr_surfaceorigin_t, props: ?*const t.sk_surfaceprops_t, shouldCreateWithMips: bool) ?*t.sk_surface_t;
+pub extern "c" fn sk_surface_new_backend_render_target(context: *t.gr_recording_context_t, target: *const t.gr_backendrendertarget_t, origin: t.gr_surfaceorigin_t, colorType: t.sk_colortype_t, colorspace: ?*t.sk_colorspace_t, props: ?*const t.sk_surfaceprops_t) ?*t.sk_surface_t;
 pub extern "c" fn sk_surface_new_metal_layer(context: *t.gr_recording_context_t, layer: t.gr_mtl_handle_t, origin: t.gr_surfaceorigin_t, sampleCount: c_int, colorType: t.sk_colortype_t, colorspace: ?*t.sk_colorspace_t, props: ?*const t.sk_surfaceprops_t, drawable: *t.gr_mtl_handle_t) ?*t.sk_surface_t;
 pub extern "c" fn sk_surface_unref(surface: *t.sk_surface_t) void;
 pub extern "c" fn sk_surface_get_canvas(surface: *t.sk_surface_t) *t.sk_canvas_t;

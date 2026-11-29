@@ -10,9 +10,43 @@ zig-cache/
 ._*
 Thumbs.db
 
-# Editor / IDE artifacts
+# Editor / IDE / local scratch files
 *.swp
 *.swo
 *~
 .vscode/
 .idea/
+TODO.md
+
+# Worktrees
+.worktrees/
+
+# On-demand SkiaSharp mobile & web prebuilts (fetched via scripts/fetch_*_skiasharp.sh)
+vendor/skiasharp/lib/web/
+vendor/skiasharp/lib/ios-device/
+vendor/skiasharp/lib/ios-sim/
+vendor/skiasharp/lib/android-arm/
+vendor/skiasharp/lib/android-arm64/
+vendor/skiasharp/lib/android-x64/
+vendor/skiasharp/lib/android-x86/
+
+# On-demand prepared & patched vendor/toolchain trees (prepared via scripts/prepare_vendor_*.py)
+vendor/zig/
+vendor/zsh/
+vendor/toybox/
+assets/zig/
+
+# Xcode user state & build outputs (preserving ios/Lightning.xcodeproj/xcshareddata/)
+**/xcuserdata/
+ios/build/
+DerivedData/
+*.xcarchive
+*.ipa
+
+# Android Gradle caches, build outputs, & staged native/asset directories
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+android/app/src/main/assets/
+android/local.properties

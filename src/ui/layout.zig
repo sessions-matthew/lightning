@@ -141,6 +141,7 @@ pub const BoxStyle = struct {
     border_edges: BorderEdges = .all,
     corner_radius: f32 = 0.0,
     allow_h_scroll: bool = true,
+    show_v_scrollbar: bool = true,
 };
 
 /// Semantic visual presets for common application containers.
@@ -172,6 +173,7 @@ pub const ContainerConfig = struct {
     border_edges: ?BorderEdges = null,
     corner_radius: ?f32 = null,
     allow_h_scroll: ?bool = null,
+    show_v_scrollbar: ?bool = null,
 
     pub fn toBoxStyle(self: ContainerConfig, default_dir: Direction, theme: Theme) BoxStyle {
         var base: BoxStyle = switch (self.preset) {
@@ -209,7 +211,7 @@ pub const ContainerConfig = struct {
                 .direction = .row,
                 .padding = Padding.xy(12, 4),
                 .gap = 8.0,
-                .bg_color = Color.rgb(16, 20, 28),
+                .bg_color = theme.bg_panel,
             },
             .workspace => .{
                 .direction = .row,
@@ -235,6 +237,7 @@ pub const ContainerConfig = struct {
         }
         if (self.corner_radius) |cr| base.corner_radius = cr;
         if (self.allow_h_scroll) |ahs| base.allow_h_scroll = ahs;
+        if (self.show_v_scrollbar) |sv| base.show_v_scrollbar = sv;
         return base;
     }
 };
@@ -434,6 +437,8 @@ pub const LayoutContainer = struct {
     style: BoxStyle = .{},
     scroll_id: u64 = 0,
     scroll_state: ?*ScrollState = null,
+    scroll_origin_x: f32 = 0,
+    scroll_origin_y: f32 = 0,
     canvas_save_count: i32 = 0,
 };
 

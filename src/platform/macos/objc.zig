@@ -3,7 +3,12 @@
 
 const builtin = @import("builtin");
 pub const is_macos = (builtin.os.tag == .macos);
+pub const is_ios = (builtin.os.tag == .ios);
+pub const is_apple = (is_macos or is_ios);
 pub const is_windows = (builtin.os.tag == .windows);
+pub const is_wasm = builtin.cpu.arch.isWasm();
+pub const is_wasi = (builtin.os.tag == .wasi);
+pub const is_emscripten = (builtin.os.tag == .emscripten);
 
 pub const id = ?*anyopaque;
 pub const Class = ?*anyopaque;
@@ -28,6 +33,8 @@ pub const NSRect = extern struct {
 };
 
 pub extern "c" fn objc_getClass(name: [*:0]const u8) Class;
+pub extern "c" fn object_getClass(obj: id) Class;
+pub extern "c" fn objc_getMetaClass(name: [*:0]const u8) Class;
 pub extern "c" fn objc_getProtocol(name: [*:0]const u8) Protocol;
 pub extern "c" fn objc_allocateClassPair(superclass: Class, name: [*:0]const u8, extraBytes: usize) Class;
 pub extern "c" fn objc_registerClassPair(cls: Class) void;
@@ -53,7 +60,20 @@ const win32_kernel = struct {
 
 pub const CLOCK_UPTIME_RAW: c_uint = 8;
 pub inline fn getMonotonicNs() u64 {
-    if (comptime is_macos) {
+    if (comptime is_wasi) {
+        const std = @import("std");
+        var ts: std.os.wasi.timestamp_t = 0;
+        if (std.os.wasi.clock_time_get(.MONOTONIC, 1000, &ts) == .SUCCESS) {
+            return ts;
+        }
+        return 0;
+    } else if (comptime is_emscripten) {
+        const em = struct {
+            extern "c" fn emscripten_get_now() callconv(.c) f64;
+        };
+        const ms = em.emscripten_get_now();
+        return if (ms > 0) @intFromFloat(ms * 1_000_000.0) else 0;
+    } else if (comptime is_apple) {
         return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     } else if (comptime is_windows) {
         var count: i64 = 0;
@@ -83,6 +103,7 @@ const posix_dl = struct {
 };
 
 pub fn dlopen(path: [*:0]const u8, mode: c_int) ?*anyopaque {
+    if (comptime is_wasm) return null;
     if (comptime is_windows) {
         return win32_kernel.LoadLibraryA(path);
     } else {
@@ -91,6 +112,7 @@ pub fn dlopen(path: [*:0]const u8, mode: c_int) ?*anyopaque {
 }
 
 pub fn dlsym(handle: *anyopaque, symbol: [*:0]const u8) ?*anyopaque {
+    if (comptime is_wasm) return null;
     if (comptime is_windows) {
         return win32_kernel.GetProcAddress(handle, symbol);
     } else {
@@ -99,6 +121,7 @@ pub fn dlsym(handle: *anyopaque, symbol: [*:0]const u8) ?*anyopaque {
 }
 
 pub fn dlclose(handle: *anyopaque) c_int {
+    if (comptime is_wasm) return -1;
     if (comptime is_windows) {
         return if (win32_kernel.FreeLibrary(handle) != 0) 0 else -1;
     } else {
@@ -177,4 +200,16 @@ pub fn msgSend4(
 pub fn nsString(utf8: [*:0]const u8) id {
     const NSString = objc_getClass("NSString");
     return msgSend1(NSString, id, "stringWithUTF8String:", utf8);
+}
+
+pub const objc_super = extern struct {
+    receiver: id,
+    super_class: Class,
+};
+
+pub extern "c" fn objc_msgSendSuper() void;
+
+pub fn msgSendSuper2(sup: *const objc_super, comptime Ret: type, sel: SEL, a1: anytype, a2: anytype) Ret {
+    const fn_ptr: *const fn (*const objc_super, SEL, @TypeOf(a1), @TypeOf(a2)) callconv(.c) Ret = @ptrCast(&objc_msgSendSuper);
+    return fn_ptr(sup, sel, a1, a2);
 }

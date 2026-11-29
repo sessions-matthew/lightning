@@ -56,6 +56,7 @@ const CGRect = extern struct {
 };
 
 const kCGPDFMediaBox: c_int = 0;
+const kCGPDFCropBox: c_int = 1;
 const kCGImageAlphaPremultipliedFirst: u32 = 2;
 const kCGBitmapByteOrder32Little: u32 = 2 << 12;
 
@@ -85,6 +86,7 @@ extern "c" fn CGPDFDocumentGetPage(doc: *anyopaque, pageNumber: usize) ?*anyopaq
 extern "c" fn CGPDFDocumentGetInfo(doc: *anyopaque) ?*anyopaque;
 extern "c" fn CGPDFDocumentGetCatalog(doc: *anyopaque) ?*anyopaque;
 extern "c" fn CGPDFPageGetBoxRect(page: *anyopaque, box: c_int) CGRect;
+extern "c" fn CGPDFPageGetRotationAngle(page: *anyopaque) c_int;
 extern "c" fn CGPDFPageGetDictionary(page: *anyopaque) ?*anyopaque;
 
 extern "c" fn CGPDFDictionaryGetDictionary(dict: *anyopaque, key: [*:0]const u8, value: *?*anyopaque) bool;
@@ -122,6 +124,8 @@ extern "c" fn CGContextSaveGState(ctx: *anyopaque) void;
 extern "c" fn CGContextRestoreGState(ctx: *anyopaque) void;
 extern "c" fn CGContextScaleCTM(ctx: *anyopaque, sx: f64, sy: f64) void;
 extern "c" fn CGContextTranslateCTM(ctx: *anyopaque, tx: f64, ty: f64) void;
+extern "c" fn CGContextRotateCTM(ctx: *anyopaque, angle: f64) void;
+extern "c" fn CGContextClipToRect(ctx: *anyopaque, rect: CGRect) void;
 extern "c" fn CGContextDrawPDFPage(ctx: *anyopaque, page: *anyopaque) void;
 
 // ============================================================================
@@ -224,6 +228,11 @@ pub const PdfPageInfo = struct {
     }
 };
 
+pub const PdfPageDim = struct {
+    width_pt: f32 = 612.0,
+    height_pt: f32 = 792.0,
+};
+
 pub const PdfDocumentData = struct {
     title: platform.InlineString(96) = .{},
     author: platform.InlineString(64) = .{},
@@ -234,6 +243,7 @@ pub const PdfDocumentData = struct {
     default_width_pt: f32 = 612.0,
     default_height_pt: f32 = 792.0,
     pages: [MaxPdfPages]PdfPageInfo = @splat(.{}),
+    page_dims: []const PdfPageDim = &.{},
     outline: []const PdfOutlineItem = &.{},
     outline_count: usize = 0,
 
@@ -268,11 +278,15 @@ pub const PdfDocumentData = struct {
         self.outline_count = self.outline.len;
     }
 
-    pub fn pageDimensions(self: *const PdfDocumentData, page_idx: usize) struct { width_pt: f32, height_pt: f32 } {
+    pub fn pageDimensions(self: *const PdfDocumentData, page_idx: usize) PdfPageDim {
+        if (page_idx < self.page_dims.len) {
+            const d = self.page_dims[page_idx];
+            if (d.width_pt > 1.0 and d.height_pt > 1.0) return d;
+        }
         if (page_idx < MaxPdfPages) {
             const w = self.pages[page_idx].width_pt;
             const h = self.pages[page_idx].height_pt;
-            if (w > 10.0 and h > 10.0) return .{ .width_pt = w, .height_pt = h };
+            if (w > 1.0 and h > 1.0) return .{ .width_pt = w, .height_pt = h };
         }
         return .{ .width_pt = self.default_width_pt, .height_pt = self.default_height_pt };
     }
@@ -869,6 +883,7 @@ var g_cached_cg_doc: ?*anyopaque = null;
 var g_cached_pdfkit_doc: platform.objc.id = null;
 var g_cached_pdf_data: PdfDocumentData = .{};
 var g_outline_items: std.ArrayList(PdfOutlineItem) = .empty;
+var g_page_dims: std.ArrayList(PdfPageDim) = .empty;
 
 const ExtraPageTextSlot = struct {
     valid: bool = false,
@@ -971,6 +986,7 @@ pub fn parsePdfDocument(raw_bytes: []const u8, file_path: []const u8, out: *PdfD
     }
 
     g_outline_items.clearRetainingCapacity();
+    g_page_dims.clearRetainingCapacity();
     out.* = .{};
 
     const bytes = if (raw_bytes.len > 0)
@@ -1564,7 +1580,27 @@ fn openCgPdfDocument(raw_bytes: []const u8, file_path: []const u8) ?*anyopaque {
     return null;
 }
 
+fn cgPageVisualSizePt(page: *anyopaque) PdfPageDim {
+    var box = CGPDFPageGetBoxRect(page, kCGPDFCropBox);
+    if (box.size.width <= 1.0 or box.size.height <= 1.0) {
+        box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
+    }
+    var w: f64 = if (box.size.width > 1.0) box.size.width else 612.0;
+    var h: f64 = if (box.size.height > 1.0) box.size.height else 792.0;
+    const rot = @mod(CGPDFPageGetRotationAngle(page), 360);
+    if (rot == 90 or rot == 270) {
+        const tmp = w;
+        w = h;
+        h = tmp;
+    }
+    return .{
+        .width_pt = @floatCast(w),
+        .height_pt = @floatCast(h),
+    };
+}
+
 fn populateFromCoreGraphics(raw_bytes: []const u8, file_path: []const u8, out: *PdfDocumentData) void {
+    if (comptime !is_macos) return;
     const doc = getOrOpenCgPdfDocument(raw_bytes, file_path) orelse return;
 
     if (out.file_size_bytes == 0 and file_path.len > 0) {
@@ -1591,13 +1627,24 @@ fn populateFromCoreGraphics(raw_bytes: []const u8, file_path: []const u8, out: *
         }
     }
 
-    // Sample page 1 MediaBox as default dimensions for the document
+    // Sample page 1 visual box as default dimensions for the document
     if (CGPDFDocumentGetPage(doc, 1)) |first_page| {
-        const box = CGPDFPageGetBoxRect(first_page, kCGPDFMediaBox);
-        if (box.size.width > 10.0 and box.size.height > 10.0) {
-            out.default_width_pt = @floatCast(box.size.width);
-            out.default_height_pt = @floatCast(box.size.height);
+        const dim = cgPageVisualSizePt(first_page);
+        out.default_width_pt = dim.width_pt;
+        out.default_height_pt = dim.height_pt;
+    }
+
+    // Record per-page visual dimensions for every page so mixed-size & arbitrary-size PDFs lay out accurately
+    if (cg_pages > 0) {
+        g_page_dims.ensureTotalCapacity(std.heap.page_allocator, cg_pages) catch {};
+        for (0..cg_pages) |p_idx| {
+            const dim = if (CGPDFDocumentGetPage(doc, p_idx + 1)) |pg|
+                cgPageVisualSizePt(pg)
+            else
+                PdfPageDim{ .width_pt = out.default_width_pt, .height_pt = out.default_height_pt };
+            g_page_dims.append(std.heap.page_allocator, dim) catch break;
         }
+        out.page_dims = g_page_dims.items;
     }
 
     // Extract hierarchical PDF `/Outlines` (Table of Contents bookmarks) from Catalog!
@@ -1614,11 +1661,9 @@ fn populateFromCoreGraphics(raw_bytes: []const u8, file_path: []const u8, out: *
 
 fn extractCgPageTextAndSize(doc: *anyopaque, p_idx: usize, page_info: *PdfPageInfo) void {
     const page = CGPDFDocumentGetPage(doc, p_idx + 1) orelse return;
-    const box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
-    if (box.size.width > 10.0 and box.size.height > 10.0) {
-        page_info.width_pt = @floatCast(box.size.width);
-        page_info.height_pt = @floatCast(box.size.height);
-    }
+    const dim = cgPageVisualSizePt(page);
+    page_info.width_pt = dim.width_pt;
+    page_info.height_pt = dim.height_pt;
 
     if (page_info.line_count == 0) {
         if (CGPDFPageGetDictionary(page)) |page_dict| {
@@ -2188,8 +2233,17 @@ fn getOrRasterizePdfPageImage(
     invert_paper: bool,
 ) ?skia.Image {
     if (comptime !is_macos) return null;
-    const w_px = std.math.clamp(target_w_px, 120, 1800);
-    const h_px = std.math.clamp(target_h_px, 150, 2400);
+    var w_f: f32 = @floatFromInt(@max(1, target_w_px));
+    var h_f: f32 = @floatFromInt(@max(1, target_h_px));
+    const max_dim: f32 = 2400.0;
+    const largest = @max(w_f, h_f);
+    if (largest > max_dim) {
+        const s = max_dim / largest;
+        w_f *= s;
+        h_f *= s;
+    }
+    const w_px: i32 = @max(1, @as(i32, @intFromFloat(@round(w_f))));
+    const h_px: i32 = @max(1, @as(i32, @intFromFloat(@round(h_f))));
     const doc_hash = computeDocHash(raw_bytes, file_path);
 
     g_page_cache_tick +%= 1;
@@ -2215,9 +2269,6 @@ fn getOrRasterizePdfPageImage(
     if (num_pages == 0) return null;
     const clamped_page = @min(page_idx + 1, num_pages);
     const page = CGPDFDocumentGetPage(doc, clamped_page) orelse return null;
-    const media_box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
-    const page_w = if (media_box.size.width > 1.0) media_box.size.width else 612.0;
-    const page_h = if (media_box.size.height > 1.0) media_box.size.height else 792.0;
 
     const u_w: usize = @intCast(w_px);
     const u_h: usize = @intCast(h_px);
@@ -2235,17 +2286,39 @@ fn getOrRasterizePdfPageImage(
     const cg_ctx = CGBitmapContextCreate(pixels.ptr, u_w, u_h, 8, row_bytes, cs, bmp_info) orelse return null;
     defer CGContextRelease(cg_ctx);
 
-    CGContextSetRGBFillColor(cg_ctx, 1.0, 1.0, 1.0, 1.0);
-    CGContextFillRect(cg_ctx, .{
+    const dst_rect = CGRect{
         .origin = .{ .x = 0, .y = 0 },
         .size = .{ .width = @floatFromInt(u_w), .height = @floatFromInt(u_h) },
-    });
+    };
+    CGContextSetRGBFillColor(cg_ctx, 1.0, 1.0, 1.0, 1.0);
+    CGContextFillRect(cg_ctx, dst_rect);
+
+    var box = CGPDFPageGetBoxRect(page, kCGPDFCropBox);
+    if (box.size.width <= 1.0 or box.size.height <= 1.0) {
+        box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
+    }
+    const box_w: f64 = if (box.size.width > 1.0) box.size.width else 612.0;
+    const box_h: f64 = if (box.size.height > 1.0) box.size.height else 792.0;
+    const rot = @mod(CGPDFPageGetRotationAngle(page), 360);
+    const vis_w: f64 = if (rot == 90 or rot == 270) box_h else box_w;
+    const vis_h: f64 = if (rot == 90 or rot == 270) box_w else box_h;
 
     CGContextSaveGState(cg_ctx);
-    const sx = @as(f64, @floatFromInt(u_w)) / page_w;
-    const sy = @as(f64, @floatFromInt(u_h)) / page_h;
+    CGContextClipToRect(cg_ctx, dst_rect);
+    const sx = @as(f64, @floatFromInt(u_w)) / vis_w;
+    const sy = @as(f64, @floatFromInt(u_h)) / vis_h;
     CGContextScaleCTM(cg_ctx, sx, sy);
-    CGContextTranslateCTM(cg_ctx, -media_box.origin.x, -media_box.origin.y);
+    if (rot == 90) {
+        CGContextTranslateCTM(cg_ctx, 0.0, vis_h);
+        CGContextRotateCTM(cg_ctx, -std.math.pi / 2.0);
+    } else if (rot == 180) {
+        CGContextTranslateCTM(cg_ctx, vis_w, vis_h);
+        CGContextRotateCTM(cg_ctx, std.math.pi);
+    } else if (rot == 270) {
+        CGContextTranslateCTM(cg_ctx, vis_w, 0.0);
+        CGContextRotateCTM(cg_ctx, std.math.pi / 2.0);
+    }
+    CGContextTranslateCTM(cg_ctx, -box.origin.x, -box.origin.y);
     CGContextDrawPDFPage(cg_ctx, page);
     CGContextRestoreGState(cg_ctx);
 
@@ -2579,32 +2652,81 @@ fn colFromMouseX(uic: *Context, m: LineVisualMetrics, line: []const u8, mx: f32)
     return lo;
 }
 
+const PageDisplaySize = struct { w: f32, h: f32 };
+
+fn pageDisplaySize(doc: *const PdfDocumentData, page_idx: usize, zoom: f32) PageDisplaySize {
+    const d = doc.pageDimensions(page_idx);
+    const w_pt = if (d.width_pt > 1.0) d.width_pt else 612.0;
+    const h_pt = if (d.height_pt > 1.0) d.height_pt else 792.0;
+    return .{
+        .w = @max(16.0, w_pt * zoom),
+        .h = @max(16.0, h_pt * zoom),
+    };
+}
+
+fn pageTopDocY(doc: *const PdfDocumentData, page_idx: usize, zoom: f32, page_gap: f32) f32 {
+    const page_count = @max(@as(usize, 1), doc.page_count);
+    const limit = @min(page_idx, page_count);
+    var y: f32 = 0.0;
+    for (0..limit) |i| {
+        y += pageDisplaySize(doc, i, zoom).h + page_gap;
+    }
+    return y;
+}
+
+fn pageAtDocY(doc: *const PdfDocumentData, doc_y: f32, zoom: f32, page_gap: f32) usize {
+    const page_count = @max(@as(usize, 1), doc.page_count);
+    if (doc_y <= 0.0) return 0;
+    var y: f32 = 0.0;
+    for (0..page_count) |i| {
+        const stride = pageDisplaySize(doc, i, zoom).h + page_gap;
+        if (doc_y < y + stride or i + 1 == page_count) {
+            return i;
+        }
+        y += stride;
+    }
+    return page_count - 1;
+}
+
+fn docLayoutMetrics(doc: *const PdfDocumentData, zoom: f32, top_pad: f32, page_gap: f32) struct {
+    total_h: f32,
+    max_w: f32,
+} {
+    const page_count = @max(@as(usize, 1), doc.page_count);
+    var sum_h: f32 = 0.0;
+    var max_w: f32 = 0.0;
+    for (0..page_count) |i| {
+        const sz = pageDisplaySize(doc, i, zoom);
+        sum_h += sz.h;
+        if (sz.w > max_w) max_w = sz.w;
+    }
+    const total_h = top_pad * 2.0 + sum_h + @as(f32, @floatFromInt(page_count - 1)) * page_gap;
+    return .{ .total_h = total_h, .max_w = max_w };
+}
+
 fn hitTestPdfTextPos(
     uic: *Context,
     doc: *const PdfDocumentData,
     opts: PdfViewerOptions,
     view: *const PdfViewState,
     canvas_r: c.sk_rect_t,
-    sheet_x: f32,
-    sheet_w: f32,
-    sheet_h: f32,
+    viewport_left: f32,
+    viewport_w: f32,
     top_pad: f32,
-    page_stride: f32,
+    page_gap: f32,
     mouse_x: f32,
     mouse_y: f32,
 ) ?PdfTextPos {
-    const page_count = @max(@as(usize, 1), doc.page_count);
     const doc_y = (mouse_y - (canvas_r.top + top_pad)) + view.scroll_y;
-    const p_idx: usize = if (doc_y <= 0.0)
-        0
-    else
-        @min(page_count - 1, @as(usize, @intFromFloat(@floor(doc_y / page_stride))));
+    const p_idx: usize = pageAtDocY(doc, doc_y, view.zoom, page_gap);
 
     const page = doc.getPageInfo(p_idx, opts.raw_bytes, opts.file_path);
     if (isPlaceholderOnlyPage(page)) return null;
 
-    const sheet_y = canvas_r.top + top_pad + @as(f32, @floatFromInt(p_idx)) * page_stride - view.scroll_y;
-    const sheet_r = Rect.xywh(sheet_x, sheet_y, sheet_w, sheet_h);
+    const p_sz = pageDisplaySize(doc, p_idx, view.zoom);
+    const p_sheet_x = viewport_left + (viewport_w - p_sz.w) * 0.5 + view.scroll_x;
+    const sheet_y = canvas_r.top + top_pad + pageTopDocY(doc, p_idx, view.zoom, page_gap) - view.scroll_y;
+    const sheet_r = Rect.xywh(p_sheet_x, sheet_y, p_sz.w, p_sz.h);
     const used_cg = (getOrOpenCgPdfDocument(opts.raw_bytes, opts.file_path) != null);
 
     var metrics: [MaxLinesPerPage]LineVisualMetrics = undefined;
@@ -2720,12 +2842,12 @@ fn drawPageTextSelection(
 
         paint.setStyle(.fill);
         paint.setColor(Color.argb(95, 56, 139, 253));
-        canvas.drawRoundRect(hl_r, 2.5, 2.5, paint);
+        canvas.drawRect(hl_r, paint);
 
         paint.setStyle(.stroke);
         paint.setStrokeWidth(1.0);
         paint.setColor(Color.argb(175, 56, 189, 248));
-        canvas.drawRoundRect(hl_r, 2.5, 2.5, paint);
+        canvas.drawRect(hl_r, paint);
     }
 }
 
@@ -2816,7 +2938,8 @@ pub fn renderPdfViewer(
         }
 
         if (uic.btn("-##pdf_zout", .{ .w = .pixels(24), .h = 24, .variant = .toolbar })) {
-            view.zoom = std.math.clamp(view.zoom - 0.15, 0.5, 2.5);
+            const step: f32 = if (view.zoom <= 0.5) 0.05 else 0.15;
+            view.zoom = std.math.clamp(view.zoom - step, 0.15, 4.0);
         }
 
         const zoom_pct: u32 = @intFromFloat(@round(view.zoom * 100.0));
@@ -2828,7 +2951,8 @@ pub fn renderPdfViewer(
         }
 
         if (uic.btn("+##pdf_zin", .{ .w = .pixels(24), .h = 24, .variant = .toolbar })) {
-            view.zoom = std.math.clamp(view.zoom + 0.15, 0.5, 2.5);
+            const step: f32 = if (view.zoom < 0.5) 0.05 else 0.15;
+            view.zoom = std.math.clamp(view.zoom + step, 0.15, 4.0);
         }
 
         const inv_lbl = if (view.invert_paper) "Dark Paper##pdf_inv" else "Light Paper##pdf_inv";
@@ -2872,7 +2996,7 @@ pub fn renderPdfViewer(
     var pinched_this_frame = false;
     if (uic.pass == .input and uic.isHovered(canvas_r) and !(show_outline_rail and uic.isHovered(rail_r)) and @abs(uic.magnify_delta) > 0.001) {
         const scale_factor = std.math.clamp(1.0 + uic.magnify_delta, 0.25, 4.0);
-        const next_zoom = std.math.clamp(view.zoom * scale_factor, 0.5, 4.0);
+        const next_zoom = std.math.clamp(view.zoom * scale_factor, 0.15, 4.0);
         if (@abs(next_zoom - view.zoom) > 0.0005) {
             view.zoom = next_zoom;
             pinched_this_frame = true;
@@ -2881,18 +3005,13 @@ pub fn renderPdfViewer(
         }
     }
 
-    const dims = doc.pageDimensions(view.current_page);
-    const aspect = if (dims.width_pt > 1.0) dims.height_pt / dims.width_pt else (792.0 / 612.0);
+    // Contiguous multi-page vertical layout metrics (each page rendered at its natural point size * zoom)
     const page_area_w = viewport_w;
-    const base_sheet_w = @min(@max(140.0, page_area_w - 42.0), 680.0);
-    const sheet_w = base_sheet_w * view.zoom;
-    const sheet_h = sheet_w * aspect;
-
-    // Contiguous multi-page vertical layout metrics
     const top_pad: f32 = 16.0;
     const page_gap: f32 = 18.0;
-    const page_stride: f32 = sheet_h + page_gap;
-    const total_doc_h: f32 = top_pad * 2.0 + @as(f32, @floatFromInt(page_count)) * page_stride - page_gap;
+    const doc_metrics = docLayoutMetrics(doc, view.zoom, top_pad, page_gap);
+    const total_doc_h: f32 = doc_metrics.total_h;
+    const max_sheet_w: f32 = doc_metrics.max_w;
     const max_scroll_y: f32 = @max(0.0, total_doc_h - canvas_h);
 
     // Synchronize active search match state if `opts.search_query` changed
@@ -2923,34 +3042,39 @@ pub fn renderPdfViewer(
     if (view.pending_scroll_to_match) {
         const target_page = @min(view.current_page, page_count - 1);
         view.current_page = target_page;
-        const match_doc_y = @as(f32, @floatFromInt(target_page)) * page_stride +
-            std.math.clamp(view.active_match_norm_y, 0.0, 0.95) * sheet_h;
+        const target_h = pageDisplaySize(doc, target_page, view.zoom).h;
+        const match_doc_y = pageTopDocY(doc, target_page, view.zoom, page_gap) +
+            std.math.clamp(view.active_match_norm_y, 0.0, 0.95) * target_h;
         view.scroll_y = std.math.clamp(match_doc_y - canvas_h * 0.32, 0.0, max_scroll_y);
         view.last_synced_page = view.current_page;
         view.last_synced_zoom = view.zoom;
         view.last_outline_scroll_y = -1.0;
         view.pending_scroll_to_match = false;
     } else if (jump_to_page_requested or view.current_page != view.last_synced_page) {
-        view.scroll_y = std.math.clamp(@as(f32, @floatFromInt(view.current_page)) * page_stride, 0.0, max_scroll_y);
+        view.scroll_y = std.math.clamp(pageTopDocY(doc, view.current_page, view.zoom, page_gap), 0.0, max_scroll_y);
         view.last_synced_page = view.current_page;
         view.last_synced_zoom = view.zoom;
         view.last_outline_scroll_y = -1.0;
     } else if (@abs(view.zoom - view.last_synced_zoom) > 0.001) {
         const old_zoom = @max(0.1, view.last_synced_zoom);
-        const old_sheet_w = base_sheet_w * old_zoom;
-        const old_stride = (old_sheet_w * aspect) + page_gap;
-        if (pinched_this_frame and old_stride > 1.0) {
-            const cursor_rel_y = std.math.clamp(uic.mouse_y - (canvas_r.top + top_pad), 0.0, canvas_h);
-            const rel_pages_at_cursor = (view.scroll_y + cursor_rel_y) / old_stride;
-            view.scroll_y = std.math.clamp(rel_pages_at_cursor * page_stride - cursor_rel_y, 0.0, max_scroll_y);
+        const cursor_rel_y = if (pinched_this_frame)
+            std.math.clamp(uic.mouse_y - (canvas_r.top + top_pad), 0.0, canvas_h)
+        else
+            0.0;
+        const old_anchor_y = view.scroll_y + cursor_rel_y;
+        const anchor_pg = pageAtDocY(doc, old_anchor_y, old_zoom, page_gap);
+        const old_pg_top = pageTopDocY(doc, anchor_pg, old_zoom, page_gap);
+        const old_pg_h = pageDisplaySize(doc, anchor_pg, old_zoom).h;
+        const frac_in_pg = std.math.clamp((old_anchor_y - old_pg_top) / @max(1.0, old_pg_h), 0.0, 1.0);
+        const new_anchor_y = pageTopDocY(doc, anchor_pg, view.zoom, page_gap) +
+            frac_in_pg * pageDisplaySize(doc, anchor_pg, view.zoom).h;
+        view.scroll_y = std.math.clamp(new_anchor_y - cursor_rel_y, 0.0, max_scroll_y);
 
+        if (pinched_this_frame) {
             const zoom_ratio = view.zoom / old_zoom;
             const old_center_x = viewport_left + viewport_w * 0.5 + view.scroll_x;
-            const max_scroll_x_now = @max(0.0, (sheet_w - page_area_w) * 0.5 + 24.0);
+            const max_scroll_x_now = @max(0.0, (max_sheet_w - page_area_w) * 0.5 + 24.0);
             view.scroll_x = std.math.clamp(view.scroll_x + (uic.mouse_x - old_center_x) * (1.0 - zoom_ratio), -max_scroll_x_now, max_scroll_x_now);
-        } else {
-            const rel_pages = if (old_stride > 1.0) view.scroll_y / old_stride else @as(f32, @floatFromInt(view.current_page));
-            view.scroll_y = std.math.clamp(rel_pages * page_stride, 0.0, max_scroll_y);
         }
         view.last_synced_zoom = view.zoom;
     }
@@ -2958,7 +3082,7 @@ pub fn renderPdfViewer(
     const outline_row_h: f32 = 24.0;
     const outline_total_items: usize = if (doc.outline_count > 0) doc.outline_count else page_count;
     const max_outline_scroll_y: f32 = @max(0.0, @as(f32, @floatFromInt(outline_total_items)) * outline_row_h + (rail_hdr_h + 8.0) - full_h);
-    const max_scroll_x: f32 = @max(0.0, (sheet_w - page_area_w) * 0.5 + 24.0);
+    const max_scroll_x: f32 = @max(0.0, (max_sheet_w - page_area_w) * 0.5 + 24.0);
 
     view.scroll_x = std.math.clamp(view.scroll_x, -max_scroll_x, max_scroll_x);
     view.scroll_y = std.math.clamp(view.scroll_y, 0.0, max_scroll_y);
@@ -2979,7 +3103,8 @@ pub fn renderPdfViewer(
             const ref_doc_y = view.scroll_y + 36.0;
             for (0..doc.outline_count) |idx| {
                 const pg_idx = @min(page_count - 1, @as(usize, @max(@as(u32, 1), doc.outline[idx].page_number) - 1));
-                const item_doc_y = @as(f32, @floatFromInt(pg_idx)) * page_stride + doc.outline[idx].norm_y * sheet_h;
+                const pg_h = pageDisplaySize(doc, pg_idx, view.zoom).h;
+                const item_doc_y = pageTopDocY(doc, pg_idx, view.zoom, page_gap) + doc.outline[idx].norm_y * pg_h;
                 if (item_doc_y <= ref_doc_y) {
                     active_outline_idx = idx;
                 }
@@ -3001,7 +3126,6 @@ pub fn renderPdfViewer(
         }
 
         const sheet_lane_w = viewport_w;
-        const sheet_x = viewport_left + (sheet_lane_w - sheet_w) * 0.5 + view.scroll_x;
 
         var new_hover_pg: u32 = 0;
         var new_hover_target_ny: f32 = 0;
@@ -3009,14 +3133,19 @@ pub fn renderPdfViewer(
         var new_hover_ny: f32 = 0;
 
         // Hit-test Table of Contents links on whichever rendered page is under the mouse cursor
-        if (canvas_hovered and uic.mouse_x >= sheet_x and uic.mouse_x <= sheet_x + sheet_w) {
+        if (canvas_hovered) {
             const doc_y = (uic.mouse_y - (canvas_r.top + top_pad)) + view.scroll_y;
             if (doc_y >= 0) {
-                const p_idx: usize = @intFromFloat(@floor(doc_y / page_stride));
-                const in_page_y: f32 = doc_y - @as(f32, @floatFromInt(p_idx)) * page_stride;
-                if (p_idx < page_count and in_page_y >= 0.0 and in_page_y <= sheet_h) {
-                    const norm_x = (uic.mouse_x - sheet_x) / @max(1.0, sheet_w);
-                    const norm_y = in_page_y / @max(1.0, sheet_h);
+                const p_idx: usize = pageAtDocY(doc, doc_y, view.zoom, page_gap);
+                const p_sz = pageDisplaySize(doc, p_idx, view.zoom);
+                const p_sheet_x = viewport_left + (sheet_lane_w - p_sz.w) * 0.5 + view.scroll_x;
+                const in_page_y: f32 = doc_y - pageTopDocY(doc, p_idx, view.zoom, page_gap);
+                if (p_idx < page_count and
+                    uic.mouse_x >= p_sheet_x and uic.mouse_x <= p_sheet_x + p_sz.w and
+                    in_page_y >= 0.0 and in_page_y <= p_sz.h)
+                {
+                    const norm_x = (uic.mouse_x - p_sheet_x) / @max(1.0, p_sz.w);
+                    const norm_y = in_page_y / @max(1.0, p_sz.h);
                     // 1. Check native PDF `/Annots` (`/Subtype /Link`) on this page
                     if (resolvePdfPageLinkAtPoint(opts.raw_bytes, opts.file_path, p_idx, norm_x, norm_y)) |target_dest| {
                         new_hover_pg = target_dest.page_number;
@@ -3025,7 +3154,7 @@ pub fn renderPdfViewer(
                         new_hover_ny = norm_y;
                     } else if (p_idx < MaxPdfPages and doc.pages[p_idx].line_count > 0) {
                         // 2. Fallback: Check extracted Table of Contents text lines on this page
-                        const scale = std.math.clamp(sheet_w / 560.0, 0.65, 1.8);
+                        const scale = std.math.clamp(p_sz.w / 560.0, 0.65, 1.8);
                         const hdr_bottom_y = (18.0 + 44.0 + 22.0) * scale;
                         const line_step = @max(16.0, 18.0 * scale);
                         if (in_page_y >= hdr_bottom_y - 14.0 * scale) {
@@ -3074,11 +3203,7 @@ pub fn renderPdfViewer(
                 view.scroll_y = std.math.clamp(view.scroll_y - snapped.dy * 1.65, 0.0, max_scroll_y);
                 view.last_outline_scroll_y = -1.0;
                 const center_doc_y = view.scroll_y + canvas_h * 0.35;
-                const new_page = std.math.clamp(
-                    @as(usize, @intFromFloat(@max(0.0, @floor(center_doc_y / page_stride)))),
-                    0,
-                    page_count - 1,
-                );
+                const new_page = pageAtDocY(doc, center_doc_y, view.zoom, page_gap);
                 if (new_page != view.current_page) {
                     view.current_page = new_page;
                     result.page_changed = true;
@@ -3107,7 +3232,8 @@ pub fn renderPdfViewer(
                         if (doc.outline_count > 0 and clicked_idx < doc.outline_count) {
                             const item = doc.outline[clicked_idx];
                             const target_pg = @min(page_count, @max(@as(usize, 1), item.page_number)) - 1;
-                            const target_scroll_y = @as(f32, @floatFromInt(target_pg)) * page_stride + item.norm_y * sheet_h;
+                            const target_h = pageDisplaySize(doc, target_pg, view.zoom).h;
+                            const target_scroll_y = pageTopDocY(doc, target_pg, view.zoom, page_gap) + item.norm_y * target_h;
                             view.current_page = target_pg;
                             view.scroll_y = std.math.clamp(target_scroll_y, 0.0, max_scroll_y);
                             view.last_synced_page = target_pg;
@@ -3116,7 +3242,7 @@ pub fn renderPdfViewer(
                             result.page_changed = true;
                         } else if (doc.outline_count == 0 and clicked_idx < page_count) {
                             view.current_page = clicked_idx;
-                            view.scroll_y = std.math.clamp(@as(f32, @floatFromInt(clicked_idx)) * page_stride, 0.0, max_scroll_y);
+                            view.scroll_y = std.math.clamp(pageTopDocY(doc, clicked_idx, view.zoom, page_gap), 0.0, max_scroll_y);
                             view.last_synced_page = clicked_idx;
                             view.selected_outline_idx = clicked_idx;
                             view.last_outline_scroll_y = view.scroll_y;
@@ -3129,7 +3255,8 @@ pub fn renderPdfViewer(
             } else if (view.hovered_link_page > 0 and click_count <= 1 and !mouse_shift) {
                 // Clicked a Table of Contents / cross-reference link on a PDF page!
                 const target_idx = @min(page_count - 1, @as(usize, view.hovered_link_page - 1));
-                const target_scroll_y = @as(f32, @floatFromInt(target_idx)) * page_stride + view.hovered_link_target_norm_y * sheet_h;
+                const target_h = pageDisplaySize(doc, target_idx, view.zoom).h;
+                const target_scroll_y = pageTopDocY(doc, target_idx, view.zoom, page_gap) + view.hovered_link_target_norm_y * target_h;
                 view.current_page = target_idx;
                 view.scroll_y = std.math.clamp(target_scroll_y, 0.0, max_scroll_y);
                 view.last_synced_page = target_idx;
@@ -3143,7 +3270,7 @@ pub fn renderPdfViewer(
                 view.dragging_scrollbar = true;
                 const ratio = std.math.clamp((uic.mouse_y - (canvas_r.top + 8.0)) / @max(1.0, canvas_h - 16.0), 0.0, 1.0);
                 view.scroll_y = ratio * max_scroll_y;
-                const new_page = std.math.clamp(@as(usize, @intFromFloat(@floor((view.scroll_y + canvas_h * 0.35) / page_stride))), 0, page_count - 1);
+                const new_page = pageAtDocY(doc, view.scroll_y + canvas_h * 0.35, view.zoom, page_gap);
                 if (new_page != view.current_page) {
                     view.current_page = new_page;
                     result.page_changed = true;
@@ -3151,18 +3278,23 @@ pub fn renderPdfViewer(
                 view.last_synced_page = view.current_page;
                 uic.markDirty(full_r);
                 uic.invalidateWindow();
-            } else if (!mouse_alt and uic.mouse_x >= sheet_x and uic.mouse_x <= sheet_x + sheet_w) {
+            } else if (!mouse_alt and blk_on_sheet: {
+                const doc_y_hit = (uic.mouse_y - (canvas_r.top + top_pad)) + view.scroll_y;
+                const hit_pg = pageAtDocY(doc, doc_y_hit, view.zoom, page_gap);
+                const hit_w = pageDisplaySize(doc, hit_pg, view.zoom).w;
+                const hit_x = viewport_left + (sheet_lane_w - hit_w) * 0.5 + view.scroll_x;
+                break :blk_on_sheet (uic.mouse_x >= hit_x and uic.mouse_x <= hit_x + hit_w);
+            }) {
                 if (hitTestPdfTextPos(
                     uic,
                     doc,
                     opts,
                     view,
                     canvas_r,
-                    sheet_x,
-                    sheet_w,
-                    sheet_h,
+                    viewport_left,
+                    sheet_lane_w,
                     top_pad,
-                    page_stride,
+                    page_gap,
                     uic.mouse_x,
                     uic.mouse_y,
                 )) |hit_pos| {
@@ -3239,11 +3371,10 @@ pub fn renderPdfViewer(
                 opts,
                 view,
                 canvas_r,
-                sheet_x,
-                sheet_w,
-                sheet_h,
+                viewport_left,
+                sheet_lane_w,
                 top_pad,
-                page_stride,
+                page_gap,
                 uic.mouse_x,
                 uic.mouse_y,
             )) |hit_pos| {
@@ -3293,7 +3424,7 @@ pub fn renderPdfViewer(
         } else if (uic.mouse_down and uic.active_id == resolved.wid and view.dragging_scrollbar) {
             const ratio = std.math.clamp((uic.mouse_y - (canvas_r.top + 8.0)) / @max(1.0, canvas_h - 16.0), 0.0, 1.0);
             view.scroll_y = ratio * max_scroll_y;
-            const new_page = std.math.clamp(@as(usize, @intFromFloat(@floor((view.scroll_y + canvas_h * 0.35) / page_stride))), 0, page_count - 1);
+            const new_page = pageAtDocY(doc, view.scroll_y + canvas_h * 0.35, view.zoom, page_gap);
             if (new_page != view.current_page) {
                 view.current_page = new_page;
                 result.page_changed = true;
@@ -3306,7 +3437,7 @@ pub fn renderPdfViewer(
             const dy = uic.mouse_y - view.drag_start_mouse_y;
             view.scroll_y = std.math.clamp(view.drag_start_scroll_y - dy, 0.0, max_scroll_y);
             view.scroll_x = std.math.clamp(view.drag_start_scroll_x + dx, -max_scroll_x, max_scroll_x);
-            const new_page = std.math.clamp(@as(usize, @intFromFloat(@floor((view.scroll_y + canvas_h * 0.35) / page_stride))), 0, page_count - 1);
+            const new_page = pageAtDocY(doc, view.scroll_y + canvas_h * 0.35, view.zoom, page_gap);
             if (new_page != view.current_page) {
                 view.current_page = new_page;
                 result.page_changed = true;
@@ -3364,7 +3495,7 @@ pub fn renderPdfViewer(
                     .left, .page_up => {
                         if (view.current_page > 0) {
                             view.current_page -= 1;
-                            view.scroll_y = std.math.clamp(@as(f32, @floatFromInt(view.current_page)) * page_stride, 0.0, max_scroll_y);
+                            view.scroll_y = std.math.clamp(pageTopDocY(doc, view.current_page, view.zoom, page_gap), 0.0, max_scroll_y);
                             view.last_synced_page = view.current_page;
                             result.page_changed = true;
                             uic.markDirty(full_r);
@@ -3374,7 +3505,7 @@ pub fn renderPdfViewer(
                     .right, .page_down => {
                         if (view.current_page + 1 < page_count) {
                             view.current_page += 1;
-                            view.scroll_y = std.math.clamp(@as(f32, @floatFromInt(view.current_page)) * page_stride, 0.0, max_scroll_y);
+                            view.scroll_y = std.math.clamp(pageTopDocY(doc, view.current_page, view.zoom, page_gap), 0.0, max_scroll_y);
                             view.last_synced_page = view.current_page;
                             result.page_changed = true;
                             uic.markDirty(full_r);
@@ -3383,14 +3514,14 @@ pub fn renderPdfViewer(
                     },
                     .up => {
                         view.scroll_y = @max(0.0, view.scroll_y - 48.0);
-                        view.current_page = std.math.clamp(@as(usize, @intFromFloat(@floor((view.scroll_y + canvas_h * 0.35) / page_stride))), 0, page_count - 1);
+                        view.current_page = pageAtDocY(doc, view.scroll_y + canvas_h * 0.35, view.zoom, page_gap);
                         view.last_synced_page = view.current_page;
                         uic.markDirty(full_r);
                         uic.invalidateWindow();
                     },
                     .down => {
                         view.scroll_y = @min(max_scroll_y, view.scroll_y + 48.0);
-                        view.current_page = std.math.clamp(@as(usize, @intFromFloat(@floor((view.scroll_y + canvas_h * 0.35) / page_stride))), 0, page_count - 1);
+                        view.current_page = pageAtDocY(doc, view.scroll_y + canvas_h * 0.35, view.zoom, page_gap);
                         view.last_synced_page = view.current_page;
                         uic.markDirty(full_r);
                         uic.invalidateWindow();
@@ -3503,36 +3634,36 @@ pub fn renderPdfViewer(
     // 3. Contiguous Vertical Multi-Page Scroll Stream
     {
         const sheet_lane_w = viewport_w;
-        const sheet_x = sheet_lane_r.left + (sheet_lane_w - sheet_w) * 0.5 + view.scroll_x;
 
         const lane_clip = canvas.save();
         canvas.clipRect(sheet_lane_r, .intersect, false);
 
         // Compute visible range of pages (`first_vis ..= last_vis`) so we render a seamless
-        // contiguous scroll of pages while only touching the 1–3 pages intersecting the viewport!
-        const last_vis: usize = @min(
-            page_count - 1,
-            @as(usize, @intFromFloat(@max(0.0, @floor((view.scroll_y + canvas_h) / page_stride)))),
-        );
-        const first_vis: usize = @min(
-            last_vis,
-            @as(usize, @intFromFloat(@max(0.0, @floor((view.scroll_y - top_pad) / page_stride)))),
-        );
+        // contiguous scroll of pages while only touching the pages intersecting the viewport!
+        const first_vis: usize = pageAtDocY(doc, @max(0.0, view.scroll_y - top_pad), view.zoom, page_gap);
+        const last_vis: usize = @max(first_vis, pageAtDocY(doc, @max(0.0, view.scroll_y + canvas_h - top_pad), view.zoom, page_gap));
 
         const raster_scale: f32 = 1.6;
-        const px_w: i32 = @intFromFloat(@round(sheet_w * raster_scale));
-        const px_h: i32 = @intFromFloat(@round(sheet_h * raster_scale));
         const query = std.mem.trim(u8, opts.search_query, " \t\r\n");
+        var running_doc_y: f32 = pageTopDocY(doc, first_vis, view.zoom, page_gap);
 
         for (first_vis..last_vis + 1) |p_idx| {
-            const sheet_y = sheet_lane_r.top + top_pad + @as(f32, @floatFromInt(p_idx)) * page_stride - view.scroll_y;
-            const sheet_r = Rect.xywh(sheet_x, sheet_y, sheet_w, sheet_h);
+            const p_sz = pageDisplaySize(doc, p_idx, view.zoom);
+            const p_sheet_w = p_sz.w;
+            const p_sheet_h = p_sz.h;
+            const p_sheet_x = sheet_lane_r.left + (sheet_lane_w - p_sheet_w) * 0.5 + view.scroll_x;
+            const sheet_y = sheet_lane_r.top + top_pad + running_doc_y - view.scroll_y;
+            running_doc_y += p_sheet_h + page_gap;
+            const sheet_r = Rect.xywh(p_sheet_x, sheet_y, p_sheet_w, p_sheet_h);
             if (sheet_r.bottom < sheet_lane_r.top or sheet_r.top > sheet_lane_r.bottom) continue;
+
+            const px_w: i32 = @intFromFloat(@round(p_sheet_w * raster_scale));
+            const px_h: i32 = @intFromFloat(@round(p_sheet_h * raster_scale));
 
             // Drop shadow under page sheet
             paint.setStyle(.fill);
             paint.setColor(Color.argb(110, 4, 8, 15));
-            canvas.drawRoundRect(Rect.xywh(sheet_r.left + 4.0, sheet_r.top + 6.0, sheet_w, sheet_h), 3.0, 3.0, paint);
+            canvas.drawRoundRect(Rect.xywh(sheet_r.left + 4.0, sheet_r.top + 6.0, p_sheet_w, p_sheet_h), 3.0, 3.0, paint);
 
             // Rasterize via CoreGraphics or render vector fallback
             var used_cg_raster = false;
@@ -3551,8 +3682,8 @@ pub fn renderPdfViewer(
 
             // Highlight hovered Table of Contents link on this page with an interactive pill
             if (view.hovered_link_page > 0 and view.hovered_link_page_idx == p_idx) {
-                const link_y = sheet_r.top + view.hovered_link_norm_y * sheet_h;
-                const hl_r = Rect.xywh(sheet_r.left + 20.0, link_y - 9.0, sheet_w - 40.0, 18.0);
+                const link_y = sheet_r.top + view.hovered_link_norm_y * p_sheet_h;
+                const hl_r = Rect.xywh(sheet_r.left + 20.0, link_y - 9.0, @max(20.0, p_sheet_w - 40.0), 18.0);
                 paint.setStyle(.fill);
                 paint.setColor(Color.argb(42, 56, 189, 248));
                 canvas.drawRoundRect(hl_r, 3.0, 3.0, paint);
@@ -4189,9 +4320,11 @@ test "PDF Viewer: multi-level Pages tree, hierarchical Outlines, Named Destinati
             .zoom = 0.85,
             .last_synced_zoom = 0.85,
         };
-        const sheet_h_est: f32 = (680.0 * 0.85) * (792.0 / 612.0);
+        const sheet_w_est: f32 = 612.0 * 0.85;
+        const sheet_h_est: f32 = 792.0 * 0.85;
+        const sheet_x_est: f32 = (1180.0 - sheet_w_est) * 0.5;
         const win_rect = Rect.xywh(0, 0, 1180, 780);
-        const mx: f32 = 407.0 + 0.45 * (680.0 * 0.85);
+        const mx: f32 = sheet_x_est + 0.45 * sheet_w_est;
         const my: f32 = 36.0 + 16.0 + 0.50 * sheet_h_est;
 
         uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, mx, my, true, true, false);
@@ -4269,8 +4402,8 @@ test "PDF Viewer: interactive text selection (char drag, double-click word, trip
     try std.testing.expect(!view.hasSelection());
 
     // 2. Compute exact visual coordinates of line 2 on page 0 and verify double-click word selection
-    const sheet_w: f32 = 680.0;
-    const sheet_h: f32 = sheet_w * (792.0 / 612.0);
+    const sheet_w: f32 = 612.0;
+    const sheet_h: f32 = 792.0;
     const sheet_x: f32 = (960.0 - sheet_w) * 0.5;
     const sheet_y: f32 = 36.0 + 16.0;
     const sheet_r = Rect.xywh(sheet_x, sheet_y, sheet_w, sheet_h);
@@ -4372,4 +4505,130 @@ test "PDF Viewer: interactive text selection (char drag, double-click word, trip
     _ = renderPdfViewer(&uic, "test_pdf_sel", 960, 680, &doc, &view, .{ .raw_bytes = SAMPLE_PDF_DOC });
     uic.endPass();
     try std.testing.expect(!view.hasSelection());
+}
+
+fn buildMixedSizePdfAlloc(alloc: std.mem.Allocator) ![]u8 {
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(alloc);
+
+    try out.appendSlice(alloc, "%PDF-1.4\n");
+
+    var offsets: [8]usize = @splat(0);
+    const objs = [_][]const u8{
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>\nendobj\n",
+        // Page 1: small label (180 x 90 pt)
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 180 90] >>\nendobj\n",
+        // Page 2: US Letter portrait (612 x 792 pt)
+        "4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n",
+        // Page 3: wide schematic (2400 x 1400 pt)
+        "5 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2400 1400] >>\nendobj\n",
+        // Page 4: rotated page (400 x 800 MediaBox with /Rotate 90 -> visual 800 x 400 pt)
+        "6 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 800] /Rotate 90 >>\nendobj\n",
+        "7 0 obj\n<< /Title (Mixed Page Size Test) >>\nendobj\n",
+    };
+
+    for (objs, 1..) |obj_str, obj_num| {
+        offsets[obj_num] = out.items.len;
+        try out.appendSlice(alloc, obj_str);
+    }
+
+    const xref_offset = out.items.len;
+    var hdr_buf: [64]u8 = undefined;
+    const xref_hdr = try std.fmt.bufPrint(&hdr_buf, "xref\n0 {d}\n0000000000 65535 f \n", .{objs.len + 1});
+    try out.appendSlice(alloc, xref_hdr);
+
+    for (1..objs.len + 1) |obj_num| {
+        var row_buf: [32]u8 = undefined;
+        const row = try std.fmt.bufPrint(&row_buf, "{d:0>10} 00000 n \n", .{offsets[obj_num]});
+        try out.appendSlice(alloc, row);
+    }
+
+    var tr_buf: [128]u8 = undefined;
+    const trailer = try std.fmt.bufPrint(
+        &tr_buf,
+        "trailer\n<< /Size {d} /Root 1 0 R /Info 7 0 R >>\nstartxref\n{d}\n%%EOF\n",
+        .{ objs.len + 1, xref_offset },
+    );
+    try out.appendSlice(alloc, trailer);
+    return out.toOwnedSlice(alloc);
+}
+
+test "PDF Viewer: handles pages of arbitrary and mixed sizes without forcing pages to fit" {
+    const pdf_bytes = try buildMixedSizePdfAlloc(std.testing.allocator);
+    defer std.testing.allocator.free(pdf_bytes);
+
+    var doc = PdfDocumentData{};
+    parsePdfDocument(pdf_bytes, "", &doc);
+
+    if (comptime is_macos) {
+        try std.testing.expectEqual(@as(usize, 4), doc.page_count);
+
+        const d0 = doc.pageDimensions(0);
+        const d1 = doc.pageDimensions(1);
+        const d2 = doc.pageDimensions(2);
+        const d3 = doc.pageDimensions(3);
+
+        try std.testing.expectApproxEqAbs(@as(f32, 180.0), d0.width_pt, 0.5);
+        try std.testing.expectApproxEqAbs(@as(f32, 90.0), d0.height_pt, 0.5);
+        try std.testing.expectApproxEqAbs(@as(f32, 612.0), d1.width_pt, 0.5);
+        try std.testing.expectApproxEqAbs(@as(f32, 792.0), d1.height_pt, 0.5);
+        try std.testing.expectApproxEqAbs(@as(f32, 2400.0), d2.width_pt, 0.5);
+        try std.testing.expectApproxEqAbs(@as(f32, 1400.0), d2.height_pt, 0.5);
+        try std.testing.expectApproxEqAbs(@as(f32, 800.0), d3.width_pt, 0.5);
+        try std.testing.expectApproxEqAbs(@as(f32, 400.0), d3.height_pt, 0.5);
+
+        const metrics = docLayoutMetrics(&doc, 1.0, 16.0, 18.0);
+        try std.testing.expectApproxEqAbs(@as(f32, 2400.0), metrics.max_w, 0.5);
+        const expected_total_h: f32 = 16.0 * 2.0 + (90.0 + 792.0 + 1400.0 + 400.0) + 3.0 * 18.0;
+        try std.testing.expectApproxEqAbs(expected_total_h, metrics.total_h, 0.5);
+
+        // Render in a narrow 500x420 viewport at 100% zoom: wide pages must NOT be forced to fit 500px
+        const surface = try skia.Surface.initRasterN32Premul(500, 420);
+        defer surface.deinit();
+        const paint = try skia.Paint.init();
+        defer paint.deinit();
+        const font = try Font.init(null, 12.0);
+        defer font.deinit();
+
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+
+        var uic = Context{
+            .arena = arena.allocator(),
+            .canvas = surface.canvas(),
+            .paint = paint,
+            .font_title = font,
+            .font_body = font,
+            .font_mono = font,
+        };
+        defer uic.deinit();
+
+        var view = PdfViewState{ .zoom = 1.0, .last_synced_zoom = 1.0 };
+        const win_rect = Rect.xywh(0, 0, 500, 420);
+
+        // Horizontal scroll should be enabled at 100% zoom because the 2400pt page exceeds the 500px viewport
+        uic.scroll_dx = 100.0;
+        uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 250, 200, false, false, false);
+        _ = renderPdfViewer(&uic, "mixed_pdf", 500, 420, &doc, &view, .{ .raw_bytes = pdf_bytes });
+        uic.endPass();
+        const input_rects = uic.last_input_rect_count;
+        try std.testing.expect(view.scroll_x > 100.0);
+
+        uic.scroll_dx = 0.0;
+        uic.clip_damage = win_rect;
+        uic.beginPass(.paint, arena.allocator(), surface.canvas(), win_rect, 250, 200, false, false, false);
+        _ = renderPdfViewer(&uic, "mixed_pdf", 500, 420, &doc, &view, .{ .raw_bytes = pdf_bytes });
+        uic.endPass();
+        try std.testing.expectEqual(input_rects, uic.last_paint_rect_count);
+
+        // Jumping to page 3 (index 2, 2400x1400) should scroll to the cumulative offset of pages 0 and 1
+        view.current_page = 2;
+        _ = arena.reset(.retain_capacity);
+        uic.beginPass(.input, arena.allocator(), surface.canvas(), win_rect, 250, 200, false, false, false);
+        _ = renderPdfViewer(&uic, "mixed_pdf", 500, 420, &doc, &view, .{ .raw_bytes = pdf_bytes });
+        uic.endPass();
+        const expected_pg2_y: f32 = (90.0 + 18.0) + (792.0 + 18.0);
+        try std.testing.expectApproxEqAbs(expected_pg2_y, view.scroll_y, 1.0);
+    }
 }
