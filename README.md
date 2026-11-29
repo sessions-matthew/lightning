@@ -8,6 +8,8 @@ Its interface combines the workbench layout of **VS Code** (activity bar, file e
 
 > **Community**: Join the [**Zig LLM Group** Discord server](https://discord.gg/qs5gbtg28H) to discuss Lightning, Zig tooling, and AI agent workflows.
 
+![Lightning Editor — Explorer & Symbol Outline, Zig Code Editor, Side-by-Side AI Agent Panel, and Per-Pane Mode-Lines](docs/screenshots/workbench.png)
+
 ---
 
 ## Core Features

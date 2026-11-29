@@ -828,7 +828,16 @@ fn renderChartsAndNodeGraphToPng(
     return png_data.slice().len;
 }
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    var write_readme_screenshots = false;
+    for (args[1..]) |arg| {
+        if (std.mem.eql(u8, arg, "--readme-screenshots")) {
+            write_readme_screenshots = true;
+        }
+    }
+
     const font_mgr = try skia.FontMgr.initDefault();
     defer font_mgr.deinit();
 
@@ -1122,4 +1131,48 @@ pub fn main() !void {
         &md_showcase_steps,
     );
     std.debug.print("17. Rendered Markdown Showcase -> {s} ({d} bytes)\n", .{ md_showcase_png, md_showcase_bytes });
+
+    // 18. Render Hero Workbench Screenshot for README (`src/ui/cards.zig` + Explorer + Agent Panel)
+    const readme_workbench_steps = [_]SyntheticStep{
+        .{ .key = .{ .key = .key_b, .cmd = true }, .settle_frames = 2 }, // Open Explorer sidebar
+        .{ .key = .{ .key = .key_p, .cmd = true } }, // Quick Open
+        .{ .text = "src/ui/cards.zig" },
+        .{ .key = .{ .key = .enter }, .settle_frames = 3 },
+        .{ .mouse_x = 110.0, .mouse_y = 303.0, .click = true, .settle_frames = 1 }, // Expand `src`
+        .{ .mouse_x = 110.0, .mouse_y = 391.0, .click = true, .settle_frames = 1 }, // Expand `src/ui`
+        .{ .mouse_x = 560.0, .mouse_y = 320.0, .scroll_dy = -1255.0, .settle_frames = 2 }, // Scroll code editor cleanly to `CommandCardStatus`
+        .{ .key = .{ .key = .key_j, .cmd = true, .shift = true }, .settle_frames = 2 }, // Open docked right Agent Panel
+        .{ .key = .{ .key = .key_p, .cmd = true, .shift = true } },
+        .{ .text = "Preview Demo Agent Transcript" },
+        .{ .key = .{ .key = .enter }, .settle_frames = 3 },
+        .{ .mouse_x = 1097.5, .mouse_y = 450.0, .mouse_drag_to_x = 937.5, .mouse_drag_to_y = 450.0, .settle_frames = 2 }, // Widen Agent Panel to 500pt
+        .{ .key = .{ .key = .key_1, .cmd = true }, .settle_frames = 2 }, // Focus Pane 1 (`cards.zig`)
+    };
+    const readme_workbench_png = "zig-out/render_readme_workbench.png";
+    const readme_workbench_bytes = try renderDylibToPng(
+        font_mgr,
+        "zig-out/lib/libeditor_app.dylib",
+        readme_workbench_png,
+        1440.0,
+        980.0,
+        2.0,
+        &readme_workbench_steps,
+    );
+    std.debug.print("18. Rendered Hero Workbench -> {s} ({d} bytes)\n", .{ readme_workbench_png, readme_workbench_bytes });
+
+    if (write_readme_screenshots) {
+        _ = std.c.mkdir("docs", 0o755);
+        _ = std.c.mkdir("docs/screenshots", 0o755);
+        const docs_workbench_png = "docs/screenshots/workbench.png";
+        const docs_bytes = try renderDylibToPng(
+            font_mgr,
+            "zig-out/lib/libeditor_app.dylib",
+            docs_workbench_png,
+            1440.0,
+            980.0,
+            2.0,
+            &readme_workbench_steps,
+        );
+        std.debug.print("    Saved README screenshot -> {s} ({d} bytes)\n", .{ docs_workbench_png, docs_bytes });
+    }
 }
